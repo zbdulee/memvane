@@ -492,8 +492,7 @@ def reload_payloads(root: Path, config: dict, *, selected_route=None, blocked_ta
                          'sourceRevisionsDigest': revisions_digest(revisions),
                          'sources': sources, 'sourceRevisions': revisions, 'authoritativeSources': sources,
                          'sourceHash': source_hash, 'engine': engine, 'trigger': REVIEW_RELOAD_TRIGGER,
-                         '_engineEnvironment': environments[engine],
-                         '_verifyMaxSourceChars': int((config.get('compile') or {}).get('maxSourceChars', 12000) or 12000)})
+                         '_engineEnvironment': environments[engine]})
     return payloads, counts
 
 

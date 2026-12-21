@@ -515,6 +515,7 @@ class DecisionLedgerMixin:
             transport = {'engine': engine, 'count': count, 'due': None if terminal else now + waits[count - 1]}
             progress = {'segmentEntries': 0, 'attempts': prev.get('attempts', 0), 'potentiallyPaid': True,
                         'transport': transport, 'terminal': terminal}
+            record_review_entry(key, prev, progress, 'transport')
             _write_progress(cur, PAID_ATTEMPT_KIND, key, proof, progress, time.time_ns())
             if source_guard is not None:
                 self._release_source_entry(cur, source_guard)

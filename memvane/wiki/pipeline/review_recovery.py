@@ -1,32 +1,30 @@
 """One correction for a generated image whose ordinary review cannot resume."""
 from __future__ import annotations
 
-import hashlib
 import json
 
-from memvane.wiki.pipeline.types import PAID_ATTEMPT_KIND, REQUEUE_EXHAUSTED_REASON, verify_proof_key
+from memvane.wiki.pipeline.types import PAID_ATTEMPT_KIND, verify_proof_key
 
 
 RECOVERY = 'review_recovery'
 INTERRUPTED = 'review_recovery_interrupted'
 
 
-def _unreturned_tag_slots(receipt):
-    slots, attempts = receipt.get('segmentEntries', 0), receipt.get('attempts')
-    uncertain = ('transport', 'potentiallyPaid', 'quotaDuplicate')
-    if type(slots) is not int or type(attempts) is not int or any(receipt.get(key) for key in uncertain):
-        return 0
-    # The tag removes a proved refund from slots and retains the entry in attempts.
-    if receipt.get('notStarted'):
-        return slots if attempts > slots else 0
-    return slots if attempts == slots and not receipt.get('failure') else 0
+def _unreturned_entries(receipt):
+    if 'unreturnedEntries' in receipt:
+        return receipt['unreturnedEntries']
+    # Released receipts store the net entries after refunds. A returned paid
+    # outcome makes older entries ambiguous, but a live reservation proves one.
+    if any(receipt.get(key) for key in ('potentiallyPaid', 'transport', 'quotaDuplicate')):
+        return int(bool(receipt.get('reservation')))
+    return receipt.get('segmentEntries', 0)
 
 
 def record_review_entry(key, previous, progress, outcome):
     """Count outstanding entries while returned attempts and proved refunds clear their own slot."""
     if not key.startswith('verify:'):
         return
-    existing = previous.get('unreturnedEntries', _unreturned_tag_slots(previous))
+    existing = _unreturned_entries(previous)
     if outcome is None and progress.get('reservation'):
         progress['unreturnedEntries'] = existing + 1
     elif outcome is not None:
@@ -37,15 +35,15 @@ def recovery_key(target, generation, proof):
     return verify_proof_key(target, generation['originKey'], proof)
 
 
-def _exhausted_job(cur, review, origin, ambiguous):
+def _closed_unreturned_job(cur, review, generation):
     rows = cur.execute("SELECT job_id,payload_json FROM verify_jobs WHERE target_path=? "
-                       "AND state='dropped' AND reason=? AND claim_token IS NULL AND claim_pid IS NULL "
-                       'ORDER BY created_ns DESC,job_id DESC', (review['targetPath'], REQUEUE_EXHAUSTED_REASON))
+                       "AND state IN ('done','dropped') AND claim_token IS NULL AND claim_pid IS NULL "
+                       'ORDER BY created_ns DESC,job_id DESC', (review['targetPath'],))
     for row in rows:
         job = json.loads(row['payload_json'])
-        if not _same_ordinary_review(job, review, origin, ambiguous):
+        if not _same_ordinary_review(job, review, generation['originKey'], generation.get('ambiguous')):
             continue
-        if _exhausted_unreturned(cur, row['job_id'], review):
+        if _has_unreturned_entry(cur, row['job_id']):
             return row['job_id']
     return None
 
@@ -54,49 +52,61 @@ def _same_ordinary_review(job, review, origin, ambiguous):
     from memvane.wiki.pipeline.review_reload import proof_digest_of
     return (job.get('kind', 'review') == 'review'
             and not any(job.get(k) for k in ('_autoReverify', '_retroReview', '_regenerationReview', '_reviewRecovery',
-                                             '_verdict', '_settlementRetry'))
+                                             '_verdict'))
             and (ambiguous or job.get('_publishOrigin') in (None, origin))
             and proof_digest_of(job.get('expectedTargetHash'), job.get('sourceRevisions')) == review['proofDigest'])
 
 
-def _exhausted_unreturned(cur, job_id, review):
+def _has_unreturned_entry(cur, job_id):
+    # The exact revision belongs to the closed job. Its entries share that
+    # immutable job ID across engine, input budget and claim changes.
     prefix = f'verify:{job_id}:'
-    rows = cur.execute('SELECT key,body_hash,payload_json FROM suppressions WHERE kind=? AND key>=? AND key<?',
-                       (PAID_ATTEMPT_KIND, prefix, prefix + '\uffff')).fetchall()
-    unreturned = False
-    for row in rows:
-        receipt = json.loads(row['payload_json'])
-        data = [review['expectedTargetHash'], review['sourceRevisionsDigest'], row['key'][len(prefix):],
-                review['_verifyMaxSourceChars']]
-        if row['body_hash'] != hashlib.sha256(json.dumps(data).encode()).hexdigest():
-            return False
-        slots = receipt.get('segmentEntries')
-        outstanding = receipt.get('unreturnedEntries', _unreturned_tag_slots(receipt))
-        if slots == outstanding == 0 and receipt.get('notStarted') and not (
-                receipt.get('reservation') or receipt.get('potentiallyPaid') or receipt.get('transport')):
-            continue
-        # The caller proves the original claim is closed. A dead claim can
-        # exhaust the job before the paid reservation itself is marked terminal.
-        pending = receipt.get('reservation') and not receipt.get('terminal')
-        spent = receipt.get('terminal') is True and not receipt.get('reservation') and outstanding == 2
-        if unreturned or not (slots == outstanding and outstanding in (1, 2) and (pending or spent)):
-            return False
-        unreturned = True
-    return unreturned
+    rows = cur.execute('SELECT payload_json FROM suppressions WHERE kind=? AND key>=? AND key<?',
+                       (PAID_ATTEMPT_KIND, prefix, prefix + '\uffff'))
+    return any(_unreturned_entries(json.loads(row['payload_json'])) > 0 for row in rows)
 
 
 def recovery_admission(cur, review, generation, status):
-    if not generation or not review.get('engine') or not review.get('proofDigest'):
+    if not generation or not review.get('proofDigest'):
         return None
     key = recovery_key(review['targetPath'], generation, review['proofDigest'])
     if cur.execute('SELECT 1 FROM suppressions WHERE kind=? AND key=?', (RECOVERY, key)).fetchone():
-        return 'halted'
-    if status == 'halted' and type(review.get('_verifyMaxSourceChars')) is int:
-        old = _exhausted_job(cur, review, generation['originKey'], generation.get('ambiguous'))
+        return 'used'
+    if not review.get('engine'):
+        return None
+    if status == 'closed':
+        old = _closed_unreturned_job(cur, review, generation)
         return ('unreturned', key, old) if old else None
     if status == 'missing' and generation.get('ambiguous'):
         return 'missing', key, None
     return None
+
+
+def _resolve_review_status(cur, payload, current, status, evidence, now):
+    from memvane.wiki.pipeline.review_reload import _persist_recovered_verdict, recover_audit_verdict, write_review_suppression
+
+    image, generations, logs = evidence
+    target, sha, revision = (payload[key] for key in ('targetPath', 'expectedTargetHash', 'sourceRevisionsDigest'))
+    proof = payload.get('proofDigest')
+    valid = [row for row in logs if row['payload'].get('result') not in ('invalid_verdict', 'invalid_extractor_json')]
+    verdict = recover_audit_verdict(valid, sha, revision, payload.get('sourceHash'), image, generations)
+    if verdict is not None:
+        _persist_recovered_verdict(cur, target, sha, revision, proof, verdict, now)
+        return 'reviewed', [], None
+    repair = recovery_admission(cur, payload, current, 'closed')
+    if repair:
+        return 'queue_recovery', [current], repair
+    if status == 'unpaid_close':
+        return None
+    if status == 'halted' and current and proof:
+        if not payload.get('engine'):
+            return 'engineUnknown', [], None
+        reason = 'review_no_unreturned_entry'
+        write_review_suppression(cur, target, proof, {
+            'cardSha256': sha, 'sourceRevisionsDigest': revision, 'jobKind': 'review', 'result': reason,
+            'reasons': [reason], 'publishOrigin': current['originKey'],
+        }, now)
+    return 'reviewed', generations, None
 
 
 def queue_recovery(store, cur, review, admission, generation, now):
@@ -105,7 +115,6 @@ def queue_recovery(store, cur, review, admission, generation, now):
     origin = generation['originKey']
     payload = {**review, '_publishOrigin': origin, '_reviewRecovery': key,
                'reloadReason': 'current_history_missing' if purpose == 'missing' else 'review_no_response'}
-    payload.pop('_verifyMaxSourceChars', None)
     job = store._insert_job(cur, 'verify', payload, now)
     _write(cur, RECOVERY, key, review['proofDigest'], {'jobId': job, 'previousJobId': old, 'purpose': purpose}, now)
 
@@ -172,15 +181,16 @@ def _verify_jobs_status(cur, target: str, sha: str, revisions: list | None, *,
             recorded_revs = _canonical_revisions(payload.get('sourceRevisions'))
             if recorded_revs is not None and recorded_revs != wanted:
                 continue
-        if not terminal_only or _is_terminal_verdict_row(row['state'], row['reason']):
-            return 'reviewed', None
         paid = _paid_verdict_of(payload)
-        if row['state'] == 'done' and row['reason'] == 'stale_revision' and paid is not None:
+        if row['reason'] == 'stale_revision' and paid is not None:
             return ('resume_pass' if paid['verdict'] == 'pass' else 'reviewed'), paid
-        if _is_halted_retry_row(row['state'], row['reason']):
-            status = 'halted'
-        elif row['state'] in ('done', 'dropped') and status is None:
-            status = 'unpaid_close'
+        if not terminal_only or paid is not None or row['reason'] in ('verified', 'kept', 'discarded'):
+            return 'reviewed', None
+        if status is None:
+            if _is_halted_retry_row(row['state'], row['reason']):
+                status = 'halted'
+            else:
+                status = 'closed' if _is_terminal_verdict_row(row['state'], row['reason']) else 'unpaid_close'
     return status, None
 
 

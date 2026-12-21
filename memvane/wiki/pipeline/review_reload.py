@@ -36,7 +36,8 @@ import re
 import time
 
 from memvane.wiki.pipeline.review_recovery import (
-    _open_review_blocks, _unscoped_verdict_on_image, _verify_jobs_status, queue_recovery, recovery_admission,
+    _open_review_blocks, _resolve_review_status, _unscoped_verdict_on_image, _verify_jobs_status,
+    queue_recovery, recovery_admission,
 )
 from memvane.wiki.pipeline.types import (CARD_IMAGE_KIND, LEGACY_HISTORY_UNVERIFIED,
                                          REQUEUE_EXHAUSTED_REASON, REVIEW_RELOAD_MARKER,
@@ -439,13 +440,15 @@ def _review_payload_status(payload, origin, engine_environment):
     if payload.get('publishOrigin') not in (None, origin):
         return None, None
     result = payload.get('result')
-    if result == REQUEUE_EXHAUSTED_REASON:
+    if result == REQUEUE_EXHAUSTED_REASON and payload.get('verdict') not in _AUDIT_VERDICT_VALUES:
         previous = payload.get('engineEnvironment')
         if previous and engine_environment and previous != engine_environment:
             return 'queue', None
         return 'halted', None
     if result == LEGACY_HISTORY_UNVERIFIED:
         return 'legacyUnverified', None
+    if result in ('invalid_verdict', 'invalid_extractor_json'):
+        return 'closed', None
     if payload.get('verdict') == 'pass' and payload.get('pendingPublish') is True:
         saved = payload.get('recorded')
         if isinstance(saved, dict) and saved.get('verdict') == 'pass':
@@ -557,34 +560,33 @@ def _classify_payload(cur, payload: dict, *, terminal_only: bool, reload_marked:
     origin = current['originKey'] if current else None
     if current and current.get('review'):
         return 'reviewed', [], None
-    if recovery_admission(cur, payload, current, None) == 'halted':
-        return 'halted', [], None
+    if recovery_admission(cur, payload, current, None) == 'used':
+        return 'reviewed', [], None
     recheck_status = _current_recheck_status(cur, target, payload, origin)
     if recheck_status is not None:
         return recheck_status, generations, None
     logs = generation_audit(logs, current, generations, sha, rev_digest)
     sup_status, sup_recorded = _suppression_status(cur, target, payload.get('proofDigest'), current, now,
                                                        payload.get('_engineEnvironment'))
-    if sup_status is not None:
-        return _resolve_review_status(cur, payload, current, sup_status, generations, sup_recorded)
+    if sup_status not in (None, 'halted', 'closed'):
+        return sup_status, generations, sup_recorded
     job_status, job_recorded = _verify_jobs_status(cur, target, sha, payload.get('sourceRevisions'),
                                                    terminal_only=terminal_only, origin=origin,
                                                    ambiguous=bool(current and current.get('ambiguous')))
-    if job_status == 'resume_pass' and job_recorded is not None:
-        return 'resume_pass', generations, job_recorded
-    if job_status in ('reviewed', 'halted'):
+    if job_status in ('resume_pass', 'reviewed'):
         if job_status == 'reviewed' and job_recorded is not None:
             _persist_recovered_verdict(cur, target, sha, payload.get('sourceRevisionsDigest'),
                                        payload.get('proofDigest'), job_recorded, now)
-        return _resolve_review_status(cur, payload, current, job_status, [], None)
-    return _classify_unsettled(cur, payload, current, (card_image, generations, logs),
+        return job_status, generations, job_recorded
+    evidence = card_image, generations, logs
+    status = sup_status or job_status
+    if status in ('halted', 'closed', 'unpaid_close'):
+        settled = _resolve_review_status(cur, payload, current, status, evidence, now)
+        if settled is not None:
+            return settled
+    return _classify_unsettled(cur, payload, current, evidence,
                               terminal_only=terminal_only, reload_marked=reload_marked,
                               unpaid_close=job_status == 'unpaid_close', now=now)
-
-
-def _resolve_review_status(cur, payload, current, status, generations, recorded):
-    repair = recovery_admission(cur, payload, current, status)
-    return ('queue_recovery', [current], repair) if repair else (status, generations, recorded)
 
 
 def _classify_unsettled(cur, payload, current, evidence, *, terminal_only, reload_marked, unpaid_close, now):
@@ -635,7 +637,6 @@ def _queue_unsettled(store, cur, payloads: list[dict], *, terminal_only: bool) -
             store._insert_job(cur, 'verify', resumed, now + index)
             counts['queued'] += 1
         elif decision in ('queue', 'queue_current_history_missing'):
-            payload = {k: v for k, v in payload.items() if k != '_verifyMaxSourceChars'}
             if decision == 'queue_current_history_missing':
                 counts['currentHistoryMissing'] = counts.get('currentHistoryMissing', 0) + 1
                 payload = {**payload, 'reloadReason': 'current_history_missing'}

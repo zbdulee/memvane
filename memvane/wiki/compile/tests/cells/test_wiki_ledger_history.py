@@ -270,138 +270,83 @@ class WikiLedgerHistory(FixtureCase):
                 unpaid.assert_called_once()
                 self.stop_writer('ordinary', 'interrupt', False)
                 self.assertEqual((self.root / 'entered').read_bytes(), b'xx')
-                for _ in range(2):
-                    self.run_verify()
+                before = len(fake.calls)
+                self.run_verify()
                 with pipeline.open_pipeline(self.root, readonly=True) as store:
                     row, = store.verify_job_records([self.target('ordinary')])
                     self.assertEqual((row['state'], row['reason']), ('dropped', 'requeue_exhausted'))
                     self.assertEqual(store.suppression_rows('review_recovery'), {})
-                self.assertEqual(len(fake.calls), 0)
-
-    def test_wiki_ledger_review_history_h19_tagged_exhaustion(self):
-        self.seed('interrupted', 'review')
-        self.seed('interrupted', 'interrupt')
-        self.seed('interrupted', 'interrupt')
-        self.assertEqual((self.root / 'entered').read_bytes(), b'xx')
-        self.seed('interrupted', 'stall')
-        self.assertTrue(self.convert_history())
-        self.assertEqual((self.root / 'entered').read_bytes(), b'xx')
-        self.assertEqual(verify.reconcile_unreviewed(self.root, self.config)['queued'], 1)
-        fake = FakeEngines({'verify': PASS}).install(self)
-        self.run_verify()
-        self.assertEqual(len(fake.calls), 1)
-
-    def test_wiki_ledger_review_history_h20_h21_native_open_then_exhausted(self):
-        from memvane.wiki.compile import wiki_compile_worker as owner
-        from memvane.wiki.engines import api as engines
-        from memvane.wiki.engines.execution import _InvocationReason
-
-        self.seed('interrupted', 'review', released=False)
-        no_charge = _InvocationReason('resource_deferred', 'admission')
-        with patch.object(engines, 'run_extractor', return_value=(None, no_charge, 75)):
-            self.run_verify()
-        command, options = self.writer_process('interrupted', 'interrupt', released=False)
-        for _ in range(2):
-            result = subprocess.run(command, **options, capture_output=True, text=True, timeout=30)
-            self.assertEqual(result.returncode, 41, result.stderr)
-        self.assertEqual(verify.reconcile_unreviewed(self.root, self.config)['queued'], 0)
-        fake = FakeEngines({'verify': PASS}).install(self)
-        report = owner._run_verify_pass(self.root, self.config, self.config['compile'])
-        self.assertGreaterEqual(report['remaining'], 1)
-        self.assertEqual(len(fake.calls), 0)
-        self.assertEqual(verify.reconcile_unreviewed(self.root, self.config)['queued'], 0)
-        self.run_verify()
-        self.assertEqual(len(fake.calls), 1)
-        self.assertEqual(verify.reconcile_unreviewed(self.root, self.config)['queued'], 0)
-        self.run_verify()
-        self.assertEqual(len(fake.calls), 1)
-
-    def test_wiki_ledger_review_history_h21_returned_failure_is_not_two_unreturned_entries(self):
-        from memvane.wiki.engines import api as engines
-
-        self.seed('returned', 'review', released=False)
-        with patch.object(engines, 'run_extractor', return_value=(None, 'unconfirmed_extractor_exit', None)) as paid:
-            self.run_verify()
-            self.run_verify()
-        self.assertEqual(paid.call_count, 2)
-        for _ in range(2):
-            self.assertEqual(verify.reconcile_unreviewed(self.root, self.config)['queued'], 0)
-        with pipeline.open_pipeline(self.root) as store:
-            self.assertEqual(store.suppression_rows('review_recovery'), {})
-
-    def test_dead_claim_exhaustion_admits_one_correction_after_unreturned_review(self):
-        from memvane.wiki.compile import wiki_compile_worker as owner
-
-        fake = FakeEngines({'verify': PASS}).install(self)
-        for released, entries, fallback in ((True, 2, False), (False, 1, False), (False, 2, True)):
-            with self.subTest(released=released, entries=entries, fallback=fallback):
-                self.start_project(f'claim-{released}-{entries}-{fallback}')
-                if fallback:
-                    self.config['compile']['verify'].update(builtins=['claude', 'codex'])
-                self.seed('lost', 'review', released=released)
-                if fallback:
-                    self.assertEqual(self.seed('lost', 'unavailable', released=False)['processed'], 0)
-                for _ in range(entries):
-                    self.stop_writer('lost', 'interrupt-codex' if fallback else 'interrupt', released)
-                for _ in range(4 - entries - fallback):
-                    self.stop_writer('lost', 'before-reservation', released)
-                self.assertEqual((self.root / 'entered').read_bytes(), b'x' * entries)
-                self.assertTrue(self.convert_history())
-                self.assertEqual(verify.reconcile_unreviewed(self.root, self.config)['queued'], 0)
-                before = len(fake.calls)
-                owner._run_verify_pass(self.root, self.config, self.config['compile'])
                 self.assertEqual(len(fake.calls), before)
-                with pipeline.open_pipeline(self.root, readonly=True) as store:
-                    old, correction = store.verify_job_records([self.target('lost')])
-                    self.assertEqual((old['state'], old['reason'], correction['state']),
-                                     ('dropped', 'requeue_exhausted', 'queued'))
-                    recovery, = store.suppression_rows('review_recovery').values()
-                    self.assertEqual(recovery['payload']['previousJobId'], old['jobId'])
-                    receipts = list(store.suppression_rows('paid_attempt').values())
-                    self.assertEqual(len(receipts), 1 + fallback)
-                    pending, = [item['payload'] for item in receipts if item['payload'].get('reservation')]
-                    self.assertEqual((pending['segmentEntries'], pending['terminal']), (entries, False))
+                self.assertEqual(verify.reconcile_unreviewed(self.root, self.config)['queued'], 1)
                 for _ in range(2):
                     self.run_verify()
                     self.assertEqual(verify.reconcile_unreviewed(self.root, self.config)['queued'], 0)
-                self.assertEqual(len(fake.calls), before + 1)
-                self.assertIn('\nstatus: verified\n', self.path('lost').read_text())
+                    self.assertEqual(len(fake.calls), before + 1)
 
-    def test_tagged_refund_then_unreturned_reservation_gets_one_correction(self):
+    def test_review_correction_depends_on_closed_revision_evidence(self):
         from memvane.wiki.compile import wiki_compile_worker as owner
 
-        self.seed('refunded', 'review')
-        key = self.target('refunded')
-        self.assertEqual(self.seed('refunded', 'refund')['processed'], 0)
-        with pipeline.open_pipeline(self.root, readonly=True) as store:
-            unpaid, = store.suppression_rows('paid_attempt').values()
-            self.assertEqual((unpaid['payload']['segmentEntries'], unpaid['payload']['notStarted']), (0, 'admission'))
-        self.stop_writer('refunded', 'interrupt', True)
-        for _ in range(2):
-            self.stop_writer('refunded', 'before-reservation', True)
-        self.assertEqual((self.root / 'entered').read_bytes(), b'x')
-        with pipeline.open_pipeline(self.root, readonly=True) as store:
-            original, = store.verify_job_records([key])
-            pending, = store.suppression_rows('paid_attempt').values()
-            receipt = pending['payload']
-            self.assertEqual((receipt['segmentEntries'], receipt['attempts'], receipt['notStarted']), (1, 2, 'admission'))
-            self.assertTrue(receipt['reservation'])
-            self.assertNotIn('unreturnedEntries', receipt)
-        self.assertTrue(self.convert_history())
-        fake = FakeEngines({'verify': PASS}).install(self)
-        owner._run_verify_pass(self.root, self.config, self.config['compile'])
-        self.assertEqual(len(fake.calls), 0)
-        with pipeline.open_pipeline(self.root, readonly=True) as store:
-            rows = store.verify_job_records([key])
-            self.assertEqual([(row['state'], row['reason']) for row in rows],
-                             [('dropped', 'requeue_exhausted'), ('queued', None)])
-            correction, = store.suppression_rows('review_recovery').values()
-            self.assertEqual(correction['payload']['previousJobId'], original['jobId'])
-        for _ in range(2):
-            self.run_verify()
-            self.assertEqual(verify.reconcile_unreviewed(self.root, self.config)['queued'], 0)
-            self.assertEqual(len(fake.calls), 1)
-        self.assertIn('\nstatus: verified\n', self.path('refunded').read_text())
+        stop = 'before-reservation'
+        cases = (
+            ('refund-before', ('refund', 'interrupt', stop, stop), 1, 'dropped', 1),
+            ('refund-after', ('interrupt', 'refund', stop, stop), 1, 'dropped', 1),
+            ('one-unreturned', ('interrupt', stop, stop, stop), 1, 'dropped', 1),
+            ('two-unreturned', ('interrupt', 'interrupt', stop, stop), 2, 'dropped', 1),
+            ('paid-slots-exhausted', ('interrupt', 'interrupt', 'stall'), 2, 'dropped', 1),
+            ('refund-other-engine', ('unavailable', 'interrupt-codex', stop, stop), 1, 'dropped', 1),
+            ('refund-only', ('refund', stop, stop, stop), 0, 'dropped', 0),
+            ('returned-error', ('returned-error', 'returned-error', 'stall'), 0, 'dropped', 0),
+            ('done-invalid', ('interrupt', 'invalid-codex'), 1, 'done', 1),
+            ('returned-verdict', ('interrupt', 'settle'), 1, 'done', 0),
+            ('open-claim', ('interrupt', 'interrupt'), 2, 'claimed', 0),
+        )
+        for released in (True, False):
+            for case, events, entered, state, corrections in cases:
+                with self.subTest(released=released, case=case):
+                    self.start_project(f'order-{released}-{case}')
+                    if case in ('refund-other-engine', 'done-invalid'):
+                        self.config['compile']['verify'].update(builtins=['claude', 'codex'])
+                    self.seed('lost', 'review', released=released)
+                    key = self.target('lost')
+                    for mode in events:
+                        if mode in ('interrupt', 'interrupt-codex', stop):
+                            self.stop_writer('lost', mode, released)
+                        else:
+                            self.seed('lost', mode, released=released)
+                    log = self.root / 'entered'
+                    self.assertEqual(log.read_bytes() if log.exists() else b'', b'x' * entered)
+                    with pipeline.open_pipeline(self.root, readonly=True) as store:
+                        original, = store.verify_job_records([key])
+                        if case == 'refund-after':
+                            row, = store.suppression_rows('paid_attempt').values()
+                            receipt = row['payload']
+                            self.assertEqual((receipt['segmentEntries'], receipt['notStarted']), (1, 'admission'))
+                            self.assertFalse(receipt.get('reservation') or receipt.get('terminal'))
+                    self.assertTrue(self.convert_history())
+                    with patch('memvane.wiki.engines.api.run_extractor', return_value=(PASS, None, 0)) as paid:
+                        if events[-1] == stop:
+                            owner._run_verify_pass(self.root, self.config, self.config['compile'])
+                        else:
+                            verify.reconcile_unreviewed(self.root, self.config)
+                        paid.assert_not_called()
+                        with pipeline.open_pipeline(self.root, readonly=True) as store:
+                            old, *new = store.verify_job_records([key])
+                            self.assertEqual((old['jobId'], old['state']), (original['jobId'], state))
+                            self.assertEqual([job['state'] for job in new], ['queued'] * corrections)
+                            receipts = store.suppression_rows('review_recovery')
+                            self.assertEqual(len(receipts), corrections)
+                            if corrections:
+                                recovery, = receipts.values()
+                                self.assertEqual(recovery['payload']['previousJobId'], old['jobId'])
+                            if case in ('refund-only', 'returned-error'):
+                                result = store.get_suppression('verify_verdict', key)['payload']
+                                self.assertEqual(result['result'], 'review_no_unreturned_entry')
+                        for _ in range(2):
+                            if state != 'claimed':
+                                self.run_verify()
+                            counts = verify.reconcile_unreviewed(self.root, self.config)
+                            self.assertEqual((counts['queued'], counts.get('halted', 0)), (0, 0))
+                            self.assertEqual(paid.call_count, corrections)
 
     def test_cutover_finishes_with_an_external_wiki_path(self):
         from memvane.wiki.compile import wiki_compile_worker as owner

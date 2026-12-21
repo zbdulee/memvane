@@ -143,7 +143,8 @@ def run(root, name, rev, mode, config):
         finally:
             os.close(lock)
         return None
-    if mode in ('interrupt', 'interrupt-codex', 'unavailable', 'refund', 'stall', 'before-reservation'):
+    if mode in ('interrupt', 'interrupt-codex', 'unavailable', 'refund', 'invalid-codex',
+                'returned-error', 'stall', 'before-reservation'):
         from memvane.wiki.engines.execution import _InvocationReason
         from memvane.wiki.verify import wiki_verify_worker as worker
 
@@ -152,12 +153,16 @@ def run(root, name, rev, mode, config):
                 return None, _InvocationReason('extractor_failed', 'cli_absent'), 127
             if mode == 'refund':
                 return None, _InvocationReason('resource_deferred', 'admission'), 75
+            if mode == 'invalid-codex':
+                return None, 'invalid_extractor_json', 0
+            if mode == 'returned-error':
+                return None, 'unconfirmed_extractor_exit', None
             with (root / 'entered').open('ab') as stream:
                 stream.write(b'x')
             os._exit(41)
         with ExitStack() as stack:
             stack.enter_context(patch.object(engines, 'run_extractor', enter))
-            if mode == 'interrupt-codex':
+            if mode in ('interrupt-codex', 'invalid-codex'):
                 settings = engines.extractor_settings()
                 settings = {**settings, 'phaseClis': {**settings['phaseClis'], 'verify': 'codex'}}
                 stack.enter_context(patch.object(engines, 'extractor_settings', return_value=settings))
