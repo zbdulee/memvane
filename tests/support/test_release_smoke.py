@@ -1799,16 +1799,10 @@ STATE.write_text(json.dumps(state))
 # The device reads and the copy the volume script makes, from the same state file: a path at or under an
 # attached image's mount point reports that image's device, its disk nodes that device, and a ``foreign``
 # mount point another volume's. ``copyFails`` stops the copy half way; ``detachDuringCopy`` detaches the
-# fixture image right after the copy; ``dropFails`` stops the source's removal after its first file.
+# fixture image right after the copy.
 VOLUME_PROBE = r'''
 _STATE = __STATE__
-_real_mount_dev, _real_copy_tree, _real_remove_tree = mount_dev, copy_tree, remove_tree
-
-def remove_tree(path):
-    if json.load(open(_STATE)).get('dropFails'):
-        os.remove(os.path.join(path, 'a.md'))
-        raise OSError(5, 'Input/output error')
-    _real_remove_tree(path)
+_real_mount_dev, _real_copy_tree = mount_dev, copy_tree
 
 def _image_dev(image):
     return 1000 + sum(map(ord, os.path.basename(image)))
@@ -1928,6 +1922,26 @@ class AgedSetup(FixtureCase):
     def leftovers(self):
         return sorted(path.name for path in self.record.iterdir() if path.name.endswith('.tmp'))
 
+    def snapshot(self):
+        """Every path of the stand-in account but its tools, with a file's bytes: equal snapshots mean no path
+        was removed, added or rewritten."""
+        found = {}
+        for top, dirs, files in os.walk(str(self.account)):
+            dirs[:] = [name for name in dirs if top != str(self.account) or name != 'bin']
+            for name in dirs + files:
+                path = os.path.join(top, name)
+                rel = os.path.relpath(path, str(self.account))
+                found[rel] = ('link' if os.path.islink(path) else 'dir' if os.path.isdir(path)
+                              else Path(path).read_bytes())
+        return found
+
+    def assert_left_as_is(self, result, reason, *paths):
+        """A stop that changed nothing and names ``paths`` for the operator."""
+        self.assertFalse(result['ok'])
+        self.assertEqual(result['stopped']['reason'], reason)
+        self.assertEqual(sorted(result['stopped']['paths']), sorted(str(path) for path in paths))
+        self.assertIn('clean them up yourself', result['stopped']['guide'])
+
     def test_create_moves_the_shipped_fixture_onto_its_attached_volume(self):
         fixture = self.shipped()
         result = self.volume('create', images=str(self.images), name='mvx')
@@ -1935,11 +1949,14 @@ class AgedSetup(FixtureCase):
         self.assertEqual((result['fixture']['state'], result['spacer']['state']), ('attached', 'detached'))
         moved = self.images / 'mvx' / 'fixture'
         self.assertEqual(((moved / 'a.md').read_text(), (moved / 'sub' / 'b.md').read_text()), ('a\n', 'b\n'))
-        self.assertFalse(fixture.parent.exists())
         self.assertEqual([path.name for path in (self.images / 'mvx').iterdir()], ['fixture'])
         plan = json.loads((self.record / 'plan.json').read_text())
         self.assertEqual(plan['remoteFixture'], str(moved))
         volume = json.loads((self.record / 'aged-volume.json').read_text())
+        # The shipped fixture stays, renamed beside where it was, for the operator to delete.
+        kept = fixture.parent / ('.fixture-moved-' + volume['token'])
+        self.assertEqual([path.name for path in fixture.parent.iterdir()], [kept.name])
+        self.assertEqual(((kept / 'a.md').read_text(), (kept / 'sub' / 'b.md').read_text()), ('a\n', 'b\n'))
         self.assertEqual({key: volume[key] for key in ('images', 'name', 'created', 'source')},
                          {'images': str(self.images), 'name': 'mvx', 'created': True,
                           'source': '~/memvane-smoke/run1/fixture'})
@@ -1995,7 +2012,7 @@ class AgedSetup(FixtureCase):
         self.assertTrue(self.volume('create')['ok'])
         self.assertEqual([call for call in self.calls() if call[0] == 'create'], created)
 
-    def test_a_create_that_fails_leaves_an_image_the_retry_makes_again(self):
+    def test_a_create_that_fails_leaves_its_image_for_the_operator(self):
         self.shipped()
         image = self.images / 'mvx.sparseimage'
         self.hd(createFails=True)
@@ -2005,11 +2022,32 @@ class AgedSetup(FixtureCase):
         self.assertEqual(image.read_text(), 'part')
         self.assertTrue(Path(str(image) + '.aged-owner').is_file())
         self.assertFalse(Path(str(image) + '.aged-made').exists())
+        # The retry cannot tell a partial image from one put there since: it stops and removes nothing.
         self.hd(createFails=False)
+        before, calls = self.snapshot(), len(self.calls())
+        self.assert_left_as_is(self.volume('create'), 'leftover', image)
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual({call[0] for call in self.calls()[calls:]}, {'info'})
+        # The operator removes it and runs the same command again.
+        image.unlink()
         self.assertTrue(self.volume('create')['ok'])
         self.assertEqual(image.read_text(), 'image')
         self.assertEqual([call[-1] for call in self.calls() if call[0] == 'create'],
                          [str(image), str(image), str(self.images / 'mvxspacer.sparseimage')])
+
+    def test_an_image_without_its_made_record_stops_the_resumed_create_unchanged(self):
+        fixture = self.shipped()
+        self.hd(attachFails=True)
+        self.assertFalse(self.volume('create', images=str(self.images), name='mvx')['ok'])
+        image = self.images / 'mvx.sparseimage'
+        Path(str(image) + '.aged-made').unlink()  # as a create cut before its made record
+        self.hd(attachFails=False)
+        before, calls = self.snapshot(), len(self.calls())
+        self.assert_left_as_is(self.volume('create'), 'leftover', image)
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(image.read_text(), 'image')
+        self.assertTrue(fixture.is_dir())
+        self.assertEqual({call[0] for call in self.calls()[calls:]}, {'info'})
 
     def test_a_resumed_create_refuses_an_image_that_is_not_the_one_it_made(self):
         self.shipped()
@@ -2021,12 +2059,11 @@ class AgedSetup(FixtureCase):
         other.write_text('another image')
         os.replace(str(other), str(image))
         self.hd(attachFails=False)
-        before = len(self.calls())
-        result = self.volume('create')
-        self.assertFalse(result['ok'])
-        self.assertIn('is not the image its create made', result['stopped']['detail'])
+        before, calls = self.snapshot(), len(self.calls())
+        self.assert_left_as_is(self.volume('create'), 'leftover', image, str(image) + '.aged-made')
+        self.assertEqual(self.snapshot(), before)
         self.assertEqual(image.read_text(), 'another image')
-        self.assertEqual({call[0] for call in self.calls()[before:]}, {'info'})
+        self.assertEqual({call[0] for call in self.calls()[calls:]}, {'info'})
 
     def test_a_run_cut_between_the_plan_and_the_created_record_keeps_the_fixture(self):
         fixture = self.shipped()
@@ -2043,36 +2080,60 @@ class AgedSetup(FixtureCase):
         self.assertEqual(json.loads((self.record / 'plan.json').read_text())['remoteFixture'], str(moved))
         volume = json.loads((self.record / 'aged-volume.json').read_text())
         self.assertEqual((volume['created'], volume['source']), (False, '~/memvane-smoke/run1/fixture'))
+        kept = fixture.parent / ('.fixture-moved-' + volume['token'])
         self.assertFalse(fixture.exists())
-        # A record whose source names the volume fixture itself, or a link to it, never drops it.
+        self.assertTrue(kept.is_dir())
+        # A record whose source names the volume fixture itself, or a link to it, stops and changes nothing.
         for source in (str(moved), str(self.account / 'link')):
             if source.endswith('link'):
                 os.symlink(str(moved), source)
             self.record.joinpath('aged-volume.json').write_text(json.dumps(dict(volume, source=source)))
+            before = self.snapshot()
             result = self.volume('create')
             self.assertFalse(result['ok'])
+            self.assertEqual(result['stopped']['reason'], 'overlap')
             self.assertIn('is the volume fixture', result['stopped']['detail'])
-            self.assertEqual((moved / 'sub' / 'b.md').read_text(), 'b\n')
+            self.assertEqual(self.snapshot(), before)
         self.record.joinpath('aged-volume.json').write_text(json.dumps(volume))
+        # The volume fixture and the kept source are the same: the retry finishes and changes no path.
+        before = self.snapshot()
         self.assertTrue(self.volume('create')['ok'])
+        self.assertEqual(self.snapshot(), before)
         self.assertEqual(((moved / 'a.md').read_text(), (moved / 'sub' / 'b.md').read_text()), ('a\n', 'b\n'))
         self.assertTrue(json.loads((self.record / 'aged-volume.json').read_text())['created'])
 
-    def test_a_run_cut_while_dropping_the_source_finishes_on_the_retry(self):
+    def test_a_source_set_aside_and_an_empty_volume_fixture_stop_the_resumed_create_unchanged(self):
         fixture = self.shipped()
-        self.hd(dropFails=True)
-        result = self.volume('create', images=str(self.images), name='mvx')
-        self.assertFalse(result['ok'])
-        self.assertEqual((result['stopped']['step'][0], result['stopped']['reason']), ('move', 'failed'))
-        self.assertIn('drop:', result['stopped']['detail'])
+        self.hd(attachFails=True)
+        self.assertFalse(self.volume('create', images=str(self.images), name='mvx')['ok'])
+        self.hd(attachFails=False)
         token = json.loads((self.record / 'aged-volume.json').read_text())['token']
-        self.assertFalse(fixture.exists())
-        self.assertEqual([path.name for path in fixture.parent.iterdir()], ['.fixture-dropped-' + token])
-        moved = self.images / 'mvx' / 'fixture'
-        self.hd(dropFails=False)
-        self.assertTrue(self.volume('create')['ok'])
-        self.assertFalse(fixture.parent.exists())
-        self.assertEqual(((moved / 'a.md').read_text(), (moved / 'sub' / 'b.md').read_text()), ('a\n', 'b\n'))
+        # As a run cut right after it set the source aside for deletion, with the volume fixture emptied since.
+        image, mount = str(self.images / 'mvx.sparseimage'), self.images / 'mvx'
+        self.hd(attached={image: str(mount)}, nodes={image: 10}, next=11)
+        (mount / 'fixture').mkdir()
+        dropped = fixture.parent / ('.fixture-dropped-' + token)
+        os.rename(str(fixture), str(dropped))
+        before = self.snapshot()
+        self.assert_left_as_is(self.volume('create'), 'leftover', dropped, mount / 'fixture')
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(((dropped / 'a.md').read_text(), (dropped / 'sub' / 'b.md').read_text()), ('a\n', 'b\n'))
+        self.assertFalse(json.loads((self.record / 'aged-volume.json').read_text())['created'])
+
+    def test_a_source_that_is_the_volume_fixture_by_its_inode_alone_stops_unchanged(self):
+        fixture = self.shipped()
+        self.hd(attachFails=True)
+        self.assertFalse(self.volume('create', images=str(self.images), name='mvx')['ok'])
+        self.hd(attachFails=False)
+        image, mount = str(self.images / 'mvx.sparseimage'), self.images / 'mvx'
+        self.hd(attached={image: str(mount)}, nodes={image: 10}, next=11)
+        # Two paths of one file: no path comparison matches, only (st_dev, st_ino).
+        shutil.rmtree(str(fixture))
+        (mount / 'fixture').write_text('one file\n')
+        os.link(str(mount / 'fixture'), str(fixture))
+        before = self.snapshot()
+        self.assert_left_as_is(self.volume('create'), 'overlap', fixture, mount / 'fixture')
+        self.assertEqual(self.snapshot(), before)
 
     def test_the_detach_names_the_disk_node_it_read_again_right_before(self):
         self.created()
@@ -2115,6 +2176,8 @@ class AgedSetup(FixtureCase):
         self.assertTrue(self.volume('create')['ok'])
         self.assertEqual(sorted(path.name for path in mount.iterdir()), ['.fixture-otherrun', 'fixture'])
         self.assertFalse(fixture.exists())
+        self.assertEqual([path.name for path in fixture.parent.iterdir()],
+                         ['.fixture-moved-' + json.loads((self.record / 'aged-volume.json').read_text())['token']])
 
     def test_a_volume_that_goes_away_during_the_copy_moves_nothing(self):
         fixture = self.shipped()
@@ -2128,24 +2191,34 @@ class AgedSetup(FixtureCase):
         self.assertEqual(json.loads((self.record / 'plan.json').read_text())['remoteFixture'],
                          '~/memvane-smoke/run1/fixture')
 
-    def test_a_run_stopped_after_its_rename_drops_the_source_only_when_both_are_the_same(self):
+    def test_a_run_stopped_after_its_rename_leaves_both_fixtures_for_the_operator(self):
         fixture = self.shipped()
         self.hd(attachFails=True)
         self.assertFalse(self.volume('create', images=str(self.images), name='mvx')['ok'])
         self.hd(attachFails=False)
-        # The copy renamed in place, the source still there: as a run cut before it dropped the source.
+        token = json.loads((self.record / 'aged-volume.json').read_text())['token']
+        # The copy renamed in place, the source still there: as a run cut before it kept the source aside.
         image, mount = str(self.images / 'mvx.sparseimage'), self.images / 'mvx'
-        state = self.hd(attached={image: str(mount)}, nodes={image: 10}, next=11)
+        self.hd(attached={image: str(mount)}, nodes={image: 10}, next=11)
         shutil.copytree(str(fixture), str(mount / 'fixture'))
-        (mount / 'fixture' / 'a.md').write_text('other\n')
-        result = self.volume('create')
-        self.assertFalse(result['ok'])
-        self.assertIn('both exist and differ', result['stopped']['detail'])
-        self.assertTrue(fixture.is_dir())
-        (mount / 'fixture' / 'a.md').write_text('a\n')
-        self.assertTrue(self.volume('create')['ok'], state)
-        self.assertFalse(fixture.exists())
+        for text in ('other\n', 'a\n'):  # the volume copy differs, then is the same
+            (mount / 'fixture' / 'a.md').write_text(text)
+            before = self.snapshot()
+            self.assert_left_as_is(self.volume('create'), 'leftover', fixture, mount / 'fixture')
+            self.assertEqual(self.snapshot(), before)
+        # The operator, having compared them, sets the source aside under its kept name and runs again.
+        kept = fixture.parent / ('.fixture-moved-' + token)
+        os.rename(str(fixture), str(kept))
+        self.assertTrue(self.volume('create')['ok'])
         self.assertEqual((mount / 'fixture' / 'sub' / 'b.md').read_text(), 'b\n')
+        self.assertTrue((kept / 'sub' / 'b.md').is_file())
+        # A kept source that differs from the volume fixture stops the retry too.
+        volume = json.loads((self.record / 'aged-volume.json').read_text())
+        self.record.joinpath('aged-volume.json').write_text(json.dumps(dict(volume, created=False)))
+        (kept / 'a.md').write_text('changed\n')
+        before = self.snapshot()
+        self.assert_left_as_is(self.volume('create'), 'leftover', kept, mount / 'fixture')
+        self.assertEqual(self.snapshot(), before)
 
     def test_another_volume_at_the_mount_point_is_unknown_and_nothing_moves(self):
         fixture = self.shipped()
@@ -2298,8 +2371,19 @@ class AgedSetup(FixtureCase):
         first = self.git(repo, 'rev-parse', 'HEAD')
         plan = json.loads((self.record / 'plan.json').read_text())
         (self.record / 'plan.json').write_text(json.dumps(dict(plan, commit='v1.1.17')))
-        result = aged_mod.aged_bundle(self.remote, self.record, 'main', 'onboard', repo=repo)
+        # main moves on after it is read and before the files are compared: the comparison, the version and
+        # the record all stay on the first SHA, which the installed root matches.
+        moves = []
+
+        def release_of(sha):
+            (repo / 'memvane/a.py').write_text('a = "moved %d"\n' % len(moves))
+            self.git(repo, 'commit', '-q', '-am', 'moved')
+            moves.append(sha)
+            return aged_mod._commit_release(sha, repo)
+        result = aged_mod.aged_bundle(self.remote, self.record, 'main', 'onboard', repo=repo, release_of=release_of)
         self.assertEqual((result['status'], result['commit'], result['commitRef']), (smoke.PASS, first, 'main'))
+        self.assertEqual(set(moves), {first})
+        self.assertNotEqual(self.git(repo, 'rev-parse', 'main'), first)
         self.assertEqual(json.loads((self.record / 'aged-install.json').read_text())['commit'], first)
         # main moves on between releases and the installed bundle follows it: the default stays the first SHA.
         for path in (repo / 'memvane/a.py', root / 'memvane/a.py'):

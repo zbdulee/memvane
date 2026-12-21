@@ -123,7 +123,9 @@ the image's own disk node from that read; a volume that changed in between
 stops the run as `unknown`. A session listing (`screen -ls`) it cannot read
 stops the detach as `blocked`. It prints `"ok": true` (exit 0) only when
 every step passed; otherwise `stopped` names the step and the reason
-(`unknown`, `blocked`, `session`, `busy` or `failed`). One run at a time
+(`unknown`, `blocked`, `session`, `busy`, `failed`, `leftover` or
+`overlap`). A `leftover` or `overlap` stop changes nothing and also prints
+the `paths` it found and a `guide`. One run at a time
 holds `AGED`. `aged-volume --action state` prints both volumes, also while
 `create` has not finished.
 
@@ -170,21 +172,48 @@ root, file or row it cannot read is `BLOCKED`, and other bundle files are
    It creates the fixture and spacer images, attaches the fixture image,
    moves the shipped fixture onto it, sets `remoteFixture` in
    `AGED/plan.json` to the fixture's path on the volume and prints it as
-   `fixturePath`. It refuses an image it did not create: an `.aged-owner`
-   file beside each image name holds the token of `AGED/aged-volume.json`
-   before the image is made, and an `.aged-made` file with the token and
-   the image's inode is written once `hdiutil create` succeeds. A resumed
-   run reuses only an image whose `.aged-made` file names the token and its
-   inode, makes again an image of its own token without one (a create that
-   failed), and stops on any other. `AGED/aged-volume.json` keeps the
+   `fixturePath`. An `.aged-owner` file beside each image name holds the
+   token of `AGED/aged-volume.json` before the image is made, and an
+   `.aged-made` file with the token and the image's inode is written once
+   `hdiutil create` succeeds. It refuses an image name whose `.aged-owner`
+   file is missing or names another token, and reuses only an image whose
+   `.aged-made` file names the token and the image's inode. An image
+   without that `.aged-made` file, or with one that names another token or
+   inode, stops the run as `leftover`. `AGED/aged-volume.json` keeps the
    shipped fixture's path (`source`) from the first run. The fixture is
    copied into a temporary directory of the run on the volume, compared
-   with the shipped fixture, renamed into place, and only then removed from
-   `source`: renamed aside as `.fixture-dropped-<token>` and deleted, so a
-   resumed run finishes a removal that stopped. It never removes a `source`
-   that is the volume fixture itself, and a run that stops removes only its
-   own temporary copy. A stopped run resumes with the same
-   command and no `--images` or `--name`. `aged-send` stages prompt files and window
+   with the shipped fixture and renamed into place; the shipped fixture is
+   then renamed to `.fixture-moved-<token>` in its directory and kept. A
+   resumed move finishes only when the volume fixture and that kept copy
+   are both there and the same. Any other set of the shipped fixture, the
+   kept copy, a `.fixture-dropped-<token>` directory and the volume fixture
+   stops it as `leftover`, and a path that is the volume fixture itself
+   (the same path, a link to it or the same inode) as `overlap`. `create`
+   removes no image, shipped fixture or kept copy; a copy that stops
+   removes only the run's own temporary directory. A stopped run resumes
+   with the same command and no `--images` or `--name`.
+
+   After a `leftover` or `overlap` stop the operator reads
+   `aged-volume --action state` and the listed `paths`, cleans them up in
+   this order and runs the same command again:
+   1. An image the stop names: when the shipped fixture or its kept copy
+      still exists, delete the image and its `.aged-made` file and keep its
+      `.aged-owner` file. Otherwise the image may hold the only copy of the
+      fixture: keep it and start a new fixture from step 1 with a new
+      record directory and a new `NAME`.
+   2. A volume fixture that is empty or differs from the shipped fixture
+      or the kept copy: delete the volume fixture, and rename a kept copy
+      back to the shipped path.
+   3. A shipped fixture beside a volume fixture with the same content:
+      rename the shipped fixture to `.fixture-moved-<token>`.
+   4. A `.fixture-dropped-<token>` directory with no volume fixture left:
+      rename it back to the shipped path.
+   5. An `overlap` path: remove the link at the shipped path, or set
+      `source` in `AGED/aged-volume.json` to the shipped fixture's path.
+
+   Once step 6 has passed, the operator deletes the kept
+   `.fixture-moved-<token>` directory and, when it is empty, its parent.
+   `aged-send` stages prompt files and window
    hardcopies in the parent of `remoteFixture`, the volume root, outside the
    project.
 3. In the fixture directory on the account, install the Claude plugin at
@@ -266,7 +295,8 @@ A machine restart detaches both images. Before the next label,
 spacer, then the fixture image, and the `aged-claude` session starts again.
 When old smoke runs are cleaned from the account, the AGED images, their
 `.aged-owner` and `.aged-made` files and their mount points under `IMAGES`, the fixture on the volume and its install
-directory `~/.local/state/memvane/v2/installs/<installId>/` are kept.
+directory `~/.local/state/memvane/v2/installs/<installId>/` are kept, and
+so is the kept `.fixture-moved-<token>` copy until step 6 has passed.
 
 ### Q1 RS-AGED
 

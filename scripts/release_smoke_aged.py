@@ -830,9 +830,6 @@ def same(path, other):
 def copy_tree(source, target):
     shutil.copytree(source, target, symlinks=True)
 
-def remove_tree(path):
-    shutil.rmtree(path)
-
 def same_node(path, other):
     try:
         one, two = os.stat(path), os.stat(other)
@@ -897,7 +894,7 @@ def tree_digest(root):
 _VOLUME_MAIN = r'''
 images, name, steps, screen = sys.argv[1], sys.argv[2], json.loads(sys.argv[3]), sys.argv[4]
 names = {'fixture': name, 'spacer': name + 'spacer'}
-# This run's own name: a retry removes only the temporary copy of its own run.
+# This run's own name: a stopped copy removes only the temporary copy of its own run.
 RUN = os.urandom(6).hex()
 
 def paths(which):
@@ -934,6 +931,12 @@ def change(which, want):
 def made_path(image):
     return image + '.aged-made'
 
+GUIDE = 'Check these paths, clean them up yourself, then run aged-volume --action create again.'
+
+def leftover(reason, detail, found):
+    """A stop that leaves every path as it is: the operator reads ``paths`` and cleans them up."""
+    return {'reason': reason, 'detail': detail[:200], 'paths': found, 'guide': GUIDE}
+
 def made_by(image, token):
     """True when this record's create finished ``image``: its made record names the token and the image's inode."""
     try:
@@ -946,34 +949,33 @@ def made_by(image, token):
             and stat.S_ISREG(found.st_mode))
 
 def create(token):
-    """Create both images. The owner file reserves an image's name for this record's token; only an image
-    whose made record (written once ``hdiutil create`` succeeded) still names the token and its inode is
-    reused, and an image of the token without one is a failed create's leftover that is made again."""
+    """Create both images. The owner file reserves an image's name for this record's token before the image is
+    made; an image whose made record (written once ``hdiutil create`` succeeded) names the token and its inode
+    is reused. Any other image or made record at the name stops the run: create removes nothing."""
     for which in ('fixture', 'spacer'):
         image, mount = paths(which)
         owner = image + '.aged-owner'
-        try:
-            handle = os.open(owner, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        except FileExistsError:
+        if os.path.lexists(owner):
             with open(owner) as found:
                 if found.read().strip() != token:
                     return {'reason': 'failed', 'detail': '%s belongs to another record' % image}
         else:
             if os.path.lexists(image):
-                os.close(handle)
-                os.unlink(owner)
                 return {'reason': 'failed', 'detail': '%s exists and this record did not create it' % image}
+            try:
+                handle = os.open(owner, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            except FileExistsError:
+                return {'reason': 'failed', 'detail': '%s was reserved by another run' % image}
             os.write(handle, token.encode() + b'\n')
             os.close(handle)
         os.makedirs(mount, exist_ok=True)
         if made_by(image, token):
             continue
-        if os.path.lexists(made_path(image)):
-            return {'reason': 'failed', 'detail': '%s is not the image its create made' % image}
-        if os.path.lexists(image):
-            if not os.path.isfile(image) or os.path.islink(image):
-                return {'reason': 'failed', 'detail': '%s is not a file a failed create left' % image}
-            os.unlink(image)
+        found = [path for path in (image, made_path(image)) if os.path.lexists(path)]
+        if found:
+            # A create that stopped (a partial image) or an image put there since: only the operator can tell.
+            return leftover('leftover', '%s is not an image this record\'s create is known to have made' % image,
+                            found)
         size = '64m' if which == 'fixture' else '8m'
         code, _out, err = hdiutil('create', '-size', size, '-type', 'SPARSE', '-fs', 'APFS',
                                   '-volname', names[which], image)
@@ -985,44 +987,28 @@ def create(token):
         os.replace(partial, made_path(image))
     return None
 
-def drop_source(source, target, token):
-    """Remove the shipped fixture once its volume copy is in place, never the volume copy itself: it is
-    renamed aside first, so a run cut while removing it leaves no partial source, only this token's trash."""
-    trash = os.path.join(os.path.dirname(source), '.fixture-dropped-' + token)
-    try:
-        if os.path.lexists(source):
-            if same(source, target) or same_node(source, target):
-                return {'reason': 'failed', 'detail': '%s is the volume fixture: nothing to drop' % source}
-            os.rename(source, trash)
-        if os.path.lexists(trash):
-            remove_tree(trash)
-    except OSError as error:
-        return {'reason': 'failed', 'detail': ('drop: %s' % error)[:200]}
-    try:
-        os.rmdir(os.path.dirname(source))
-    except OSError:
-        pass
-    return None
-
 def move(shipped, token):
-    """Copy the shipped fixture onto the attached volume, prove the copy, rename it in place, drop the source."""
+    """Copy the shipped fixture onto the attached volume, prove the copy, rename it in place, and keep the
+    source under the name ``.fixture-moved-<token>`` beside it. A resumed run finishes only when the volume
+    fixture and that kept source are present and the same; any other set of paths stops it unchanged."""
     image, mount = paths('fixture')
     now = state(image, mount)
     if now['state'] != 'attached':
         return {'reason': 'unknown' if now['state'] == 'unknown' else 'detached', 'detail': now.get('reason', '')}
     source, target = os.path.expanduser(shipped), os.path.join(mount, 'fixture')
-    if os.path.lexists(source) and (same(source, target) or same_node(source, target)):
-        return {'reason': 'failed', 'detail': 'the shipped path %s is the volume fixture' % source}
-    if os.path.isdir(target) and not os.path.lexists(source):
-        return drop_source(source, target, token)
-    if os.path.isdir(target) and os.path.isdir(source):
-        # A run stopped after its rename: the source goes once the volume copy is proven the same.
-        if tree_digest(target) != tree_digest(source):
-            return {'reason': 'failed', 'detail': '%s and %s both exist and differ' % (source, target)}
-        return drop_source(source, target, token)
-    if os.path.exists(target) or not os.path.isdir(source):
-        return {'reason': 'failed', 'detail': 'expected only %s, found source %s and target %s'
-                % (source, os.path.exists(source), os.path.exists(target))}
+    kept = os.path.join(os.path.dirname(source), '.fixture-moved-' + token)
+    dropped = os.path.join(os.path.dirname(source), '.fixture-dropped-' + token)
+    for path in (source, kept, dropped):
+        if os.path.lexists(path) and (same(path, target) or same_node(path, target)):
+            return leftover('overlap', '%s is the volume fixture %s' % (path, target), [path, target])
+    found = [path for path in (source, kept, dropped, target) if os.path.lexists(path)]
+    if found == [kept, target] and os.path.isdir(kept) and os.path.isdir(target):
+        if tree_digest(target) == tree_digest(kept):
+            return None
+        return leftover('leftover', '%s and %s differ' % (kept, target), found)
+    if found != [source] or not os.path.isdir(source):
+        return leftover('leftover', 'the move expects only the shipped fixture %s and found %s'
+                        % (source, found), found)
     temp = os.path.join(mount, '.fixture-' + RUN)
     try:
         os.mkdir(temp)
@@ -1035,9 +1021,14 @@ def move(shipped, token):
         os.rename(copy, target)
         os.rmdir(temp)
     except (OSError, shutil.Error) as error:
+        # Only this run's own temporary copy goes; the source is untouched.
         shutil.rmtree(temp, ignore_errors=True)
         return {'reason': 'failed', 'detail': ('copy: %s' % error)[:200]}
-    return drop_source(source, target, token)
+    try:
+        os.rename(source, kept)
+    except OSError as error:
+        return leftover('leftover', ('keep: %s' % error)[:200], [source, target])
+    return None
 
 stopped = None
 for step in steps:
@@ -1123,8 +1114,12 @@ def aged_volume(remote, record, action, *, images=None, name=None, screen=DEFAUL
     names the token), reuses only an image whose ``.aged-made`` record names
     the token and the image's inode, and moves the shipped fixture onto the
     fixture volume through a copy that is proven before it is renamed in
-    place; ``plan.json``'s ``remoteFixture`` becomes that path. It never
-    removes a source that is the volume fixture itself.
+    place; the shipped fixture is kept as ``.fixture-moved-<token>`` beside
+    it and ``plan.json``'s ``remoteFixture`` becomes the volume path. It
+    removes no image, source or kept copy: a resumed run that finds any
+    other image, made record or set of fixture paths stops as ``leftover``
+    (or ``overlap`` when a path is the volume fixture) with the ``paths``
+    the operator cleans up.
     ``age`` detaches the fixture image, attaches the spacer when it is
     detached (detaches it when it is attached) and attaches the fixture image
     again; the spacer target is kept until the last step passes, so a run
