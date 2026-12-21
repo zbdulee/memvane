@@ -13,7 +13,6 @@ from unittest.mock import patch
 import memvane
 from memvane.route import api as route
 from memvane.wiki.compile import wiki_compile as writer, wiki_compile_worker as worker
-from memvane.wiki.compile.tests.release_tags import archived_tag
 from memvane.wiki.engines import api as engines
 from memvane.wiki.lifecycle import api as lifecycle, prune_unlink, wiki_source_retire
 from memvane.wiki.pipeline import api as pipeline
@@ -22,6 +21,7 @@ from memvane.wiki.verify import api as verify
 from memvane.wiki.workspace import api as workspace
 from tests.support.case import FixtureCase, require_fixture_env, scaled
 from tests.support.project import make_project
+from tests.support.released_writer import ReleasedWriter
 from tests.support.settings_fake import expanded
 
 
@@ -128,6 +128,11 @@ def trash(root, bound):
 
 
 class WikiLedgerLifecycle(FixtureCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.released = ReleasedWriter(cls, TAG)
+
     def new_project(self, name):
         project = self.project = make_project(self.home, dirname=name, git=True)
         self.root, self.wiki = project.root.resolve(), project.wiki.resolve()
@@ -142,7 +147,7 @@ class WikiLedgerLifecycle(FixtureCase):
                       {'productRouteAllowed': True})
 
     def on_writer(self, release, action, argument, *, stop=None, now=None):
-        tree = archived_tag(REPO, self.tmp, TAG) if release else REPO
+        tree = self.released.tree if release else REPO
         args = {'root': str(self.root), 'config': self.config, 'bound': self.bound,
                 'action': action, 'argument': argument, 'stop': stop, 'now': now}
         child = subprocess.run([sys.executable, '-B', __file__], cwd=tree,
@@ -290,7 +295,7 @@ class WikiLedgerLifecycle(FixtureCase):
         self.assertEqual(self.on_writer(True, 'retire', old)['state'], 'retired')
         self.convert()
         base = (int(time.time()) + 86400) * 10**9
-        with patch('memvane.wiki.pipeline.retention.time.time_ns', return_value=base):
+        with patch('time.time_ns', return_value=base):
             removed = trash(self.root, self.bound)
         self.assertEqual(removed['deletedArchives'], 2, removed)
         with pipeline.open_pipeline(self.root, readonly=True) as store:
@@ -301,7 +306,7 @@ class WikiLedgerLifecycle(FixtureCase):
         self.remove_source(new)
         self.assertEqual(self.on_writer(False, 'retire', new)['state'], 'retired')
         later = base + 750_000_000
-        with patch('memvane.wiki.pipeline.retention.time.time_ns', return_value=later):
+        with patch('time.time_ns', return_value=later):
             removed = trash(self.root, self.bound)
             self.assertEqual(removed['deletedArchives'], 2, removed)
         with pipeline.open_pipeline(self.root) as store:
@@ -340,15 +345,15 @@ if __name__ == '__main__':
         if options['action'] == 'retire':
             result = retire(root, config, bound, rev, options['stop'])
         elif options['action'] == 'trash-settle':
-            from memvane.wiki.pipeline.store import PipelineStore
+            from memvane.wiki.pipeline.retention import RetentionMixin
 
-            settle = PipelineStore._settle_permanent_deletion
+            settle = RetentionMixin._settle_permanent_deletion
 
             def interrupt(store, receipt, item):
                 assert settle(store, receipt, item) == 1
                 os._exit(41)
 
-            with patch.object(PipelineStore, '_settle_permanent_deletion', interrupt):
+            with patch.object(RetentionMixin, '_settle_permanent_deletion', interrupt):
                 result = lifecycle.settle_permanent_deletions(root, root / '.memvane/wiki', now=lambda: rev)
         else:
             source = {key: rev[key] for key in ('kind', 'collection', 'path')}

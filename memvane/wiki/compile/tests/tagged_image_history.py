@@ -61,7 +61,7 @@ def _verify_until_stop(root, config, mode):
 def _discard(root, config, target, mode):
     from memvane.kernel import atomic_rename
     from memvane.route import api as route
-    from memvane.wiki.pipeline.store import PipelineStore
+    from memvane.wiki.pipeline.discard_exchange import DiscardExchangeMixin
 
     def answer(*_args):
         with (root / 'entered').open('ab') as stream:
@@ -79,9 +79,9 @@ def _discard(root, config, target, mode):
             if mode == 'discard-prepared':
                 stack.enter_context(patch.object(atomic_rename, 'rename_exchange', _stop))
             elif mode == 'discard-exchanged':
-                stack.enter_context(patch.object(PipelineStore, '_commit_discard_stage3', _stop))
+                stack.enter_context(patch.object(DiscardExchangeMixin, '_commit_discard_stage3', _stop))
             elif mode == 'discard-committed':
-                _stop_after(stack, PipelineStore, '_commit_discard_stage3')
+                _stop_after(stack, DiscardExchangeMixin, '_commit_discard_stage3')
             assert verify.run(root, config, config['compile'])['processed'] == 1
 
 
