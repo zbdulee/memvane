@@ -216,11 +216,14 @@ class GlobalHandoffRecovery(GlobalWakeFixture):
                 try:
                     with (fault() if fault else nullcontext()):
                         result = self.add_gold()
-                        self.assertEqual((result['teacher']['outcomes'], result['cycle']['status'],
-                                          result['cycle']['retryInSeconds']), (['gold'], 'deferred_resource', 60))
-                        # The training-only retry repeats the handoff, never the Teacher.
+                        expected = ('deferred_resource', 60) if fd is not None else ('global_selector_scheduled', None)
+                        self.assertEqual(result['teacher']['outcomes'], ['gold'])
+                        self.assertEqual((result['cycle']['status'], result['cycle'].get('retryInSeconds')), expected)
+                        # The training-only retry repeats the handoff without another Teacher call.
                         again = shared.run_training_pending(self.root, self.project)
-                        self.assertEqual((again['status'], again.get('retryInSeconds')), ('deferred_resource', 60))
+                        self.assertEqual((again['status'], again.get('retryInSeconds')), expected)
+                        if fd is None:
+                            self.assertTrue(apply.read_schedule(self.selector)['reconcilePending'])
                 finally:
                     if fd is not None:os.close(fd)
                 self.assertEqual(len(read.collect_gold_cases(read.eligible_projects(strict=True))), gold + 1)
@@ -232,8 +235,9 @@ class GlobalHandoffRecovery(GlobalWakeFixture):
                     resumed = shared.run_training_pending(self.root, self.project)
                 self.assertEqual(resumed['status'], 'global_selector_scheduled')
                 self.assertEqual((requested, len(self.queue.pending()), len(self.train_calls)), ([self.selector], 1, 0))
-                with self.queue.connect() as db:
-                    db.execute('DELETE FROM wakes')
+                discarded = runtime_work.drain(self.queue, execute=lambda row: True, ready=lambda: True,
+                                               wall=lambda: self.now, clock=lambda: self.tick, max_runs=1)
+                self.assertEqual(discarded['runs'], 1)
 
     def _second_project_gold(self):
         self.add_second_project()

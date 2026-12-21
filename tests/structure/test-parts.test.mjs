@@ -180,12 +180,14 @@ test('Python parts pass requested concurrency while the last part stays serial f
   assert.equal(p1CiSerial.concurrency, '1');
   assert.equal(p1CiSerial.env.MEMVANE_MODULE_CONCURRENCY, '1');
 
-  const p2Custom = partRunConfig({ index: 2, count: PARTS }, {
+  const lastPythonPart = partRunConfig({ index: PARTS - 1, count: PARTS }, {
     MEMVANE_TEST_CONCURRENCY: '1',
     MEMVANE_MODULE_CONCURRENCY: '3',
   }, ROOT);
-  assert.equal(p2Custom.concurrency, '1');
-  assert.equal(p2Custom.env.MEMVANE_MODULE_CONCURRENCY, '3');
+  assert.deepEqual(lastPythonPart.files, runners);
+  assert.equal(lastPythonPart.concurrency, '1');
+  assert.equal(lastPythonPart.env.MEMVANE_MODULE_CONCURRENCY, '3');
+  assert.equal(lastPythonPart.env.MEMVANE_TEST_PART, `${PARTS - 1}/${PARTS}`);
 
   const lastPart = partRunConfig({ index: PARTS, count: PARTS }, {
     MEMVANE_TEST_CONCURRENCY: '3',

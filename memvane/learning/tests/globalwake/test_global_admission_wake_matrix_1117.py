@@ -169,7 +169,9 @@ class GlobalWakeMatrix(GlobalWakeFixture):
                 str(groot), job_id, family, refs, evidence, project['view'], stamp, batch, str(self.coord.root),
                 SYNTHETIC_TRAINER, False,
                 {key: str(project[key]) if key == 'ns_root' else project[key]
-                 for key in ('policy', 'model_sha', 'base_sha', 'ns_root')}]))
+                 for key in ('policy', 'model_sha', 'base_sha', 'ns_root')},
+                None,  # Stop at the receipt without an additional apply boundary.
+            ]))
         elif state == 'trained':
             ensure()
             folder = groot / 'cycles' / job_id

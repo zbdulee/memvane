@@ -132,7 +132,7 @@ def recorded(host, kind, account, project, executable, run, *, short_seconds):
     key = (host, kind, str(account), str(project))
     stamp = _records_stamp(host, account, project, executable)
     settled = _SETTLED.get(key)
-    if (settled is not None and settled[1] == stamp
+    if (not _MODE['refreshing'] and settled is not None and settled[1] == stamp
             and 0 <= time.monotonic() - settled[0] <= SETTLE_SECONDS):
         if settled[2] is None:
             raise _unavailable()
@@ -168,6 +168,14 @@ def recorded(host, kind, account, project, executable, run, *, short_seconds):
     _NOTES.append((host, 'refreshed'))
     _SETTLED.pop(key, None)
     return value
+
+
+def stale_project_listing(host, project):
+    """Whether project selection is reading a cached list from other host records."""
+    account, project = Path.home().resolve(), Path(project)
+    cached = _read_cache(account, host, 'project', project)
+    return (cached is not None and
+            cached['stamp'] != _records_stamp(host, account, project, cached['executable']))
 
 
 def _listing_command(argv, account, project):

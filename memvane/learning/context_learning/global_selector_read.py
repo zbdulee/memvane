@@ -1,6 +1,7 @@
 """Read-only inspection, case collection, eligibility, and rotation state for the global selector."""
 from __future__ import annotations
 
+from collections import Counter
 from contextlib import closing
 import hashlib
 import json
@@ -23,6 +24,12 @@ from .local_cycle import _hash
 MAX_LIVE_SELECTION_DIRS = 256
 # Read failures that a concurrent writer causes and the next read does not repeat.
 TRANSIENT_READS = ('input_changed',)
+RENEWAL_READS = frozenset(('project_scope_installation_changed', 'history_project_codex_record_missing',
+                           'project_scope_renewal_pending'))
+
+
+class NamespaceRenewalPending(ResourceDeferred):
+    """One namespace cannot be used until its owner settles renewal."""
 
 
 def _private_db(path: Path) -> Path:
@@ -91,32 +98,34 @@ def _verified_namespace(ns_root, *, fresh_inventory, strict, target_family):
     from . import adapter, learning_profile, project_scope, shared
     ns_root = resident._private_state(ns_root)
     if not _namespace_ready(ns_root):
-        return None
+        return None  # A directory without a complete namespace is not an inventory member.
     envelope = project_scope._envelope(ns_root)
     project = Path(envelope['projectRoot']).resolve(strict=True)
     if target_family is not None:
         binding = envelope['binding']
         authorized_family = _family_id(binding['modelIdentitySha256'], binding['baseArtifactSha256'],
                                        binding['modelInputView'])
-        if authorized_family != target_family:return None
+        if authorized_family != target_family:raise ValueError('global_family_mismatch')
     ns_policy = shared._policy(ns_root)
     if (ns_policy.get('_runtime_authorization_v2') is not True
             or ns_policy.get('modelInputView') != adapter.EDIT_INPUT_VIEW):
-        return None
+        raise ValueError('runtime_authorization_unavailable')
     model_sha = adapter.model_identity(ns_policy['trainerArgv'][2])
     base_sha = _hash(ns_policy['baseArtifact'])
     family = _family_id(model_sha, base_sha, ns_policy['modelInputView'])
     if target_family is not None and family != target_family:
-        return None
+        raise ValueError('global_family_mismatch')
     kind = default_enrollment.profile_kind(ns_root, project, ns_policy)
     cfg = (shared._current_config(ns_root, project, strict=True) if strict else
            shared._current_config(ns_root, project))
-    if kind not in ('default-teacher', 'default-local') or cfg is None or not _settings_opted_in(cfg):
-        return None
+    if kind not in ('default-teacher', 'default-local'):
+        raise ValueError('profile_not_default')
+    if cfg is None or not _settings_opted_in(cfg):
+        raise ValueError('project_settings_disabled')
     grant = project_scope.require(ns_root, ns_policy, 'local_train', fresh_inventory=fresh_inventory)
     profile = learning_profile.require(ns_root, ns_policy, 'local_train')
     if profile.get('localTrain') is not True or profile.get('autoApply') is not True:
-        return None
+        raise ValueError('profile_training_disabled')
     return {
         'project': project, 'ns_root': ns_root, 'cfg': cfg, 'policy': ns_policy,
         'grant': grant, 'profile': profile, 'kind': kind,
@@ -125,27 +134,82 @@ def _verified_namespace(ns_root, *, fresh_inventory, strict, target_family):
     }
 
 
-def _inspect_namespace(ns_root: Path, *, fresh_inventory=False, strict=False, target_family=None):
+def _inspect_namespace(ns_root: Path, *, fresh_inventory=False, strict=False, target_family=None, excluded=None):
     """Validate one project namespace for global selector eligibility, or None."""
     try:
         return _verified_namespace(ns_root, fresh_inventory=fresh_inventory,
                                    strict=strict, target_family=target_family)
     except ResourceDeferred:
         if strict:raise
-        return None
+        reason = 'global_inventory_unverified'
     except ValueError as exc:
-        # A record a writer replaced during the read reads whole on the next pass.
-        if strict and str(exc) in TRANSIENT_READS:raise ResourceDeferred('global_inventory_unverified') from exc
-        return None
+        reason = _inventory_error_reason(ns_root, exc, strict)
     except (FileNotFoundError, NotADirectoryError, PermissionError, KeyError, TypeError):
         # A missing project, an unreadable namespace, an expired or changed grant and an invalid
         # record stay until the user acts: a confirmed non-target, never a hold that the next pass
         # would repeat. A trained batch closes on such a revocation only when a pass an interval
         # later sees it again.
-        return None
+        reason = 'global_project_unavailable'
     except (OSError, sqlite3.Error) as exc:
         if strict and not namespace_withdrawn(ns_root):
             raise ResourceDeferred('global_inventory_unverified') from exc
+        reason = 'global_project_unavailable'
+    if excluded is not None:
+        from memvane.diagnostics.api import code
+        excluded[code(reason)] += 1
+    return None
+
+
+def _inventory_error_reason(ns_root, exc, strict):
+    reason = str(exc)
+    if not strict:
+        return reason
+    # A record replaced during a read is checked again on the next pass.
+    if reason in TRANSIENT_READS:
+        raise ResourceDeferred('global_inventory_unverified') from exc
+    if reason in RENEWAL_READS:
+        status = _renewal_status(ns_root, reason)
+        if status == 'pending':
+            raise NamespaceRenewalPending('global_inventory_unverified') from exc
+        return status or reason
+    return reason
+
+
+def _renewal_status(ns_root, reason):
+    from memvane.learning import default_enrollment, selector_maintenance
+    from memvane.learning import selector_renewal_observation as observation
+    from . import host_inventory, learning_profile
+
+    path = ns_root / default_enrollment.BINDING
+    if not os.path.lexists(path):
+        return None
+    try:
+        project = read_private_json(path)['projectRoot']
+        decision = selector_maintenance._selected_route(project)
+        if decision is None or not default_enrollment.authorized(project, ns_root):
+            return None
+        # After restoration, an explicit opt-out ends the obligation even if the owner has an unpublished version.
+        if (reason != 'project_scope_renewal_pending'
+                and default_enrollment._opted_out(Path(project), learning_profile.effective_settings(project)) == 'disabled'):
+            return 'project_settings_disabled'
+        seen = observation.verdict(decision)
+        if seen is not None:
+            return {observation.REAPPROVAL_PENDING: observation.REAPPROVAL,
+                    **dict.fromkeys(observation.REOPENED, 'pending')}.get(seen, seen)
+        pending = (reason == 'project_scope_renewal_pending' or selector_maintenance._unpublished_version(decision)
+                   or host_inventory.stale_project_listing('codex', project))
+        if pending:
+            from .global_selector_sweep import remember_target
+            try:
+                remember_target(ns_root, project)
+            except (OSError, ValueError):
+                pass  # Durable schedule recovery retains this pending inventory check.
+        return 'pending' if pending else None
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except (OSError, sqlite3.Error, ResourceDeferred) as exc:
+        raise ResourceDeferred('global_inventory_unverified') from exc
+    except (ValueError, KeyError, TypeError, RuntimeError):
         return None
 
 
@@ -182,10 +246,29 @@ def verify_single_ref(ref, by_project):
         raise ValueError('global_contributor_revoked')
 
 
-def eligible_projects(*, home=None, fresh_inventory=False, target_family=None, strict=False):
+def eligible_projects(*, home=None, fresh_inventory=False, target_family=None, strict=False,
+                      diagnostics_root=None, pending_renewals=None):
     """Discover all eligible default-enrolled projects compatible with one model family."""
     from .runtime_setup import learning_state_base
     parent = learning_state_base(home) / 'live-selection'
+    excluded = Counter() if diagnostics_root is not None else None
+    try:
+        found = _inventory_projects(parent, fresh_inventory, target_family, strict, excluded, pending_renewals)
+    except (ResourceDeferred, OSError, sqlite3.Error) as exc:
+        _diagnose_inventory(diagnostics_root, 'deferred', reason=exc)
+        raise
+    _diagnose_inventory(diagnostics_root, 'resolved', eligibleProjects=len(found), excludedProjectsByReason=excluded)
+    return found
+
+
+def _diagnose_inventory(root, outcome, **fields):
+    if root is not None:
+        from memvane.diagnostics.api import emit
+        # Diagnostic only. Inventory results and retry decisions survive a missed event.
+        emit('learning.global_selector', state_root=root, phase='inventory', outcome=outcome, **fields)
+
+
+def _inventory_projects(parent, fresh_inventory, target_family, strict, excluded, pending_renewals):
     if not parent.is_dir() or parent.is_symlink():
         return []
     found, seen_projects = [], set()
@@ -194,8 +277,7 @@ def eligible_projects(*, home=None, fresh_inventory=False, target_family=None, s
     for entry in entries[:MAX_LIVE_SELECTION_DIRS]:
         if entry.is_symlink() or not entry.is_dir():
             continue
-        item = _inspect_namespace(entry, fresh_inventory=fresh_inventory,
-                                  **({'strict': True, 'target_family': target_family} if strict else {}))
+        item = _enumerated_namespace(entry, fresh_inventory, strict, target_family, excluded, pending_renewals)
         if item is None:
             continue
         key = str(item['project'])
@@ -204,10 +286,21 @@ def eligible_projects(*, home=None, fresh_inventory=False, target_family=None, s
         if target_family is None:
             target_family = item['family']
         if item['family'] != target_family:
+            if excluded is not None:excluded['global_family_mismatch'] += 1
             continue
         seen_projects.add(key)
         found.append(item)
     return found
+
+
+def _enumerated_namespace(entry, fresh_inventory, strict, target_family, excluded, pending_renewals):
+    try:
+        return _inspect_namespace(entry, fresh_inventory=fresh_inventory, excluded=excluded,
+                                  strict=strict, target_family=target_family if strict else None)
+    except NamespaceRenewalPending:
+        if excluded is not None:excluded['global_inventory_unverified'] += 1
+        if pending_renewals is not None:pending_renewals.add(str(entry))
+        return None
 
 
 def _collect_project_cases(entry, *, strict=False):
@@ -554,6 +647,25 @@ def _selector_status(kind, scope, *, manual=False, uses_global=False, selection=
             'usesGlobal': uses_global, 'selectionEnabled': selection, 'reason': reason}
 
 
+def _reapproval_reason(proj_state, project):
+    from memvane.learning import default_enrollment, selector_maintenance
+    from memvane.learning import selector_renewal_observation as observation
+    from . import learning_profile
+
+    if not os.path.lexists(proj_state / learning_profile.RENEWAL):
+        return None
+    try:
+        decision = selector_maintenance._selected_route(project)
+        if decision is None or not default_enrollment.authorized(project, proj_state):
+            return None
+        row = observation.read(decision)
+    except (ResourceDeferred, OSError, ValueError, KeyError, TypeError, sqlite3.Error):
+        return None
+    if row is not None and row['reason'] in (observation.REAPPROVAL, observation.REAPPROVAL_PENDING):
+        return observation.REAPPROVAL
+    return None
+
+
 def project_selector_status(groot: Path, proj_state, config, project_root):
     """Read-only selector eligibility matching Recall (``selection_read`` + ``active_for_project``)."""
     from memvane.learning import default_enrollment
@@ -568,7 +680,8 @@ def project_selector_status(groot: Path, proj_state, config, project_root):
             return _selector_status(kind, 'disabled', manual=True, selection=False, reason=reason)
         return _selector_status(kind, 'project', manual=True, selection=selection_ok)
     if not selection_ok:
-        return _selector_status(kind, 'disabled', selection=False, reason=reason)
+        return _selector_status(kind, 'disabled', selection=False,
+                                reason=_reapproval_reason(proj_state, project) or reason)
     if not project_uses_global(config):
         return _selector_status(kind, 'project', selection=True, reason='global_selector_opted_out')
     try:

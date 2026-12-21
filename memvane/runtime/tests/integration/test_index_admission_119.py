@@ -116,6 +116,21 @@ class IndexAdmissionSplitTests(unittest.TestCase):
             )
         self.assertTrue(recovered['ready'], recovered)
 
+    def test_unverified_trainer_lock_does_not_gate_index_or_provide_credit(self):
+        reservation = self.root / 'learning-reservation.json'
+        lock = self.root / 'trainer.lock'
+        with self.controller.training(self.policy, self.good_report):
+            self.controller.record_training_memory(4000)
+            self.assertTrue(reservation.is_file())
+            lock.chmod(0o644)
+            try:
+                self.assertTrue(self.controller.index_check(self.policy, self.good_report, mode='query')['ready'])
+                tight = self.controller.index_check(self.policy, self.tight_report, mode='query')
+                self.assertFalse(tight['ready'], tight)
+                self.assertFalse((self.root / 'index-demand.json').exists())
+            finally:
+                lock.chmod(0o600)
+
     def test_active_training_memory_is_reclaimable_and_signals_index_demand(self):
         # Stale reservation without trainer.lock is ignored.
         self.controller.record_training_memory(4000)

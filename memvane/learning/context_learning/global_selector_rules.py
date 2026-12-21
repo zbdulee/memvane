@@ -55,7 +55,7 @@ CYCLE_PREFIX = 'global-'
 CYCLE_RE = re.compile(r'global-[a-f0-9]{20}\Z')
 SHA_RE = re.compile(r'[a-f0-9]{64}\Z')
 APPLY_ID_RE = re.compile(r'[a-f0-9]{32}\Z')
-APPLY_PHASES = ('intent', 'prepared', 'pointer_committed', 'activated', 'rejected')
+APPLY_PHASES = ('intent', 'prepared', 'pointer_committed', 'rolling_back', 'activated', 'rejected')
 
 POLICY_SUMMARY = {
     'minFreshGold': MIN_FRESH_GOLD,

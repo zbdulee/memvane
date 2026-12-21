@@ -48,7 +48,7 @@ the run:
 
 Domain Python runners (`tests/support/runner.mjs`) run each module with async
 `spawn` and `describe` concurrency controlled by `MEMVANE_MODULE_CONCURRENCY`
-(default `1`, max `3`; parts 1 to 6 default to the requested file concurrency so
+(default `1`, max `3`; parts 1 to 7 default to the requested file concurrency so
 default runs request `3` while CI `MEMVANE_TEST_CONCURRENCY=1` stays `1`). For
 exclusive `--kind test` runs where `applied_file > 1`,
 `applied_file * min(requested_module, budget) > budget` and `budget > 1`, the
@@ -74,10 +74,10 @@ shared slots and stay serial (`1 x 1`). The run state records
 
 CI asks for one (`MEMVANE_TEST_CONCURRENCY=1`, default
 `MEMVANE_MODULE_CONCURRENCY=1`) and splits the suite by shard.
-`npm test` runs seven exclusive guarded parts (`test:part1` to `test:part7`),
+`npm test` runs eight exclusive guarded parts (`test:part1` to `test:part8`),
 each with a 1,800-second budget. `scripts/test_part.mjs <k>/<n>` runs one
-part: the tier Python test modules are spread strictly across parts 1 to 6 by
-their recorded durations (`tests/support/durations.json`). Parts 1 to 6 run
+part: the tier Python test modules are spread strictly across parts 1 to 7 by
+their recorded durations (`tests/support/durations.json`). Parts 1 to 7 run
 only the domain runners (default file concurrency `3`, overridable by
 `MEMVANE_TEST_CONCURRENCY` and paired with `MEMVANE_MODULE_CONCURRENCY` within
 the guard budget); the last part runs only the non-runner standalone node test
@@ -95,7 +95,7 @@ synthetic fill profile (`tests/e2e/sync-profile-scale.test.mjs`, 3,751 cards x 7
 chunks) and the full-size wiki receipt contracts
 (`tests/e2e/wiki-receipt-scale.test.mjs`), whose domain modules run the same
 tests at a small size in `npm test`. CI runs
-`npm run test:partN` as seven jobs per Node version.
+`npm run test:partN` as eight jobs per Node version.
 
 Ordinary mock, regression and integration tests (`--kind test`, including CI),
 remote review (`--kind review`) and hash or staging work (`--kind hash`) do not

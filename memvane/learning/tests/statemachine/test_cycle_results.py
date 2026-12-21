@@ -26,6 +26,7 @@ SOURCE = Path(project_worker.__file__).resolve().parent
 NOT_RESULTS = {
     'trained',                                   # the trainer's answer
     'durable_wake_pending',                      # the retry receipt of a result
+    'scheduled',                                 # the inner receipt of global_selector_scheduled
     'not_applicable_default_teacher', 'not_applicable_local_only',      # the quota part
     'disabled_local_only', 'disabled_synthetic_local_only', 'teacher_failed',  # the teacher part
 }

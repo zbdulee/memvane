@@ -2,7 +2,7 @@
 // One part of the full suite, under the development guard.
 //
 //   node scripts/test_part.mjs <k>/<n>     run part k of n (exclusive, 1,800 s)
-//   node scripts/test_part.mjs --plan [n]  print the recorded seconds of each part
+//   node scripts/test_part.mjs --plan [n]  print each part's recorded seconds (defaults to PARTS)
 //
 // Parts 1..n-1 run the domain runners only; part n runs every node test file
 // serially (file concurrency 1, module concurrency 1).

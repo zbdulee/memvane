@@ -182,9 +182,9 @@ def admission_policy(policy):
     from memvane.runtime.resource_coordination import admission_policy as implementation
     return implementation(policy)
 
-def training_guard(control):
+def training_guard(control, *, commit_priority=False):
     from memvane.runtime.resource_coordination import TrainingGuard as implementation
-    return implementation(control)
+    return implementation(control, commit_priority=commit_priority)
 
 def memory_validate(value):
     from memvane.runtime.memory_policy import validate as implementation

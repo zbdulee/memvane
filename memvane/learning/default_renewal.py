@@ -18,6 +18,7 @@ from memvane.runtime.api import coordination_lock
 from memvane.settings.api import settings_lock
 
 SCHEMA = 'memvane-default-renewal-v1'
+MIXED_STATE = 'renewal_mixed_state'
 
 
 def _read_targets(root):
@@ -69,7 +70,7 @@ def _chain(project, root, install_id, intent, *, restoring=False):
     old, new = _unpack(intent['old']), _unpack(intent['new'])
     current = _read_targets(root)
     if any(current[name] not in (old[name], new[name]) for name in planning.TARGETS):
-        raise ValueError('renewal_mixed_state')
+        raise ValueError(MIXED_STATE)
     from memvane.learning.context_learning.host_self import selection
     rows, _ = selection(project)
     manifest = Path(rows[0]['root'])/('.'+rows[0]['host']+'-plugin/plugin.json')
@@ -111,28 +112,30 @@ def _publish(project, root, install_id, intent):
             _restore_bytes(root/name, new[name], expected_sha256=planning.sha(current))
     _chain(project, root, install_id, intent)
     if _read_targets(root) != new:
-        raise ValueError('renewal_mixed_state')
+        raise ValueError(MIXED_STATE)
     # Re-prove source, settings, runtime/model, expiry and all authority fields
     # (including the profile kind and its consent files) against the original
     # snapshot before admitting any consumer; a changed authority restores old.
+    notes = []
     try:
-        target = planning.plan(project, root, _decode(old))
+        target = planning.plan(project, root, _decode(old), notes=notes)
     except ValueError:
         _restore(project, root, install_id, intent)
         raise
     if target is None or {name: planning.raw(value) for name, value in target.items()} != new:
         raise ValueError('renewal_target_changed')
     _drop(root)
+    return {'status': 'renewed', **({'notes': notes} if notes else {})}
 
 
 def _resume(project, root, install_id, intent):
-    """Settle a stored intent: True when its new pair is published, else its old pair is restored."""
+    """Return the committed renewal result, or restore the old pair and return None."""
     if isinstance(intent, dict) and (intent.get('phase') == 'rolling_back' or (
             isinstance(intent.get('settingsSha256'), str)
             and file_sha(setup._project_settings(project)) != intent['settingsSha256'])):
         # A rollback in progress, or a settings file changed since the intent: only the old pair comes back.
         _restore(project, root, install_id, intent)
-        return False
+        return None
     old, new = _chain(project, root, install_id, intent)
     try:
         target = planning.plan(project, root, _decode(old))
@@ -150,10 +153,9 @@ def _resume(project, root, install_id, intent):
                      or proposed['hostRegistry'] != intended['hostRegistry'])):
             raise ValueError('renewal_same_version_changed')
     if target is not None and {name: planning.raw(value) for name, value in target.items()} == new:
-        _publish(project, root, install_id, intent)
-        return True
+        return _publish(project, root, install_id, intent)
     _restore(project, root, install_id, intent)
-    return False
+    return None
 
 
 def _renewal_namespace(project, state, install_id):
@@ -173,7 +175,8 @@ def _renewal_namespace(project, state, install_id):
 
 # Refusals only the owner's setup or the next plugin version changes: recorded once, never retried.
 REAPPROVAL = frozenset(('renewal_binding_changed', 'renewal_authority_changed', 'renewal_authority_expansion',
-                        'renewal_policy_changed', 'setup_learning_disabled'))
+                        'renewal_policy_changed', 'setup_learning_disabled', 'renewal_previous_bundle_changed',
+                        MIXED_STATE))
 
 
 @contextmanager
@@ -203,7 +206,49 @@ def restore_stopped(project, state, install_id, *, lease_fd):
         return {'status': 'restored'}
 
 
-def renew(project, state, install_id, *, lease_fd):
+def _resume_or_rebase(project, root, install_id, path, *, reopen_mixed):
+    raw = _recovery_read(path)
+    intent = json.loads(raw)
+    try:
+        return _resume(project, root, install_id, intent), None
+    except ValueError as exc:
+        if str(exc) != MIXED_STATE or not _mixed_rebase_allowed(intent, reopen_mixed):
+            raise
+        return None, raw
+
+
+def _mixed_rebase_allowed(intent, reopen_mixed):
+    if reopen_mixed == 'execution_changed':
+        return True
+    if reopen_mixed != 'new_version':
+        return False
+    from memvane.kernel.memvane_version import plugin_version
+    current, stopped = version_key(plugin_version()), version_key(intent['hostVersion'])
+    return current is not None and stopped is not None and current > stopped
+
+
+def _plan_target(project, root, old, *, rebase):
+    if not rebase:
+        return planning.plan(project, root, _decode(old))
+    try:
+        # A competing approval must carry its own matching accepted profile.
+        return planning.plan(project, root, _decode(old))
+    except (ValueError, KeyError, TypeError) as exc:
+        if str(exc) == 'renewal_execution_changed':
+            raise
+        raise ValueError(MIXED_STATE) from exc
+
+
+def _settle_coherent_pair(root, path, old, previous_intent):
+    if previous_intent is None:
+        return {'status': 'current'}
+    if _read_targets(root) != old or _recovery_read(path) != previous_intent:
+        raise ValueError('renewal_inputs_changed')
+    _drop(root)
+    return {'status': 'renewed'}
+
+
+def renew(project, state, install_id, *, lease_fd, reopen_mixed=None):
     """Caller holds the existing prepare lease; no settings or setup writes."""
     os.fstat(lease_fd)
     project = Path(project).resolve(strict=True)
@@ -218,13 +263,15 @@ def renew(project, state, install_id, *, lease_fd):
             # The default-teacher enable transaction owns the targets until it settles.
             return {'status': 'teacher_enable_pending'}
         path = root/profile.RENEWAL
-        if os.path.lexists(path) and _resume(project, root, install_id,
-                                             read_private_json(setup._path(path, private=True))):
-            return {'status': 'renewed'}
+        previous_intent = None
+        if os.path.lexists(path):
+            renewed, previous_intent = _resume_or_rebase(project, root, install_id, path, reopen_mixed=reopen_mixed)
+            if renewed is not None:
+                return renewed
         old = _read_targets(root)
-        target = planning.plan(project, root, _decode(old))
+        target = _plan_target(project, root, old, rebase=previous_intent is not None)
         if target is None:
-            return {'status': 'current'}
+            return _settle_coherent_pair(root, path, old, previous_intent)
         new = {name: planning.raw(value) for name, value in target.items()}
         from memvane.learning.context_learning.host_self import selection
         rows, _ = selection(project)
@@ -233,6 +280,9 @@ def renew(project, state, install_id, *, lease_fd):
                   'namespaceRoot': str(root), 'installId': install_id, 'host': rows[0]['host'],
                   'hostVersion': installed['version'], 'settingsSha256': file_sha(setup._project_settings(project)),
                   'setupSha256': file_sha(root/setup.NAME), 'old': _pack(old), 'new': _pack(new)}
-        setup._write(path, intent)
-        _publish(project, root, install_id, intent)
-        return {'status': 'renewed'}
+        if previous_intent is None:
+            setup._write(path, intent)
+        else:
+            # Preserve the fence until the coherent pair has a proved replacement intent.
+            _restore_bytes(path, planning.raw(intent), expected_sha256=planning.sha(previous_intent))
+        return _publish(project, root, install_id, intent)
