@@ -129,10 +129,15 @@ the `paths` it found and a `guide`. One run at a time
 holds `AGED`. `aged-volume --action state` prints both volumes, also while
 `create` has not finished.
 
-The tools rely on two operator rules. Nothing outside `aged-volume`
+The tools rely on three operator rules. Nothing outside `aged-volume`
 attaches or detaches the AGED images while the preparation or a Q1 run is
 in progress. The `aged-claude` session keeps the window numbers it started
-with: no window is renumbered, and no other window becomes window 0.
+with: no window is renumbered, and no other window becomes window 0. The
+AGED volumes and their image paths are used only by the one operator who
+runs these commands, and while a command runs no other process creates or
+changes the volume's `fixture`, a `.fixture-moved-*` directory or an image
+path. When that rule is broken, `create` can overwrite or reuse another
+person's directory or image.
 
 `aged-bundle` checks the bundle the `aged-claude` session runs and writes
 `AGED/bundle-CHECK.json` (`CHECK` names the check). Without `--commit` it
@@ -195,19 +200,29 @@ root, file or row it cannot read is `BLOCKED`, and other bundle files are
 
    After a `leftover` or `overlap` stop the operator reads
    `aged-volume --action state` and the listed `paths`, cleans them up in
-   this order and runs the same command again:
-   1. An image the stop names: when the shipped fixture or its kept copy
-      still exists, delete the image and its `.aged-made` file and keep its
-      `.aged-owner` file. Otherwise the image may hold the only copy of the
-      fixture: keep it and start a new fixture from step 1 with a new
-      record directory and a new `NAME`.
+   this order and runs the same command again. An image is this record's
+   only when its `.aged-made` file names the token of
+   `AGED/aged-volume.json` and the image's inode; `create` reuses such an
+   image and does not stop on it. A copy of the fixture is checked against
+   `AGED/fixture-tree`, the bytes `prepare` shipped: it holds the same
+   files with the same SHA-256 and no other file outside `.git`. A copy
+   that fails the check can be the incomplete copy a stopped run left, so
+   it is never renamed back; the operator starts a new fixture from step 1
+   with a new record directory and a new `NAME` instead.
+   1. An image the stop names: its owner is not confirmed, so the operator
+      does not delete it. When the shipped fixture or its kept copy exists
+      and passes the check, the operator moves the image and its
+      `.aged-made` file out of `IMAGES` (or renames them to names `create`
+      does not use) and keeps them, and keeps the `.aged-owner` file.
+      Otherwise the image may hold the only copy of the fixture: it stays
+      where it is and a new fixture starts from step 1.
    2. A volume fixture that is empty or differs from the shipped fixture
-      or the kept copy: delete the volume fixture, and rename a kept copy
-      back to the shipped path.
+      or the kept copy: delete the volume fixture. A kept copy is renamed
+      back to the shipped path only when it passes the check.
    3. A shipped fixture beside a volume fixture with the same content:
       rename the shipped fixture to `.fixture-moved-<token>`.
    4. A `.fixture-dropped-<token>` directory with no volume fixture left:
-      rename it back to the shipped path.
+      rename it back to the shipped path only when it passes the check.
    5. An `overlap` path: remove the link at the shipped path, or set
       `source` in `AGED/aged-volume.json` to the shipped fixture's path.
 
