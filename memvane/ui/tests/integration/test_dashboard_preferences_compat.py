@@ -13,8 +13,8 @@ from memvane.ui import platform_io, preferences
 from memvane.ui.tests.tagged_bundles import old_bundle
 from tests.support.case import FixtureCase, scaled, wait_until
 
-TAGS = ('v1.1.14', 'v1.1.15', 'v1.1.16')
-LOCKED_TAGS = frozenset(('v1.1.14', 'v1.1.15', 'v1.1.16'))
+TAGS = ('v1.1.15', 'v1.1.16', 'v1.1.17')
+LOCKED_TAGS = frozenset(('v1.1.15', 'v1.1.16', 'v1.1.17'))
 PAUSED_WRITER = """
 from pathlib import Path
 import sys
