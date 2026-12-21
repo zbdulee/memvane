@@ -1364,7 +1364,7 @@ def process_row(root: Path, config: dict, compile_cfg: dict, vcfg: dict, store, 
     )
 
 
-def _drop_exhausted_claims(root: Path, store, exhausted: list[dict], log_path) -> None:
+def _drop_exhausted_claims(root: Path, store, exhausted: list[dict], log_path) -> int:
     ordinary = []
     for item in exhausted:
         payload = item['payload']
@@ -1386,7 +1386,7 @@ def _drop_exhausted_claims(root: Path, store, exhausted: list[dict], log_path) -
                 reasons=['requeue_exhausted'], engine=None, ts=now_iso(), store=store,
             )
     # Rule 1: only still-claimed rows drop, so a row settled meanwhile keeps its terminal state.
-    store.drop_jobs('verify', ordinary, 'requeue_exhausted', claimed_only=True)
+    return store.drop_jobs('verify', ordinary, 'requeue_exhausted', claimed_only=True)
 
 
 def _settlement_retry(job, state, reason, observed):
@@ -1493,8 +1493,9 @@ def run(
         # Rule 3: failure leaves the automatic job and receipt in their deferred state.
         store.resume_auto_reviews(environment, lambda job, publish: auto_resume_state(root, config, job, publish))
         recovered = store.recover_dead_claims('verify')
-        if recovered['exhausted']:
-            _drop_exhausted_claims(root, store, recovered['exhausted'], log_path)
+        # Rule 1: consider a correction only after the old claim is durably closed.
+        if recovered['exhausted'] and _drop_exhausted_claims(root, store, recovered['exhausted'], log_path):
+            result['reviewRecoveryPending'] = True
         limits = store.provider_limits()
         blocked = recovery['blockedTargets']
         observed = time.time()

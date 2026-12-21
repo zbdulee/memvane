@@ -134,7 +134,11 @@ class FrozenTargetHintReplay(FixtureCase):
         released = self.release_tree(SHARED_RELEASE, SHARED_RELEASE_COMMIT)
         self.check_frozen_return(released, REPO, released)
 
-    def check_frozen_return(self, producer, checkpoint_writer, consumer, *, stamped=None):
+    def test_p12_tagged_frozen_answer_and_sibling_cross_the_ledger_upgrade(self):
+        release = self.release_tree('v1.1.17', '037b2200b3e5545566695227d04b1f52f2dbf7a8')
+        self.check_frozen_return(release, release, REPO, stamped=True, upgrade=True)
+
+    def check_frozen_return(self, producer, checkpoint_writer, consumer, *, stamped=None, upgrade=False):
         stamped = producer == REPO if stamped is None else stamped
         request = {'queue': str(self.queue), 'bound': self.bound, 'config': self.config}
         dispatched = self.child(producer, DISPATCH, dict(request, phase='dispatch', snapshot=self.snapshot))
@@ -161,6 +165,24 @@ class FrozenTargetHintReplay(FixtureCase):
             self.assertGreater(attempt['due'], 0)
         self.assertEqual(self.cohort_stage(), 'dispatched')
         sibling = (self.root / SIBLING_CARD).read_bytes()
+        inode = (self.root / SIBLING_CARD).stat().st_ino
+
+        if upgrade:
+            from memvane.wiki.compile import wiki_compile_worker as owner
+
+            with pipeline.open_pipeline(self.root, readonly=True) as store:
+                self.assertFalse(store.image_history_complete())
+                original, = store.generation_records([SIBLING_CARD])
+            lock = owner.try_run_lock(self.root)
+            self.assertIsNotNone(lock)
+            try:
+                self.assertIs(owner._upgrade_wiki_ledger(self.root, self.config, self.bound), True)
+            finally:
+                os.close(lock)
+            with pipeline.open_pipeline(self.root, readonly=True) as store:
+                self.assertTrue(store.image_history_complete())
+                self.assertEqual(store.current_image_lineage(SIBLING_CARD)['originKey'], original['originKey'])
+            self.assertEqual(self.checkpoints(), [frozen])
 
         # An unready batch follows the current worker's claim/return path without consuming the answer.
         returned = self.child(REPO, UPGRADE_WORKER, dict(request, answer=answer, flush=False))
@@ -169,7 +191,11 @@ class FrozenTargetHintReplay(FixtureCase):
         self.assertEqual(self.checkpoints(), [frozen])
 
         blocked.rmdir()
-        resumed = self.child(consumer, UPGRADE_WORKER, dict(request, answer=answer, flush=True))
+        resume = dict(request, answer=answer, flush=True)
+        if upgrade:
+            attempt, = frozen['writerAttempts'].values()
+            resume['now'] = attempt['due'] + 1
+        resumed = self.child(consumer, UPGRADE_WORKER, resume)
         self.assertEqual((resumed['extracts'], resumed['report']['completed'],
                           resumed['report']['remaining']), (0, 1, 0), resumed)
         self.assertEqual(queued, pending)
@@ -183,6 +209,12 @@ class FrozenTargetHintReplay(FixtureCase):
         self.assertEqual(self.checkpoints(), [])
         self.assertEqual(self.jobs(), [])
         self.assertEqual(self.cohort_stage(), 'settled')
+        if upgrade:
+            again = self.child(REPO, UPGRADE_WORKER, dict(request, answer=answer, flush=True))
+            self.assertEqual((again['extracts'], again['report']['remaining']), (0, 0))
+            self.assertEqual((self.root / SIBLING_CARD).stat().st_ino, inode)
+            with pipeline.open_pipeline(self.root, readonly=True) as store:
+                self.assertEqual(len(store.generation_records([SIBLING_CARD])), 1)
 
     def test_released_frozen_rejection_finishes_on_the_current_worker(self):
         tree = self.release_tree()

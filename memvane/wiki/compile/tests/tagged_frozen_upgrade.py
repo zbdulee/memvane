@@ -1,5 +1,5 @@
 """Run an archived or current worker with its real queue, checkpoint and card writers."""
-from contextlib import redirect_stdout
+from contextlib import ExitStack, redirect_stdout
 import io
 import json
 import os
@@ -28,11 +28,13 @@ def main():
     settings['batch'] = {'idleSeconds': 86400, 'maxItems': 2}
     args = SimpleNamespace(json=True, flush_all=request['flush'])
     report = io.StringIO()
-    with patch.object(workspace, 'selected', return_value=bound), patch.object(workspace, 'recheck'), \
+    with ExitStack() as scope, patch.object(workspace, 'selected', return_value=bound), patch.object(workspace, 'recheck'), \
             patch.object(workspace, 'schema3_checkout', return_value=None), \
             patch.object(workspace, 'request_sync'), patch.object(workspace, 'request_compile'), \
             patch.object(engines, 'run_extractor', return_value=(request['answer'], None, 0)) as paid, \
             redirect_stdout(report):
+        if 'now' in request:
+            scope.enter_context(patch('time.time', return_value=request['now']))
         status = worker._main_locked(args, root, config, settings, queue, bound)
     assert status == 0, report.getvalue()
     print(json.dumps({'extracts': paid.call_count, 'report': json.loads(report.getvalue())}))

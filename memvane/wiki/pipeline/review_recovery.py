@@ -40,7 +40,7 @@ def _exhausted_job(cur, review, origin, ambiguous):
         job = json.loads(row['payload_json'])
         if not _same_ordinary_review(job, review, origin, ambiguous):
             continue
-        if _two_unreturned(cur, row['job_id'], review):
+        if _exhausted_unreturned(cur, row['job_id'], review):
             return row['job_id']
     return None
 
@@ -54,20 +54,30 @@ def _same_ordinary_review(job, review, origin, ambiguous):
             and proof_digest_of(job.get('expectedTargetHash'), job.get('sourceRevisions')) == review['proofDigest'])
 
 
-def _two_unreturned(cur, job_id, review):
+def _exhausted_unreturned(cur, job_id, review):
     prefix = f'verify:{job_id}:'
     rows = cur.execute('SELECT key,body_hash,payload_json FROM suppressions WHERE kind=? AND key>=? AND key<?',
                        (PAID_ATTEMPT_KIND, prefix, prefix + '\uffff')).fetchall()
-    if len(rows) != 1:
-        return False
-    row = rows[0]
-    receipt = json.loads(row['payload_json'])
-    data = [review['expectedTargetHash'], review['sourceRevisionsDigest'], row['key'][len(prefix):],
-            review['_verifyMaxSourceChars']]
-    proof = hashlib.sha256(json.dumps(data).encode()).hexdigest()
-    outstanding = receipt.get('unreturnedEntries', _unreturned_tag_slots(receipt))
-    return (row['body_hash'] == proof and receipt.get('segmentEntries') == outstanding == 2
-            and receipt.get('terminal') is True and not receipt.get('reservation'))
+    unreturned = False
+    for row in rows:
+        receipt = json.loads(row['payload_json'])
+        data = [review['expectedTargetHash'], review['sourceRevisionsDigest'], row['key'][len(prefix):],
+                review['_verifyMaxSourceChars']]
+        if row['body_hash'] != hashlib.sha256(json.dumps(data).encode()).hexdigest():
+            return False
+        slots = receipt.get('segmentEntries')
+        outstanding = receipt.get('unreturnedEntries', _unreturned_tag_slots(receipt))
+        if slots == outstanding == 0 and receipt.get('notStarted') and not (
+                receipt.get('reservation') or receipt.get('potentiallyPaid') or receipt.get('transport')):
+            continue
+        # The caller proves the original claim is closed. A dead claim can
+        # exhaust the job before the paid reservation itself is marked terminal.
+        pending = receipt.get('reservation') and not receipt.get('terminal')
+        spent = receipt.get('terminal') is True and not receipt.get('reservation') and outstanding == 2
+        if unreturned or not (slots == outstanding and outstanding in (1, 2) and (pending or spent)):
+            return False
+        unreturned = True
+    return unreturned
 
 
 def recovery_admission(cur, review, generation, status):

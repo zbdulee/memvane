@@ -61,7 +61,8 @@ def complete_upgrade(root, config, selected_route, migrate_v1_state, recover_int
                 dedup.recover_published_merges(str(root))
             with cp.card_write_lock(root), cp.mutation_lock(root):
                 # Rule 1: no ordinary work can observe a partially converted ledger.
-                prefix = wiki_root.relative_to(root).as_posix()
+                # External wiki publishes have no project-relative image ownership.
+                prefix = os.path.relpath(wiki_root, root)
                 with pipeline.open_pipeline(root) as store:
                     while not store.convert_image_history(prefix):
                         pass
