@@ -1,4 +1,6 @@
 """One correction for a generated image whose ordinary review cannot resume."""
+from __future__ import annotations
+
 import hashlib
 import json
 
