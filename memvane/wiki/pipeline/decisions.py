@@ -13,7 +13,7 @@ from contextlib import nullcontext
 from memvane.wiki.pipeline.records import paid_single_entry_spent
 from memvane.wiki.pipeline.review_reload import (_canonical_revisions, _generation_entry,
                                                  proof_digest_of, write_review_suppression)
-from memvane.wiki.pipeline.review_recovery import _owns_paid_claim
+from memvane.wiki.pipeline.review_recovery import _owns_paid_claim, record_review_entry
 from memvane.wiki.pipeline.types import (CAPACITY_ANSWER_KIND, CARD_IMAGE_KIND, DEDUP_STATES, DISCARD_IMAGE_LINK_KIND,
                                          PAID_ATTEMPT_KIND, PROVIDER_LIMIT_KIND,
                                          SUPERSESSION_PROOF_KIND, SUPPRESSION_KINDS,
@@ -568,6 +568,7 @@ class DecisionLedgerMixin:
                         # A no-charge refund sent nothing: it restores the slot as it was before this entry.
                         self._release_source_entry(cur, source_guard, refund=no_charge is not None)
             progress.update(segmentEntries=slots, terminal=terminal)
+            record_review_entry(key, prev, progress, outcome)
             _write_progress(cur, PAID_ATTEMPT_KIND, key, proof, progress, time.time_ns())
             return not terminal
 

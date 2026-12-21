@@ -11,6 +11,23 @@ RECOVERY = 'review_recovery'
 INTERRUPTED = 'review_recovery_interrupted'
 
 
+def _unreturned_tag_slots(receipt):
+    slots = receipt.get('segmentEntries', 0)
+    uncertain = ('transport', 'potentiallyPaid', 'failure', 'notStarted', 'quotaDuplicate')
+    return slots if type(slots) is int and receipt.get('attempts') == slots and not any(receipt.get(key) for key in uncertain) else 0
+
+
+def record_review_entry(key, previous, progress, outcome):
+    """Count outstanding entries while returned attempts and proved refunds clear their own slot."""
+    if not key.startswith('verify:'):
+        return
+    existing = previous.get('unreturnedEntries', _unreturned_tag_slots(previous))
+    if outcome is None and progress.get('reservation'):
+        progress['unreturnedEntries'] = existing + 1
+    elif outcome is not None:
+        progress['unreturnedEntries'] = max(0, existing - 1)
+
+
 def recovery_key(target, generation, proof):
     return verify_proof_key(target, generation['originKey'], proof)
 
@@ -48,10 +65,9 @@ def _two_unreturned(cur, job_id, review):
     data = [review['expectedTargetHash'], review['sourceRevisionsDigest'], row['key'][len(prefix):],
             review['_verifyMaxSourceChars']]
     proof = hashlib.sha256(json.dumps(data).encode()).hexdigest()
-    return (row['body_hash'] == proof and receipt.get('segmentEntries') == receipt.get('attempts') == 2
-            and receipt.get('terminal') is True
-            and not any(receipt.get(key) for key in ('reservation', 'transport', 'potentiallyPaid', 'failure',
-                                                      'notStarted', 'quotaDuplicate')))
+    outstanding = receipt.get('unreturnedEntries', _unreturned_tag_slots(receipt))
+    return (row['body_hash'] == proof and receipt.get('segmentEntries') == outstanding == 2
+            and receipt.get('terminal') is True and not receipt.get('reservation'))
 
 
 def recovery_admission(cur, review, generation, status):

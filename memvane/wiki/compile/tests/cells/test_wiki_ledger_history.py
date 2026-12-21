@@ -211,8 +211,13 @@ class WikiLedgerHistory(FixtureCase):
 
     def test_wiki_ledger_review_history_h20_h21_native_open_then_exhausted(self):
         from memvane.wiki.compile import wiki_compile_worker as owner
+        from memvane.wiki.engines import api as engines
+        from memvane.wiki.engines.execution import _InvocationReason
 
         self.seed('interrupted', 'review', released=False)
+        no_charge = _InvocationReason('resource_deferred', 'admission')
+        with patch.object(engines, 'run_extractor', return_value=(None, no_charge, 75)):
+            self.run_verify()
         command, options = self.writer_process('interrupted', 'interrupt', released=False)
         for _ in range(2):
             result = subprocess.run(command, **options, capture_output=True, text=True, timeout=30)
@@ -228,6 +233,19 @@ class WikiLedgerHistory(FixtureCase):
         self.assertEqual(verify.reconcile_unreviewed(self.root, self.config)['queued'], 0)
         self.run_verify()
         self.assertEqual(len(fake.calls), 1)
+
+    def test_wiki_ledger_review_history_h21_returned_failure_is_not_two_unreturned_entries(self):
+        from memvane.wiki.engines import api as engines
+
+        self.seed('returned', 'review', released=False)
+        with patch.object(engines, 'run_extractor', return_value=(None, 'unconfirmed_extractor_exit', None)) as paid:
+            self.run_verify()
+            self.run_verify()
+        self.assertEqual(paid.call_count, 2)
+        for _ in range(2):
+            self.assertEqual(verify.reconcile_unreviewed(self.root, self.config)['queued'], 0)
+        with pipeline.open_pipeline(self.root) as store:
+            self.assertEqual(store.suppression_rows('review_recovery'), {})
 
     def test_wiki_ledger_upgrade_fence_p16_active_tagged_owner(self):
         from memvane.wiki.compile import wiki_compile_worker as owner
