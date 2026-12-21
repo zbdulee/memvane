@@ -47,18 +47,51 @@ update follows. None of these steps waits for CI. The update unit is the
 whole account: the Codex plugin is not per project, and the per-user resident
 runs the highest installed version.
 
-### 1.1.17 release note
+### 1.1.18 release note
 
-MemVane uses the existing `skipPaths` array as Git ignore patterns. `build`
-matches the exact name `build` and leaves `rebuild` eligible. `build/` matches
-directories named `build` at any depth, and `docs/a.md` excludes the file at that
-project-relative path. Check which files remain eligible for wiki generation and
-new edit captures. Card search visibility can change without changing card files.
-Removing an exclusion leaves a blocked extraction unwritten until the source
-changes or you request a manual recompile, except that deleting another
-source cited by a shared card triggers one re-extraction if the remaining
-source is eligible.
-Installations with older hooks or workers still running after the update are unsupported.
+User-visible changes:
+
+- Wiki extraction ignores instructions written inside a source document,
+  states a missing fact only as "this document does not state it", and puts
+  the conclusion or current value in the first sentence of the summary.
+  Review and duplicate checks treat their input as data, not as instructions.
+- The account-wide Selector takes over new project labels on its own
+  schedule and trains to completion. A project whose learning namespace is
+  still being renewed sits out that pass while the other projects train, and
+  the next scan is still scheduled.
+- Hermes wiki generation uses the provider and model of the active Hermes
+  profile when no model is configured. When the profile cannot be read it
+  falls back to the Hermes default and logs the reason. The activation
+  question names the model that generates the wiki cards.
+- The dashboard's hidden-checkout toggle states when a missing main checkout
+  is unregistered (24 hours after it first disappears, after two observations
+  at least 60 seconds apart) and when its index is cleaned up.
+
+Upgrade notes:
+
+- The prompt change creates no new extraction, review or duplicate check. A
+  review that was already waiting runs once with the new prompt. A waiting
+  review whose other input changed stops before any paid call.
+- A learning namespace that recorded an earlier install or plugin cache is
+  rebound to the current selection and returns to account-wide training. No
+  manual step is needed.
+- Installations with older hooks or workers still running after the update are unsupported.
+
+Known limitations:
+
+- A waiting review stays deferred for the rest of a bundle version when a
+  dependency outside the environment hash, such as a wrapper interpreter,
+  recovers after the first recheck.
+- A review that ends with no call leaves its card out of default recall, and
+  the card page offers no single re-review. A source change or a manual
+  recompile reviews it again.
+- A process stopped after a paid review response and before the verdict is
+  saved can make one more call. A rerun after the CLI rejects the effort
+  option can discard one paid response.
+- While a newer version owns a renewal, the account-wide Selector repeats an
+  empty pass every three hours, with no paid call and no trainer.
+- A Hermes profile `config.yaml` that is a symbolic link is refused, and
+  generation uses the Hermes default model.
 
 ## After the release
 
