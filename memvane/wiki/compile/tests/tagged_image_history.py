@@ -143,13 +143,15 @@ def run(root, name, rev, mode, config):
         finally:
             os.close(lock)
         return None
-    if mode in ('interrupt', 'interrupt-codex', 'unavailable', 'stall', 'before-reservation'):
+    if mode in ('interrupt', 'interrupt-codex', 'unavailable', 'refund', 'stall', 'before-reservation'):
         from memvane.wiki.engines.execution import _InvocationReason
         from memvane.wiki.verify import wiki_verify_worker as worker
 
         def enter(*_args):
             if mode == 'unavailable':
                 return None, _InvocationReason('extractor_failed', 'cli_absent'), 127
+            if mode == 'refund':
+                return None, _InvocationReason('resource_deferred', 'admission'), 75
             with (root / 'entered').open('ab') as stream:
                 stream.write(b'x')
             os._exit(41)

@@ -375,7 +375,7 @@
  "memvane/wiki/compile/tests/cells/test_age_prune.py": 68.7,
  "memvane/wiki/compile/tests/cells/test_compile_loop_110.py": 401.7,
  "memvane/wiki/compile/tests/cells/test_discard_revival_and_recovery.py": 62.0,
- "memvane/wiki/compile/tests/cells/test_wiki_ledger_history.py": 27.8,
+ "memvane/wiki/compile/tests/cells/test_wiki_ledger_history.py": 78.9,
  "memvane/wiki/compile/tests/integration/test_backfill_budget_continuation.py": 10,
  "memvane/wiki/compile/tests/integration/test_backfill_checkpoint.py": 0.5,
  "memvane/wiki/compile/tests/integration/test_backfill_return_controls.py": 7.1,

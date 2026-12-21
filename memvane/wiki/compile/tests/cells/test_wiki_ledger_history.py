@@ -367,6 +367,42 @@ class WikiLedgerHistory(FixtureCase):
                 self.assertEqual(len(fake.calls), before + 1)
                 self.assertIn('\nstatus: verified\n', self.path('lost').read_text())
 
+    def test_tagged_refund_then_unreturned_reservation_gets_one_correction(self):
+        from memvane.wiki.compile import wiki_compile_worker as owner
+
+        self.seed('refunded', 'review')
+        key = self.target('refunded')
+        self.assertEqual(self.seed('refunded', 'refund')['processed'], 0)
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            unpaid, = store.suppression_rows('paid_attempt').values()
+            self.assertEqual((unpaid['payload']['segmentEntries'], unpaid['payload']['notStarted']), (0, 'admission'))
+        self.stop_writer('refunded', 'interrupt', True)
+        for _ in range(2):
+            self.stop_writer('refunded', 'before-reservation', True)
+        self.assertEqual((self.root / 'entered').read_bytes(), b'x')
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            original, = store.verify_job_records([key])
+            pending, = store.suppression_rows('paid_attempt').values()
+            receipt = pending['payload']
+            self.assertEqual((receipt['segmentEntries'], receipt['attempts'], receipt['notStarted']), (1, 2, 'admission'))
+            self.assertTrue(receipt['reservation'])
+            self.assertNotIn('unreturnedEntries', receipt)
+        self.assertTrue(self.convert_history())
+        fake = FakeEngines({'verify': PASS}).install(self)
+        owner._run_verify_pass(self.root, self.config, self.config['compile'])
+        self.assertEqual(len(fake.calls), 0)
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            rows = store.verify_job_records([key])
+            self.assertEqual([(row['state'], row['reason']) for row in rows],
+                             [('dropped', 'requeue_exhausted'), ('queued', None)])
+            correction, = store.suppression_rows('review_recovery').values()
+            self.assertEqual(correction['payload']['previousJobId'], original['jobId'])
+        for _ in range(2):
+            self.run_verify()
+            self.assertEqual(verify.reconcile_unreviewed(self.root, self.config)['queued'], 0)
+            self.assertEqual(len(fake.calls), 1)
+        self.assertIn('\nstatus: verified\n', self.path('refunded').read_text())
+
     def test_cutover_finishes_with_an_external_wiki_path(self):
         from memvane.wiki.compile import wiki_compile_worker as owner
 

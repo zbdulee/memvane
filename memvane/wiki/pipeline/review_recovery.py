@@ -12,9 +12,14 @@ INTERRUPTED = 'review_recovery_interrupted'
 
 
 def _unreturned_tag_slots(receipt):
-    slots = receipt.get('segmentEntries', 0)
-    uncertain = ('transport', 'potentiallyPaid', 'failure', 'notStarted', 'quotaDuplicate')
-    return slots if type(slots) is int and receipt.get('attempts') == slots and not any(receipt.get(key) for key in uncertain) else 0
+    slots, attempts = receipt.get('segmentEntries', 0), receipt.get('attempts')
+    uncertain = ('transport', 'potentiallyPaid', 'quotaDuplicate')
+    if type(slots) is not int or type(attempts) is not int or any(receipt.get(key) for key in uncertain):
+        return 0
+    # The tag removes a proved refund from slots and retains the entry in attempts.
+    if receipt.get('notStarted'):
+        return slots if attempts > slots else 0
+    return slots if attempts == slots and not receipt.get('failure') else 0
 
 
 def record_review_entry(key, previous, progress, outcome):
