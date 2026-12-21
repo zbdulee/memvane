@@ -123,7 +123,7 @@ class VerifyRepairRegressions(ReviewReload):
                     self.assertEqual(len(fake.calls), 1)
                     self.assertEqual(self.reload()['queued'], 0)
 
-    def test_h6_f9_a_same_bytes_publish_is_not_the_previous_jobs_generation(self):
+    def test_h06_h07_same_bytes_replay_and_recreation_have_distinct_outcomes(self):
         self.fresh_project()
         path = self.compile_card('alpha')
         original = self.fake(FAIL)
@@ -139,6 +139,18 @@ class VerifyRepairRegressions(ReviewReload):
         self.assertEqual((published.state, path.stat().st_ino), ('published', inode))
         with pipeline.open_pipeline(self.root, readonly=True) as store:
             state = store.card_recovery_state(self.root, self.wiki, target)
+        self.assertEqual(state['generation']['id'], previous['id'])
+        self.assertEqual(self.reload()['queued'], 0)
+        self.run_verify()
+        self.assertEqual(len(original.calls), 1)
+        content = path.read_bytes()
+        path.unlink()
+        generation = {k: v for k, v in generation.items() if k != 'initialReviewJobId'}
+        recreated = pipeline.publish_card(self.root, self.wiki, path.relative_to(self.wiki), content,
+                                           generation=generation)
+        self.assertEqual(recreated.state, 'published')
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            state = store.card_recovery_state(self.root, self.wiki, target)
         self.assertGreater(state['generation']['id'], previous['id'])
         self.assertEqual(self.reload()['queued'], 1)
         second = self.fake(FAIL)
@@ -146,7 +158,7 @@ class VerifyRepairRegressions(ReviewReload):
         self.assertEqual(len(second.calls), 1)
         self.assertEqual(self.reload()['queued'], 0)
 
-    def test_f5_f15_verify_retries_an_undurable_call_once_then_halts_repeated_interruptions(self):
+    def test_f5_f15_verify_retries_then_h21_recovers_only_a_closed_unreturned_review(self):
         for resumes in (True, False):
             with self.subTest(resumes=resumes):
                 self.fresh_project()
@@ -166,6 +178,10 @@ class VerifyRepairRegressions(ReviewReload):
                 result = self.records()[0]
                 self.assertEqual((result['state'], result['reason']), ('done', 'kept') if resumes
                                  else ('dropped', 'requeue_exhausted'))
+                self.assertEqual(self.reload()['queued'], int(not resumes))
+                fake = self.fake(PASS)
+                self.run_verify()
+                self.assertEqual(len(fake.calls), int(not resumes))
                 self.assertEqual(self.reload()['queued'], 0)
 
     def test_f16_quota_gate_does_not_consume_other_engines_or_retry_at_early_wake(self):
@@ -1042,7 +1058,7 @@ class VerifyRepairRegressions(ReviewReload):
             self.run_verify()
         self.assertEqual((reconcile['reviewed'], reconcile['queued'], len(fake.calls)), (1, 0, 0))
 
-    def test_pre_upgrade_v1112_evicted_generation_and_jobs_preserve_legacy_without_rebilling(self):
+    def test_pre_upgrade_v1112_evicted_generation_and_jobs_report_current_gap_without_rebilling(self):
         self.fresh_project()
         self.compile_card('alpha', 'Original source.')
         self.released('v1.1.12', 'tagged_released_pipeline.py', 'verify', self.root, 1, 'fail')
@@ -1055,14 +1071,14 @@ class VerifyRepairRegressions(ReviewReload):
         outcome = self.outcome('alpha')
         self.assertIsNotNone(outcome)
         self.assertIsNone(outcome['verdict'])
-        self.assertEqual(outcome['result'], 'legacy_history_unverified')
+        self.assertEqual(outcome['result'], 'current_history_missing')
         from memvane.wiki.engines import api as engines
         with mock.patch.dict(os.environ, {'XDG_CONFIG_HOME': str(self.home / 'engine-settings')}):
             engines.set_extractor_cli('claude', phase='verify', home=self.home)
             reconcile = self.reload()
             fake = self.fake(PASS)
             self.run_verify()
-        self.assertEqual((reconcile['legacyUnverified'], reconcile['queued'], len(fake.calls)), (1, 0, 0))
+        self.assertEqual((reconcile['legacyUnverified'], reconcile['queued'], len(fake.calls)), (0, 0, 0))
 
     # -- 5. Current writer verify-disabled creation evidence & external auto entry point --------
 

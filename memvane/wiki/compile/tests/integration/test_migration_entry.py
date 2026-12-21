@@ -82,7 +82,7 @@ class MigrationEntry(FixtureCase):
         source = Path(worker.__file__).read_text()
         main = source[source.index('def _main():'):source.index('def _claim_frozen_work')]
         lock = main.index('run_lock = try_run_lock(root)')
-        call = main.index('migrated = migrate_v1_state(root, config)')
+        call = main.index('migrated = _upgrade_wiki_ledger(root, config, selected_route)')
         release = main.index('os.close(run_lock)')
         self.assertLess(lock, call)
         self.assertLess(call, main.index('return _main_locked('))

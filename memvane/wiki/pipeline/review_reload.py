@@ -35,6 +35,9 @@ import json
 import re
 import time
 
+from memvane.wiki.pipeline.review_recovery import (
+    _open_review_blocks, _unscoped_verdict_on_image, _verify_jobs_status, queue_recovery, recovery_admission,
+)
 from memvane.wiki.pipeline.types import (CARD_IMAGE_KIND, LEGACY_HISTORY_UNVERIFIED,
                                          REQUEUE_EXHAUSTED_REASON, REVIEW_RELOAD_MARKER,
                                          TERMINAL_VERIFY_REASONS, VERIFY_RECHECK_KIND, VERIFY_VERDICT_KIND, verify_proof_key)
@@ -129,6 +132,8 @@ def verdict_row_from_job(target: str, state: str, reason: str | None, payload: d
         return proof, _stale_verdict_row(base, recorded, payload)
     if state == 'dropped' and reason == REQUEUE_EXHAUSTED_REASON:
         return proof, _halted_verdict_row(base, recorded, payload)
+    if state == 'dropped' and reason == 'review_recovery_interrupted':
+        return proof, {**base, 'verdict': None, 'result': reason, 'reasons': [reason]}
     return None
 
 
@@ -316,38 +321,28 @@ def _is_explicit_disabled_creation(gen: dict, card_sha: str, rev_digest: str | N
 
 def is_legacy_history_unverified(card_sha: str, source_hash: str | None,
                                  card_image: dict | None, generations: list[dict],
-                                 reload_marked: bool, *, rev_digest: str | None = None,
-                                 logs=()) -> bool:
-    """True when a rowless card has prior ledger ancestry whose verify history is completely gone.
-
-    Never proves a card from path/status/age/origin-prefix alone: requires matching
-    ``card_image`` (when present) and that the latest live-writing generation row
-    (a 2.0 first-card ``created`` publish ``originKey='publish:<tx_id>'`` or, once
-    ``reload_marked``, a 1.x ``v1-manifest:`` write) matches ``source_hash``.
-    A current-writer creation explicitly stamped ``reviewState='unreviewed_disabled'``
-    for the exact ``(cardSha256, sourceRevisionsDigest)`` is NOT legacy (unless a
-    subsequent verdict audit proves a verifier already ran). When ``card_image`` matches
-    and a verdict audit exists at/after its publish time even though old retention evicted
-    the creation generation, preserves conservatively as legacy.
-    """
-    if (card_image is not None and card_image.get('bodyHash') != card_sha) or (
-            not source_hash and card_image is None):
-        return False
-    paid_after_image = bool(card_image is not None and _has_verdict_log_since(logs, card_image.get('updatedNs', 0)))
+                                 reload_marked: bool) -> bool:
+    """Recognize an imported manifest whose card and source evidence still agree."""
     latest = _latest_live_write(generations)
-    if latest is None:
-        return paid_after_image
-    if source_hash and latest.get('sourceHash') != source_hash:
-        return False
-    if _is_v2_publish_creation(latest):
-        if _is_explicit_disabled_creation(latest, card_sha, rev_digest) and not paid_after_image:
-            return False
+    return bool(reload_marked and latest and _is_v1_manifest_write(latest) and source_hash
+                and latest.get('sourceHash') == source_hash
+                and (card_image is None or card_image.get('bodyHash') == card_sha))
+
+
+def unresolved_publish_history(sha, card_image, generations, logs):
+    latest = _latest_live_write(generations)
+    if latest is not None and _is_v2_publish_creation(latest):
         return True
-    return bool(reload_marked and source_hash)
+    return bool(card_image and card_image.get('bodyHash') == sha
+                and _has_verdict_log_since(logs, card_image['updatedNs']))
 
 
 def current_publish_generation(card_sha, rev_digest, card_image, generations):
     """Return the generation of an exact published image, excluding migration ancestry."""
+    if card_image and card_image.get('bodyHash') == card_sha and rev_digest:
+        lineage = card_image.get('lineage')
+        if lineage and lineage.get('sourceRevisionsDigest') in (None, rev_digest):
+            return {**lineage, 'sourceRevisionsDigest': rev_digest}
     latest = _latest_live_write(generations)
     if (card_image and card_image.get('bodyHash') == card_sha and rev_digest and latest
             and _is_v2_publish_creation(latest) and latest.get('cardSha256') == card_sha
@@ -357,7 +352,7 @@ def current_publish_generation(card_sha, rev_digest, card_image, generations):
 
 
 def generation_audit(logs, generation, generations, sha, rev_digest):
-    if not generation:
+    if not generation or generation.get('ambiguous'):
         return logs
     repeated = sum(row.get('cardSha256') == sha and row.get('sourceRevisionsDigest') == rev_digest
                    for row in generations if _is_v2_publish_creation(row)) > 1
@@ -377,10 +372,14 @@ def write_review_suppression(cur, target, proof, payload, now, *, protect_only=F
         generation = None
     if generation:
         payload['publishOrigin'] = generation['originKey']
+    origin = payload.get('publishOrigin')
+    known_origin = origin is not None and cur.execute(
+        'SELECT 1 FROM card_generations WHERE target_path=? AND origin_key=?', (target, origin),
+    ).fetchone() is not None
     encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
     keys = [] if protect_only else [(VERIFY_VERDICT_KIND, target)]
-    if generation:
-        keys.append((VERIFY_PROOF_KIND, verify_proof_key(target, generation['originKey'], proof)))
+    if generation or known_origin:
+        keys.append((VERIFY_PROOF_KIND, verify_proof_key(target, origin, proof)))
     conflict = ('DO NOTHING' if protect_only else 'DO UPDATE SET body_hash=excluded.body_hash, '
                 'payload_json=excluded.payload_json, updated_ns=excluded.updated_ns')
     cur.executemany(
@@ -429,6 +428,8 @@ def _suppression_status(cur, target: str, proof_digest: str | None, generation, 
         payload = json.loads(row['payload_json'])
     except ValueError:
         payload = {}
+    if generation and generation.get('ambiguous') and isinstance(payload, dict):
+        payload = {**payload, 'publishOrigin': origin}
     return _review_payload_status(payload, origin, engine_environment)
 
 
@@ -452,36 +453,6 @@ def _review_payload_status(payload, origin, engine_environment):
     return 'reviewed', None
 
 
-def _verify_jobs_status(cur, target: str, sha: str, revisions: list | None, *,
-                        terminal_only: bool, origin=None) -> tuple[str | None, dict | None]:
-    wanted = _canonical_revisions(revisions)
-    status = None
-    for row in cur.execute("SELECT state, reason, payload_json FROM verify_jobs WHERE target_path = ? "
-                           "AND state IN ('done', 'dropped') ORDER BY created_ns DESC, job_id DESC", (target,)):
-        try:
-            payload = json.loads(row['payload_json'])
-        except ValueError:
-            continue
-        if not (isinstance(payload, dict) and payload.get('kind', 'review') == 'review'
-                and payload.get('expectedTargetHash') == sha
-                and payload.get('_publishOrigin') in (None, origin)):
-            continue
-        if wanted is not None:
-            recorded_revs = _canonical_revisions(payload.get('sourceRevisions'))
-            if recorded_revs is not None and recorded_revs != wanted:
-                continue
-        if not terminal_only or _is_terminal_verdict_row(row['state'], row['reason']):
-            return 'reviewed', None
-        paid = _paid_verdict_of(payload)
-        if row['state'] == 'done' and row['reason'] == 'stale_revision' and paid is not None:
-            return ('resume_pass' if paid['verdict'] == 'pass' else 'reviewed'), paid
-        if _is_halted_retry_row(row['state'], row['reason']):
-            status = 'halted'
-        elif row['state'] in ('done', 'dropped') and status is None:
-            status = 'unpaid_close'
-    return status, None
-
-
 def _generation_entry(row) -> dict:
     entry = {
         'id': row['id'], 'targetPath': row['target_path'], 'sourceHash': row['source_hash'],
@@ -499,6 +470,8 @@ def _generation_entry(row) -> dict:
 
 
 def _target_ledger_evidence(cur, target: str, *, include_audit=True) -> tuple[dict | None, list[dict], list[dict]]:
+    from memvane.wiki.pipeline.image_history import image_lineage
+
     img_row = cur.execute(
         'SELECT body_hash, payload_json, updated_ns FROM suppressions WHERE kind = ? AND key = ?',
         (CARD_IMAGE_KIND, target),
@@ -510,6 +483,7 @@ def _target_ledger_evidence(cur, target: str, *, include_audit=True) -> tuple[di
         except ValueError:
             img_payload = {}
         card_image = {'bodyHash': img_row['body_hash'], 'payload': img_payload, 'updatedNs': img_row['updated_ns']}
+        card_image['lineage'] = image_lineage(cur, target, card_image)
     gen_rows = cur.execute(
         'SELECT id, target_path, source_hash, action, origin_key, created_ns, row_json '
         'FROM card_generations WHERE target_path = ? ORDER BY id', (target,),
@@ -575,14 +549,16 @@ def _current_recheck_status(cur, target, payload, origin):
 def _classify_payload(cur, payload: dict, *, terminal_only: bool, reload_marked: bool,
                       now: int) -> tuple[str, list[dict], dict | None]:
     target, sha = payload['targetPath'], payload['expectedTargetHash']
-    if cur.execute("SELECT 1 FROM verify_jobs WHERE target_path = ? AND state IN ('queued', 'claimed', 'deferred')",
-                   (target,)).fetchone():
+    if _open_review_blocks(cur, payload):
         return 'open', [], None
     card_image, generations, logs = _target_ledger_evidence(cur, target)
     rev_digest = payload.get('sourceRevisionsDigest')
-    source_hash = payload.get('sourceHash')
     current = current_publish_generation(sha, rev_digest, card_image, generations)
     origin = current['originKey'] if current else None
+    if current and current.get('review'):
+        return 'reviewed', [], None
+    if recovery_admission(cur, payload, current, None) == 'halted':
+        return 'halted', [], None
     recheck_status = _current_recheck_status(cur, target, payload, origin)
     if recheck_status is not None:
         return recheck_status, generations, None
@@ -590,29 +566,50 @@ def _classify_payload(cur, payload: dict, *, terminal_only: bool, reload_marked:
     sup_status, sup_recorded = _suppression_status(cur, target, payload.get('proofDigest'), current, now,
                                                        payload.get('_engineEnvironment'))
     if sup_status is not None:
-        return sup_status, generations, sup_recorded
+        return _resolve_review_status(cur, payload, current, sup_status, generations, sup_recorded)
     job_status, job_recorded = _verify_jobs_status(cur, target, sha, payload.get('sourceRevisions'),
-                                                   terminal_only=terminal_only, origin=origin)
+                                                   terminal_only=terminal_only, origin=origin,
+                                                   ambiguous=bool(current and current.get('ambiguous')))
     if job_status == 'resume_pass' and job_recorded is not None:
         return 'resume_pass', generations, job_recorded
     if job_status in ('reviewed', 'halted'):
         if job_status == 'reviewed' and job_recorded is not None:
             _persist_recovered_verdict(cur, target, sha, payload.get('sourceRevisionsDigest'),
                                        payload.get('proofDigest'), job_recorded, now)
-        return job_status, [], None
+        return _resolve_review_status(cur, payload, current, job_status, [], None)
+    return _classify_unsettled(cur, payload, current, (card_image, generations, logs),
+                              terminal_only=terminal_only, reload_marked=reload_marked,
+                              unpaid_close=job_status == 'unpaid_close', now=now)
+
+
+def _resolve_review_status(cur, payload, current, status, generations, recorded):
+    repair = recovery_admission(cur, payload, current, status)
+    return ('queue_recovery', [current], repair) if repair else (status, generations, recorded)
+
+
+def _classify_unsettled(cur, payload, current, evidence, *, terminal_only, reload_marked, unpaid_close, now):
+    card_image, generations, logs = evidence
+    target, sha = payload['targetPath'], payload['expectedTargetHash']
+    rev_digest, source_hash = payload.get('sourceRevisionsDigest'), payload.get('sourceHash')
     recovered = recover_audit_verdict(logs, sha, rev_digest, source_hash, card_image, generations)
     if recovered is not None:
         _persist_recovered_verdict(cur, target, sha, rev_digest, payload.get('proofDigest'), recovered, now)
         return 'reviewed', generations, None
-    unpaid = (job_status == 'unpaid_close'
-              or has_unpaid_skip_audit(logs, sha, rev_digest, source_hash, card_image, generations))
+    unpaid = unpaid_close or has_unpaid_skip_audit(logs, sha, rev_digest, source_hash, card_image, generations)
     if terminal_only and not current and not unpaid and is_legacy_history_unverified(
-            sha, source_hash, card_image, generations, reload_marked, rev_digest=rev_digest, logs=logs):
+            sha, source_hash, card_image, generations, reload_marked):
         return 'legacyUnverified', generations, None
+    if terminal_only and not current and not unpaid and unresolved_publish_history(sha, card_image, generations, logs):
+        return 'halted', generations, None
     if not payload.get('engine'):
         return 'engineUnknown', generations, None
     missing = current and not unpaid and not _is_explicit_disabled_creation(current, sha, rev_digest)
-    return ('queue_current_history_missing' if missing else 'queue'), generations, None
+    if missing and not current.get('ambiguous') and _unscoped_verdict_on_image(logs, card_image):
+        return 'halted', generations, None
+    repair = recovery_admission(cur, payload, current, 'missing')
+    if repair:
+        return 'queue_recovery', [current], repair
+    return ('queue_current_history_missing' if missing else 'queue'), [current] if current else generations, None
 
 
 def _queue_unsettled(store, cur, payloads: list[dict], *, terminal_only: bool) -> dict:
@@ -623,10 +620,12 @@ def _queue_unsettled(store, cur, payloads: list[dict], *, terminal_only: bool) -
     for index, payload in enumerate(payloads):
         decision, generations, saved_recorded = _classify_payload(
             cur, payload, terminal_only=terminal_only, reload_marked=reload_marked, now=now)
+        if decision == 'queue_recovery':
+            queue_recovery(store, cur, payload, saved_recorded, generations[0], now + index)
+            counts['queued'] += 1
+            continue
         if decision in ('resume_pass', 'queue', 'queue_current_history_missing'):
-            current = _latest_live_write(generations)
-            if current is not None and current.get('cardSha256') == payload['expectedTargetHash']:
-                payload = {**payload, '_publishOrigin': current['originKey']}
+            payload = _reload_origin(payload, generations)
         if decision == 'resume_pass' and saved_recorded is not None:
             resumed = {
                 **payload, '_verdict': saved_recorded,
@@ -636,6 +635,7 @@ def _queue_unsettled(store, cur, payloads: list[dict], *, terminal_only: bool) -
             store._insert_job(cur, 'verify', resumed, now + index)
             counts['queued'] += 1
         elif decision in ('queue', 'queue_current_history_missing'):
+            payload = {k: v for k, v in payload.items() if k != '_verifyMaxSourceChars'}
             if decision == 'queue_current_history_missing':
                 counts['currentHistoryMissing'] = counts.get('currentHistoryMissing', 0) + 1
                 payload = {**payload, 'reloadReason': 'current_history_missing'}
@@ -653,6 +653,13 @@ def _queue_unsettled(store, cur, payloads: list[dict], *, terminal_only: bool) -
         cur.execute('INSERT OR IGNORE INTO pipeline_meta(key, value) VALUES(?, ?)',
                     (REVIEW_RELOAD_MARKER, str(time.time())))
     return counts
+
+
+def _reload_origin(payload, generations):
+    current = generations[-1] if generations and generations[-1].get('txn') else _latest_live_write(generations)
+    if current is not None and current.get('cardSha256') == payload['expectedTargetHash']:
+        return {**payload, '_publishOrigin': current['originKey']}
+    return payload
 
 
 def reconcile_reviews(store, payloads: list[dict]) -> dict:

@@ -5,6 +5,7 @@ from contextlib import contextmanager
 import errno
 import fcntl
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -62,6 +63,31 @@ def _validate_target(wiki_root: Path, target_path: Path | str) -> tuple[Path, st
     if target.is_symlink():
         raise PipelineError('unsafe_target_path')
     return target, rel.as_posix()
+
+
+def repin_card_inode(store, project_root, wiki_root, target_path, *, expected_image, origin, operation_id,
+                     lock_context, authorize):
+    """Relink a proved identical live image without writing the card itself."""
+    from memvane.wiki.pipeline.image_history import repin_image
+
+    root = Path(project_root).resolve()
+    with lock_context():
+        target, _ = _validate_target(wiki_root, target_path)
+        key = target.relative_to(root).as_posix()
+        before = target.lstat()
+        image = _sha256_file(target)
+        if before.st_nlink != 1 or image != (before.st_ino, expected_image['bodyHash']):
+            return False
+
+        def recheck():
+            if not authorize():
+                return False
+            after = target.lstat()
+            return (os.path.samestat(before, after) and after.st_nlink == 1
+                    and (before.st_ctime_ns, before.st_mtime_ns, before.st_size) == (
+                        after.st_ctime_ns, after.st_mtime_ns, after.st_size))
+
+        return repin_image(store, key, expected_image, origin, before.st_ino, operation_id, recheck)
 
 
 @contextmanager
@@ -170,6 +196,58 @@ def _finish_then_drop_temp(store, tx_id: str, state: str, temp_path: Path, **aud
     fsync_dir(temp_path.parent)
 
 
+def _repin_refused(store, tx, rel, temp, target, candidate, displaced, *, rollback):
+    if rollback and _sha256_file(target) == candidate and _sha256_file(temp) == displaced:
+        _exchange(temp, target)
+    # Rule 1: a settlement must precede cleanup of the owned temp image.
+    if _sha256_file(temp) == candidate:
+        _finish_then_drop_temp(store, tx, 'aborted', temp)
+    else:
+        store.finish_publish_txn(tx, 'aborted')
+    return PublishOutcome(tx, rel, 'aborted', reason='drift_unproved')
+
+
+def _try_exchange(temp, target):
+    try:
+        _exchange(temp, target)
+    except OSError as exc:
+        if exc.errno not in EXCHANGE_UNSUPPORTED_ERRNOS:
+            raise
+        return False
+    return True
+
+
+def _apply_repin(store, tx, rel, temp, target, key, candidate, transition, authorize):
+    from memvane.wiki.pipeline.image_history import repin_expected
+
+    spec = transition['repin']
+    live = (spec['liveInode'], spec['liveSha'])
+    installed = _sha256_file(target) == candidate and _sha256_file(temp) == live
+
+    def valid():
+        return authorize is not None and authorize(spec) and repin_expected(store, key, spec)
+
+    if not valid():
+        return _repin_refused(store, tx, rel, temp, target, candidate, live, rollback=installed)
+    same_bytes = live[1] == candidate[1] and not installed
+    if not installed:
+        if _sha256_file(target) != live or _sha256_file(temp) != candidate:
+            return _repin_refused(store, tx, rel, temp, target, candidate, live, rollback=False)
+        if not same_bytes and not _try_exchange(temp, target):
+            return _repin_refused(store, tx, rel, temp, target, candidate, live, rollback=False)
+    expected = (live, candidate) if same_bytes else (candidate, live)
+    if not valid() or (_sha256_file(target), _sha256_file(temp)) != expected:
+        return _repin_refused(store, tx, rel, temp, target, candidate, live, rollback=not same_bytes)
+    try:
+        _finish_then_drop_temp(store, tx, 'published', temp,
+                               card_image=(key, live[0]), no_op=same_bytes)
+    except PipelineError as exc:
+        if str(exc) != 'repin_ledger_changed':
+            raise
+        return _repin_refused(store, tx, rel, temp, target, candidate, live, rollback=not same_bytes)
+    return PublishOutcome(tx, rel, 'published', live_sha=candidate[1], displaced_sha=live[1])
+
+
 # Errors the OS returns when the file system (or kernel) has no atomic exchange.
 EXCHANGE_UNSUPPORTED_ERRNOS = frozenset(
     code for code in (getattr(errno, name, None) for name in ('EINVAL', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS'))
@@ -188,15 +266,16 @@ def _image_path(root: Path, target: Path) -> str | None:
     return target.relative_to(root).as_posix() if target.is_relative_to(root) else None
 
 
-def _apply(store, tx_id: str, rel: str, temp_path: Path, target: Path, temp_sha: str,
+def _apply(store, tx_id: str, rel: str, temp_path: Path, target: Path, temp_image: tuple[int, str],
            image_path: str | None,
            expected: str | None, audit_kind: str | None, audit_payload: dict | None) -> PublishOutcome:
+    _, temp_sha = temp_image
     live = _sha256_file(target)
     live_sha = live[1] if live is not None else None
     if live_sha == temp_sha:
         # Same bytes already live (a same-second repeat or a replayed publish).
         _finish_then_drop_temp(store, tx_id, 'published', temp_path,
-                               audit_kind=audit_kind, audit_payload=audit_payload)
+                               audit_kind=audit_kind, audit_payload=audit_payload, no_op=True)
         return PublishOutcome(tx_id, rel, 'published', live_sha=live_sha, displaced_sha=expected)
     if not _cas_matches(live_sha, expected):
         _finish_then_drop_temp(store, tx_id, 'conflict_user_edited', temp_path)
@@ -226,6 +305,8 @@ def _apply(store, tx_id: str, rel: str, temp_path: Path, target: Path, temp_sha:
             return PublishOutcome(tx_id, rel, 'aborted', live_sha=live_sha, displaced_sha=expected,
                                   reason=EXCHANGE_UNSUPPORTED)
         state = _settle_exchange(temp_path, target, expected)
+    if state == 'published' and _sha256_file(target) != temp_image:
+        state = 'published_user_edited'
     if state == 'published':
         if expected is None:
             image = (image_path, None) if image_path else None
@@ -247,7 +328,8 @@ def publish_card(project_root: Path | str, wiki_root: Path | str, target_path: P
                  content: str | bytes, *, expected_target_sha: str | None = None,
                  audit_kind: str | None = None,
                  audit_payload: dict | None = None, tx_id: str | None = None,
-                 lock_context=None, generation: dict | None = None) -> PublishOutcome:
+                 lock_context=None, generation: dict | None = None, transition: dict | None = None,
+                 authorize_repin=None) -> PublishOutcome:
     """Publish a card via same-dir temp, SQLite txn, CAS, and one atomic rename or exchange.
 
     Product callers pass ``lock_context``: the pipeline cannot import the workspace
@@ -256,6 +338,11 @@ def publish_card(project_root: Path | str, wiki_root: Path | str, target_path: P
     """
     root, wiki = Path(project_root), Path(wiki_root)
     target, rel = _validate_target(wiki, target_path)
+    from memvane.wiki.pipeline.image_history import normalize_transition
+    transition = normalize_transition(transition)
+    repin = (transition or {}).get('repin')
+    if repin is not None:
+        _validate_repin(root, target, generation, repin, expected_target_sha)
     payload = content.encode('utf-8') if isinstance(content, str) else bytes(content)
     resolved_tx = tx_id or uuid.uuid4().hex
     temp_name = f'{TEMP_PREFIX}{resolved_tx}{TEMP_SUFFIX}'
@@ -272,19 +359,31 @@ def publish_card(project_root: Path | str, wiki_root: Path | str, target_path: P
         store.begin_publish_txn(
             rel, temp_name, temp_ino, temp_sha,
             expected_target_sha=expected_target_sha, tx_id=resolved_tx,
-            generation=generation,
+            generation=generation, transition=transition,
         )
         locks = lock_context() if lock_context is not None else _card_locks(root)
         with locks:
             if store.get_fence(FENCE_GLOBAL_PUBLISH) is not None:
                 _finish_then_drop_temp(store, resolved_tx, 'aborted', temp_path)
                 return PublishOutcome(resolved_tx, rel, 'aborted', displaced_sha=expected_target_sha)
-            return _apply(store, resolved_tx, rel, temp_path, target, temp_sha,
+            if transition and transition.get('repin'):
+                return _apply_repin(store, resolved_tx, rel, temp_path, target, _image_path(root, target),
+                                    (temp_ino, temp_sha), transition, authorize_repin)
+            return _apply(store, resolved_tx, rel, temp_path, target, (temp_ino, temp_sha),
                           _image_path(root, target), expected_target_sha, audit_kind, audit_payload)
 
 
+def _validate_repin(root, target, generation, spec, expected):
+    if not (isinstance(spec, dict) and isinstance(spec.get('workId'), str) and bool(spec['workId'])
+            and isinstance(spec.get('origin'), str) and type(spec.get('liveInode')) is int
+            and isinstance(expected, str) and spec.get('liveSha') == expected
+            and isinstance(spec.get('ledgerImage'), dict) and isinstance(spec.get('authority'), dict)
+            and generation is None and _image_path(root, target) == spec.get('targetPath')):
+        raise PipelineError('invalid_repin_intent')
+
+
 def recover_publishes(project_root: Path | str, wiki_root: Path | str, *,
-                      lock_context=None) -> list[PublishOutcome]:
+                      lock_context=None, authorize_repin=None) -> list[PublishOutcome]:
     """Deterministically roll forward, roll back, or finalize interrupted publish txns,
     then remove ``.publish-*.tmp`` files that no open txn owns.
 
@@ -302,7 +401,7 @@ def recover_publishes(project_root: Path | str, wiki_root: Path | str, *,
             pending = store.open_publish_txns(state='publishing')
             for row in pending:
                 try:
-                    outcomes.append(_recover_one(store, root, wiki, row))
+                    outcomes.append(_recover_one(store, root, wiki, row, authorize_repin=authorize_repin))
                 except (PipelineError, OSError) as exc:
                     store.finish_publish_txn(row['tx_id'], 'aborted')
                     outcomes.append(PublishOutcome(
@@ -454,7 +553,7 @@ def _sweep_orphan_temps(store, wiki: Path) -> int:
     return removed
 
 
-def _recover_one(store, root: Path, wiki: Path, row: dict) -> PublishOutcome:
+def _recover_one(store, root: Path, wiki: Path, row: dict, *, authorize_repin=None) -> PublishOutcome:
     tx_id = row['tx_id']
     target, rel = _validate_target(wiki, row['target_path'])
     temp_path = target.with_name(row['temp_name'])
@@ -464,10 +563,14 @@ def _recover_one(store, root: Path, wiki: Path, row: dict) -> PublishOutcome:
     live_sha = live[1] if live is not None else None
     ours = (row['temp_ino'], row['temp_sha'])
     image_path = _image_path(root, target)
+    intent = json.loads(row['generation_json'] or '{}')
+    transition = intent.get('transition') if isinstance(intent, dict) else None
+    if transition and transition.get('repin'):
+        return _apply_repin(store, tx_id, rel, temp_path, target, image_path, ours, transition, authorize_repin)
 
     if temp_info is not None and temp_info == ours:
         # Stopped before the rename or exchange.
-        return _apply(store, tx_id, rel, temp_path, target, row['temp_sha'], image_path, expected, None, None)
+        return _apply(store, tx_id, rel, temp_path, target, ours, image_path, expected, None, None)
     if temp_info is not None and live == ours and expected is not None:
         # Stopped after the exchange: the temp name holds the displaced file.
         state = _settle_exchange(temp_path, target, expected)
@@ -481,7 +584,7 @@ def _recover_one(store, root: Path, wiki: Path, row: dict) -> PublishOutcome:
         return PublishOutcome(tx_id, rel, 'aborted', live_sha=live_sha, displaced_sha=expected)
     if live_sha == row['temp_sha']:
         image = (image_path, None) if live == ours and expected is None and image_path else None
-        store.finish_publish_txn(tx_id, 'published', card_image=image)
+        store.finish_publish_txn(tx_id, 'published', card_image=image, no_op=live != ours)
         return PublishOutcome(tx_id, rel, 'published', live_sha=live_sha, displaced_sha=expected)
     # Renamed, then a person edited or deleted the card: never overwrite or recreate it.
     store.finish_publish_txn(tx_id, 'published_user_edited')

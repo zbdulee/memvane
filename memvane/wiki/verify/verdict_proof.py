@@ -379,6 +379,8 @@ def _index_from_ledger(project_root, target_paths) -> dict:
     with pipeline.open_pipeline(project_root, readonly=True) as store:
         reload_marked = store.meta_get(REVIEW_RELOAD_MARKER) is not None
         verdicts, card_images, job_records, log_rows, generations = _ledger_rows(store, target_paths)
+        for target, lineage in store.read_image_lineages(card_images).items():
+            card_images[target]['lineage'] = lineage
         protected = store.protected_review_records(target_paths)
         rechecks = store.suppression_rows(VERIFY_RECHECK_KIND, target_paths)
     for rec in job_records:
@@ -615,15 +617,18 @@ def match_verify_outcome(index: dict, target_path: str, card_sha256: str, revisi
     proof = revision_proof_digest(card_sha256, revisions)
     generations = index.get('generations', {}).get(target_path, ())
     card_image = index.get('cardImages', {}).get(target_path)
-    latest = next((gen for gen in reversed(generations) if gen.get('originKey')), {})
+    latest = _outcome_generation(card_image, card_sha256, rev_digest, generations)
+    if latest.get('review'):
+        return _outcome_from_recovered_audit(latest['review'])
     origin = latest.get('originKey')
-    jobs = [rec for rec in jobs if rec['payload'].get('_publishOrigin') in (None, origin)]
+    ambiguous = latest.get('ambiguous') is True
+    jobs = [rec for rec in jobs if ambiguous or rec['payload'].get('_publishOrigin') in (None, origin)]
     open_job = _open_job_for(jobs, card_sha256, rev_digest)
     terminal_job = _terminal_job_for(jobs, card_sha256, rev_digest)
     sup = index.get('verdicts', {}).get(target_path)
     payload = sup.get('payload') if isinstance(sup, dict) else None
     if (not sup or sup.get('bodyHash') != proof
-            or (isinstance(payload, dict) and payload.get('publishOrigin') not in (None, origin))):
+            or (not ambiguous and isinstance(payload, dict) and payload.get('publishOrigin') not in (None, origin))):
         sup = None
         if (proof and origin and card_image and card_image.get('bodyHash') == card_sha256
                 and latest.get('cardSha256') == card_sha256 and latest.get('sourceRevisionsDigest') == rev_digest):
@@ -654,6 +659,13 @@ def match_verify_outcome(index: dict, target_path: str, card_sha256: str, revisi
             'jobState': None, 'jobReason': reason,
         }
     return None
+
+
+def _outcome_generation(card_image, sha, digest, generations):
+    lineage = (card_image or {}).get('lineage')
+    if lineage and card_image.get('bodyHash') == sha and lineage.get('sourceRevisionsDigest') in (None, digest):
+        return lineage
+    return next((gen for gen in reversed(generations) if gen.get('originKey')), {})
 
 
 _REGENERATE = frozenset(('quote_evidence_missing', 'quote_path_unknown', 'quote_range_invalid',

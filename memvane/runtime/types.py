@@ -133,6 +133,8 @@ class CoordinatorHandle(Protocol):
 
     def activity(self, lane, policy, report): ...
 
+    def quiesce_provider(self): ...
+
 
 class WakeQueueHandle(Protocol):
     """Public members of the runtime wake queue (``api.wake_queue``, ``WakeQueue``)."""

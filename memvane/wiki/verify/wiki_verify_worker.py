@@ -589,6 +589,8 @@ def _publish_sources_excluded(root, selected_route, text, job):
 def _verify_attempt_identity(job_id, job, expected, engine, max_chars):
     from memvane.wiki.verify.verdict_proof import revisions_digest
 
+    if job.get('_reviewRecovery'):
+        return f'verify:{job_id}:review-recovery', _sha(job['_reviewRecovery'].encode())
     proof = _sha(json.dumps([expected, revisions_digest(job.get('sourceRevisions')), engine, max_chars]).encode())
     return f'verify:{job_id}:{engine}', proof
 
@@ -661,7 +663,8 @@ def _invoke_review_plan(root, compile_cfg, job, payload, attempts, required, max
         # The paid reservation must be written before invoking a provider (rule 1).
         result = engines.call_paid(root, engine, key, proof,
                                    lambda: engines.run_extractor(attempt['argv'], payload, payload['timeout'], root),
-                                   claim_token=claim_token, single_entry=bool(job.get('_regenerationReview')))
+                                   claim_token=claim_token,
+                                   single_entry=bool(job.get('_regenerationReview') or job.get('_reviewRecovery')))
         # Only a verified pre-spawn absence allows a different ordinary verifier.
         if result[2] != 127:
             return result, attempt, attempted, index + 1 < len(attempts), required
@@ -768,6 +771,8 @@ def _failed_verification(root, vcfg, job, attempt, has_more, provenance, reason,
         log_verdict(log_path, {**base_record(job), 'result': 'deferred', 'reason': reason, 'engine': attempt['engine']})
         return 'queued', reason, False
     if reason == 'paid_attempt_stalled':
+        if job.get('_reviewRecovery'):
+            return 'dropped', 'review_recovery_interrupted', True
         log_verdict(log_path, {**base_record(job), 'result': 'skipped', 'reason': 'requeue_exhausted', 'engine': attempt['engine']})
         terminal = 'regeneration_first_review_exhausted' if job.get('_regenerationReview') else 'requeue_exhausted'
         return 'dropped', terminal, True
@@ -828,7 +833,7 @@ def _prepare_pass_intent(job, live, wiki_root, rendered, recorded, record, log_p
     return intent_path, None
 
 
-def _commit_verified_image(root, config, job, live, wiki_root, rendered, expected, store, authorize):
+def _commit_verified_image(root, config, job, live, wiki_root, rendered, expected, store, authorize, recorded):
     from memvane.wiki.pipeline import api as pipeline
 
     auto = job.get('_autoReverify') or job.get('_retroReview')
@@ -844,8 +849,12 @@ def _commit_verified_image(root, config, job, live, wiki_root, rendered, expecte
         if excluded is not None and excluded():
             return 'done', 'source_folder_excluded', True
         # Rule 1: report a completed review only after its publish CAS commits.
+        review = {'verdict': 'pass', 'result': 'verified', 'engine': recorded['engine'],
+                  'ts': recorded.get('ts'), 'reasons': recorded.get('reasons', [])}
         return pipeline.publish_card(root, wiki_root, live.resolve().relative_to(wiki_root), rendered,
-                                     expected_target_sha=expected, lock_context=nullcontext)
+                                     expected_target_sha=expected, lock_context=nullcontext,
+                                     transition={'role': 'verify_pass', 'sourceRevisions': job.get('sourceRevisions'),
+                                                 'review': review})
 
 
 def _supersede_unused_intent(path):
@@ -879,7 +888,8 @@ def _publish_pass(root, config, job, live, wiki_root, text, expected, recorded, 
         return early
     check = _PUBLISH_EXCLUDED.set(lambda: _publish_sources_excluded(root, selected_route, text, job))
     try:
-        outcome = _commit_verified_image(root, config, job, live, wiki_root, rendered, expected, store, authorize)
+        outcome = _commit_verified_image(root, config, job, live, wiki_root, rendered, expected, store, authorize,
+                                         recorded)
         if isinstance(outcome, tuple):
             _supersede_unused_intent(intent_path)
             if outcome[1] == 'source_folder_excluded':
@@ -1182,6 +1192,11 @@ def _settle_negative_verdict(root: Path, config: dict, store, token: str, row: d
         result_label = "inconclusive" if recorded["verdict"] == "inconclusive" else "kept"
         log_verdict(log_path, {**record, "result": result_label})
         return "done", "kept", True
+    if job.get('_reviewRecovery'):
+        _save_review_verdict(root, job, expected, verdict=recorded['verdict'], result='kept',
+                             reasons=recorded.get('reasons'), engine=recorded.get('engine'),
+                             ts=now_iso(), store=store)
+        return 'done', 'kept', True
     return _settle_negative_review(
         root, config, store, token, row, job, live, wiki_root, text, expected,
         recorded, record, log_path, host_cache, now=now,
@@ -1212,6 +1227,9 @@ def _published_generation_matches(store, job):
     origin = job.get('_publishOrigin')
     if not origin:
         return True
+    lineage = store.current_image_lineage(job['targetPath'])
+    if lineage:
+        return lineage['originKey'] == origin or (lineage.get('ambiguous') and not job.get('_reviewRecovery'))
     generations = store.generation_records([job['targetPath']])
     return next((g.get('originKey') for g in reversed(generations) if g.get('originKey')), None) == origin
 
@@ -1499,13 +1517,18 @@ def run(
                     result["processed"] += 1
                 if state == "queued":
                     returned += 1
-                # 3번 기준: 실패하면 행이 claimed로 남고 아래 release가 queued로 되돌린다.
-                store.finish_verify_job(row['jobId'], token, state, reason, retry=retry)
+                _finish_claim_report(store, token, row, state, reason, retry, result)
         finally:
             store.release_verify_claim(token)
         if inventory_waiting or any(row['payload'].get('_autoReverify') for row in store.queued_jobs('verify')):
             batch['remaining'] = max(batch['remaining'], 1)
     return _verify_batch_result(result, batch, returned, blocked, budget, produced)
+
+
+def _finish_claim_report(store, token, row, state, reason, retry, report):
+    # Rule 1: only a durably closed ordinary claim can ask the compile owner to evaluate recovery.
+    if store.finish_verify_job(row['jobId'], token, state, reason, retry=retry) and reason == 'requeue_exhausted':
+        report['reviewRecoveryPending'] = True
 
 
 def _verify_batch_result(result, batch, returned, blocked, budget, produced):

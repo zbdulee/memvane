@@ -28,6 +28,8 @@ from typing import Callable, Iterable
 
 from memvane.kernel import cooldown as kernel_cooldown
 from memvane.wiki.pipeline.decisions import supersession_proof_key
+from memvane.wiki.pipeline.image_history import LINEAGE, TRANSITION, UPGRADE_CURSOR
+from memvane.wiki.pipeline.review_recovery import RECOVERY
 from memvane.wiki.pipeline.review_reload import revisions_digest_of, verdict_row_from_job, write_review_suppression
 from memvane.wiki.pipeline.types import (AUDIT_KINDS, AUDIT_RETENTION, CAPACITY_ANSWER_KIND,
                                          GENERATIONS_PER_CARD, PAID_ATTEMPT_KIND, PERMANENT_DELETION_KIND,
@@ -51,6 +53,10 @@ _NOT_BLOCKED = ("(target_path IS NULL OR target_path NOT IN (SELECT value FROM j
 
 def _targets_arg(targets):
     return json.dumps(sorted(set(targets)))
+
+
+def _converting(db):
+    return db.execute('SELECT 1 FROM pipeline_meta WHERE key=?', (UPGRADE_CURSOR,)).fetchone() is not None
 
 
 def _delete_ids(cur, table: str, column: str, select_sql: str, values: tuple) -> int:
@@ -93,10 +99,10 @@ def _promote_pruned_verify_verdicts(cur, job_ids: list[str], now_ns: int) -> Non
         f'FROM verify_jobs WHERE job_id IN ({marks}) ORDER BY created_ns DESC, job_id DESC',
         job_ids,
     ).fetchall()
-    seen: set[str] = set()
+    seen: set[tuple[str, str, str | None]] = set()
     for row in rows:
         target = row['target_path']
-        if not isinstance(target, str) or not target or target in seen:
+        if not isinstance(target, str) or not target:
             continue
         try:
             payload = json.loads(row['payload_json'])
@@ -105,13 +111,16 @@ def _promote_pruned_verify_verdicts(cur, job_ids: list[str], now_ns: int) -> Non
         promoted = verdict_row_from_job(target, row['state'], row['reason'], payload)
         if promoted is None:
             continue
-        seen.add(target)
+        proof, verdict_row = promoted
+        identity = (target, proof, verdict_row.get('publishOrigin'))
+        if identity in seen:
+            continue
+        seen.add(identity)
         existing = cur.execute('SELECT body_hash, payload_json FROM suppressions WHERE kind = ? AND key = ? LIMIT 1',
                                (VERIFY_VERDICT_KIND, target)).fetchone()
-        proof, verdict_row = promoted
         if existing is not None:
-            if existing['body_hash'] != proof:
-                write_review_suppression(cur, target, proof, verdict_row, now_ns, protect_only=True)
+            # Rule 1: preserve the exact input even when a different life owns the displayed slot.
+            write_review_suppression(cur, target, proof, verdict_row, now_ns, protect_only=True)
             continue
         if _has_newer_settled_review(cur, target, row['created_ns'], row['job_id'], pruning):
             continue
@@ -122,6 +131,8 @@ class RetentionMixin:
     def prune_audit(self, now_ns: int, budget: int = RETENTION_BATCH, *, blocked_targets=()) -> int:
         removed = 0
         with self._write_tx() as cur:
+            if _converting(cur):
+                return 0
             for kind in AUDIT_KINDS:
                 age_ns, keep_rows = AUDIT_RETENTION.get(kind, AUDIT_RETENTION['default'])
                 left = budget - removed
@@ -144,6 +155,8 @@ class RetentionMixin:
     def prune_generations(self, budget: int = RETENTION_BATCH, *, blocked_targets=()) -> int:
         """Keep the newest rows of each card; separate live-write proof from replacement enqueues."""
         with self._write_tx() as cur:
+            if _converting(cur):
+                return 0
             return _delete_ids(
                 cur, 'card_generations', 'id',
                 'SELECT id FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY '
@@ -167,6 +180,8 @@ class RetentionMixin:
         marks = ','.join('?' for _ in TERMINAL_JOB_STATES)
         counts = {}
         with self._write_tx() as cur:
+            if _converting(cur):
+                return dict.fromkeys(('compileJobs', 'verifyJobs', 'publishTxns', 'dedupPairs', 'backfillCheckpoints'), 0)
             counts['compileJobs'] = _delete_ids(
                 cur, 'compile_jobs', 'job_id',
                 f'SELECT job_id FROM compile_jobs WHERE state IN ({marks}) AND updated_ns < ? '
@@ -389,6 +404,11 @@ class RetentionMixin:
             # A terminal row that is still retained could recreate a verdict at promotion.
             if cur.execute('SELECT 1 FROM verify_jobs WHERE target_path=? LIMIT 1', (target,)).fetchone():
                 return 0
+            cur.execute("DELETE FROM suppressions WHERE (kind=? AND key=? AND json_extract(payload_json,'$.originKey')=?) "
+                        "OR (kind=? AND json_extract(payload_json,'$.targetPath')=? "
+                        "AND json_extract(payload_json,'$.originKey')=?) "
+                        "OR (kind=? AND json_extract(key,'$[0]')=? AND json_extract(key,'$[1]')=?)",
+                        (LINEAGE, target, origin, TRANSITION, target, origin, RECOVERY, target, origin))
             candidates = cur.execute(
                 "SELECT * FROM suppressions WHERE (kind=? AND key=?) OR "
                 "(kind=? AND json_valid(key) AND json_extract(key, '$[0]')=? "
@@ -560,6 +580,8 @@ def maintain(store, *, wiki_root: Path | None, source_roots: Iterable[Path],
     roots = tuple(Path(item) for item in source_roots)
     report: dict = {}
     try:
+        if _converting(store._conn):
+            return {'stopped': 'upgrade_conversion_pending'}
         current = now()
         now_ns = int(current * 10**9)
         report['audit'] = store.prune_audit(now_ns, blocked_targets=blocked_targets)
