@@ -137,13 +137,22 @@ class WikiListReadTests(WikiListReadCase):
         released = self._released('v1.1.13', 'list', self.home, self.id, queries_path)['views']
         self.assertEqual(released[0]['generatedSummary']['verdictFailed'], 1)
         self.assertGreater(released[0]['generatedSummary']['queuedJobs'], 0)
+        missing_history = {'concepts/gen00.md', 'concepts/gen01.md'}
+        self.assertEqual({card['rel'] for card in released[0]['cards']
+                          if card['verifyResult'] == 'legacy_history_unverified'}, missing_history)
+        self.assertEqual(released[0]['generatedSummary']['legacyUnverified'], 0)
         published = list(self.project.wiki.rglob('*.md'))
         self.assertEqual(len(published), 18)
         expected_bytes = sum(path.stat().st_size for path in published)
         capacity = {'members': 18, 'totalMembers': 18, 'maxMembers': MAX_MEMBERS, 'unselectedMembers': 0,
                     'bytes': expected_bytes, 'totalBytes': expected_bytes, 'maxBytes': MAX_WIKI_BYTES,
                     'unselectedBytes': 0}
-        expected_views = [{**view, 'publicationUsage': capacity} for view in released]
+        missing = 'current_history_missing'
+        expected_views = [{
+            **view, 'publicationUsage': capacity,
+            'cards': [{**card, 'verifyResult': missing, 'verifyJobReason': missing}
+                      if card['rel'] in missing_history else card for card in view['cards']],
+        } for view in released]
         wiki_card_digest.clear()
         self.addCleanup(wiki_card_digest.clear)
         with mock.patch.object(wiki_card_digest, 'RACY_SECONDS', -1.0):
