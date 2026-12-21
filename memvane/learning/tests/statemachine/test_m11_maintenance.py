@@ -16,6 +16,7 @@ from unittest import mock
 from memvane.journal.api import ledger_read_json
 from memvane.kernel.resource_deferred import ResourceDeferred
 from memvane.learning import selector_maintenance as maintenance
+from memvane.learning import selector_renewal_observation as renewal
 from memvane.learning.context_learning import selector_heal
 from memvane.learning.context_learning.state_model import MAINTENANCE_RESULTS
 from memvane.learning.tests.integration import test_selector_retry as retry_tests
@@ -60,7 +61,8 @@ class MaintenanceResults(retry_tests.MaintenanceRetry):
         return 'kept' if not offers else 'backoff'
 
     def test_every_way_a_pass_ends_is_in_the_table(self):
-        source = Path(maintenance.__file__).read_text(encoding='utf-8')
+        source = '\n'.join(Path(module.__file__).read_text(encoding='utf-8')
+                           for module in (maintenance, renewal))
         self.assertEqual(sorted(set(re.findall(r"unsettled\('([a-z_]+)'\)", source))), sorted(INCOMPLETE))
         self.assertEqual({name: MAINTENANCE_RESULTS[name][3] for name in INCOMPLETE}, maintenance._INCOMPLETE)
         self.assertEqual(len(INCOMPLETE), 9)

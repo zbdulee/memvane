@@ -3,6 +3,7 @@ from pathlib import Path
 import os
 import re
 import tempfile
+import time
 from .contracts import digest
 from .dataset import read_private_json
 from .local_cycle import _atomic_json, _hash, _safe_file
@@ -154,15 +155,23 @@ def recover_completed(request):
 GROUPS_PER_PROCESS = 128
 
 
-def run_updates(cursor,groups,guard,update,save_head,rng,*,per_run=GROUPS_PER_PROCESS):
+def run_updates(cursor,groups,guard,update,save_head,rng,*,per_run=GROUPS_PER_PROCESS,committed_boundary=None,
+                first_commit=None):
     """Only fully committed optimizer groups advance the durable cursor."""
     losses=[]
     start=cursor.step
     for index in range(start,len(groups)):
+        if index and committed_boundary is not None:
+            committed_boundary()
+        timing = index == 0 and first_commit is not None
         with guard.step() as admission:
+            started_ns = time.clock_gettime_ns(time.CLOCK_MONOTONIC) if timing else None
             loss=update(groups[index],admission['microbatch_size'])
             cursor.commit(index+1,save_head,rng())
+            committed_ns = time.clock_gettime_ns(time.CLOCK_MONOTONIC) if timing else None
             losses.append(loss)
+        if timing:
+            first_commit(started_ns, committed_ns, cursor.step)
         if index+1-start>=per_run and cursor.step<len(groups):
             raise ValueError('learning_yield')
     return losses

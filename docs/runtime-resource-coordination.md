@@ -145,10 +145,11 @@ development execution guard is separate; see
   provider budget and acquires no compute or control lease. Refusal reports
   `laya_query_resource_deferred`, keeps the loaded model, and persists no prompt.
   Laya recall does not call `runtime_work.foreground`, so it advertises no
-  foreground demand to background learning work; when active training holds
-  `trainer.lock` with a live RSS reservation, `index_check` counts that RSS as
-  reclaimable (except under critical pressure) and writes a short-lived
-  `index-demand.json` hint so training yields within one step.
+  foreground demand to background learning work. `index_check` publishes a
+  short-lived `index-demand.json` hint while the trainer lease is held, including
+  before its first RSS sample. A project trainer's live reservation contributes
+  reclaimable memory outside critical pressure. During global Selector training,
+  indexing admission uses actual available memory with zero trainer RSS credit.
 - Runtime OS reports include macOS pressure level plus `memory_pressure -Q`,
   total/available memory and system load. Linux keeps PSI semantics rather than
   inventing a macOS free percentage. Denied/unknown observations defer work.
@@ -267,9 +268,11 @@ is ready; no new project enrollment or broader grant is inferred.
 
 ## Safe boundaries and limits
 
-Routine pressure yielding happens before the next full optimizer group, after
-the previous head/cursor was committed. The parent does not independently kill
-an adapter during that resource yield. Existing emergency RSS, monitor failure
+Global Selector admission checks index demand and due sync or compile wakes.
+Once admitted, the child checks those soft signals at committed optimizer group
+boundaries. The parent continues to enforce foreground, pressure, RSS,
+monitor and deadline stops. Project trainers use the parent priority grace
+period and their existing cooperative boundaries. Existing emergency RSS, monitor failure
 and wall-time failure cleanup remain failure paths, not successful checkpoints.
 Legacy non-cursor adapter calls are indivisible boundaries: they
 finish the current call, then refuse the next one if pressure has risen. The

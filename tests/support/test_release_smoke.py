@@ -10,11 +10,12 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import subprocess
 import sys
 from unittest import mock
 
-from tests.support.case import FixtureCase, scaled
+from tests.support.case import FixtureCase, scaled, wait_until
 from tests.support import smoke_fixture
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -1747,3 +1748,853 @@ class AgedRoundTrip(FixtureCase):
         self.assertIn('| Q1 RS-AGED | PASS |', (q2 / 'gate-after-release.md').read_text(encoding='utf-8'))
         self.assertEqual(next(row for row in stored['informational'] if row['id'] == 'Q1 RS-AGED')['status'],
                          smoke.PASS)
+
+
+# hdiutil on the account: images, where they are attached and which mount points are busy, in a state file.
+FAKE_HDIUTIL = r'''#!__PYTHON__
+import json, plistlib, sys
+from pathlib import Path
+STATE = Path('__STATE__')
+state = json.loads(STATE.read_text())
+args = sys.argv[1:]
+with open(str(STATE) + '.calls', 'a') as out:
+    out.write(json.dumps(args) + '\n')
+nodes = state.setdefault('nodes', {})
+if args[0] == 'info':
+    if state.get('infoFails'):
+        sys.exit(1)
+    # As hdiutil lists an APFS image: its whole disk first, the mounted volume later.
+    images = [{'image-path': image,
+               'system-entities': [{'dev-entry': '/dev/disk%d' % nodes.get(image, 99)},
+                                   {'mount-point': point, 'dev-entry': '/dev/disk%ds1' % nodes.get(image, 99)}]}
+              for image, point in state['attached'].items()]
+    sys.stdout.buffer.write(plistlib.dumps({'images': images}))
+elif args[0] == 'create':
+    if state.get('createFails'):
+        # As a create cut short: a partial image file and a non-zero exit.
+        Path(args[-1]).write_text('part')
+        sys.stderr.write('hdiutil: create failed - No space left on device\n')
+        sys.exit(1)
+    Path(args[-1]).write_text('image')
+elif args[0] == 'attach':
+    if state.get('attachFails'):
+        sys.stderr.write('hdiutil: attach failed - no such file\n')
+        sys.exit(1)
+    state['attached'][args[-1]] = args[args.index('-mountpoint') + 1]
+    nodes[args[-1]] = state.get('next', 10)
+    state['next'] = nodes[args[-1]] + 1
+elif args[0] == 'detach':
+    found = [image for image in state['attached'] if args[1] == '/dev/disk%d' % nodes.get(image, 99)]
+    if not found:
+        sys.stderr.write('hdiutil: detach failed - No such file or directory\n')
+        sys.exit(1)
+    if state['attached'][found[0]] in state.get('busy', []):
+        # As on a Korean account: the error text is localized whatever the locale variables say.
+        sys.stderr.write('hdiutil: couldn\'t unmount "disk9" - \ub9ac\uc18c\uc2a4 \uc0ac\uc6a9 \uc911\n')
+        sys.exit(16)
+    del state['attached'][found[0]]
+STATE.write_text(json.dumps(state))
+'''
+
+# The device reads and the copy the volume script makes, from the same state file: a path at or under an
+# attached image's mount point reports that image's device, its disk nodes that device, and a ``foreign``
+# mount point another volume's. ``copyFails`` stops the copy half way; ``detachDuringCopy`` detaches the
+# fixture image right after the copy.
+VOLUME_PROBE = r'''
+_STATE = __STATE__
+_real_mount_dev, _real_copy_tree = mount_dev, copy_tree
+
+def _image_dev(image):
+    return 1000 + sum(map(ord, os.path.basename(image)))
+
+def mount_dev(path):
+    state = json.load(open(_STATE))
+    real = os.path.realpath(path)
+    if real in state.get('foreign', []):
+        return 777
+    for image, point in state['attached'].items():
+        point = os.path.realpath(point)
+        if real == point or real.startswith(point + os.sep):
+            return _image_dev(image)
+    return _real_mount_dev(path)
+
+def node_rdev(entry):
+    number = re.fullmatch(r'/dev/disk(\d+)(s\d+)?', entry).group(1)
+    for image, known in json.load(open(_STATE)).get('nodes', {}).items():
+        if str(known) == number:
+            return _image_dev(image)
+    raise OSError('no such disk node %s' % entry)
+
+def copy_tree(source, target):
+    state = json.load(open(_STATE))
+    if state.get('copyFails'):
+        os.makedirs(target)
+        shutil.copy2(os.path.join(source, 'a.md'), target)
+        raise OSError(28, 'No space left on device')
+    _real_copy_tree(source, target)
+    if state.get('detachDuringCopy'):
+        state['attached'] = {}
+        json.dump(state, open(_STATE, 'w'))
+'''
+
+# ``screen -ls`` as GNU screen prints it, exiting 1 with and without sessions; the session file lists the
+# pids, an empty one none, and a missing one makes the listing unreadable. ``swapOnLs`` gives every attached
+# image a new disk node while the listing runs (a volume attached again between two reads).
+VOLUME_FAKE_SCREEN = r'''#!__PYTHON__
+import json, sys
+from pathlib import Path
+STATE, SESSIONS = Path('__STATE__'), Path('__SESSIONS__')
+if sys.argv[1:2] != ['-ls']:
+    sys.exit(0)
+state = json.loads(STATE.read_text())
+if state.get('swapOnLs'):
+    state['nodes'] = {image: number + 50 for image, number in state.get('nodes', {}).items()}
+    state['swapOnLs'] = False
+    STATE.write_text(json.dumps(state))
+if not SESSIONS.exists():
+    sys.stderr.write('Cannot make directory /tmp/screens: Permission denied\n')
+    sys.exit(1)
+pids = SESSIONS.read_text().split()
+if not pids:
+    print('No Sockets found in /tmp/screens.\n')
+    sys.exit(1)
+print('There is a screen on:' if len(pids) == 1 else 'There are screens on:')
+for pid in pids:
+    print('\t%s.aged-claude\t(Detached)' % pid)
+print('%d Socket%s in /tmp/screens.\n' % (len(pids), '' if len(pids) == 1 else 's'))
+sys.exit(1)
+'''
+
+
+class AgedSetup(FixtureCase):
+    """aged-volume and aged-bundle against a local stand-in account with fake hdiutil, screen and claude."""
+
+    def setUp(self):
+        super().setUp()
+        self.account = self.home / 'account'
+        (self.account / 'bin').mkdir(parents=True)
+        self.state = self.home / 'hdiutil.json'
+        self.state.write_text(json.dumps({'attached': {}}))
+        self.sessions = self.home / 'sessions'
+        self.sessions.write_text('')
+        for name, text in (('hdiutil', FAKE_HDIUTIL), ('screen', VOLUME_FAKE_SCREEN)):
+            path = self.account / 'bin' / name
+            path.write_text(text.replace('__PYTHON__', sys.executable).replace('__STATE__', str(self.state))
+                            .replace('__SESSIONS__', str(self.sessions)))
+            path.chmod(0o700)
+        self.remote = Local(self.account, {'PATH': '%s:%s' % (self.account / 'bin', os.environ['PATH'])})
+        self.record = self.home / 'record'
+        self.record.mkdir()
+        self.images = self.account / 'images'
+        self.images.mkdir()
+
+    def hd(self, **changes):
+        state = json.loads(self.state.read_text())
+        state.update(changes)
+        self.state.write_text(json.dumps(state))
+        return state
+
+    def calls(self):
+        path = Path(str(self.state) + '.calls')
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.is_file() else []
+
+    def volume(self, action, **kwargs):
+        from scripts import release_smoke_aged as aged_mod
+        probe = VOLUME_PROBE.replace('__STATE__', repr(str(self.state)))
+        return aged_mod.aged_volume(self.remote, self.record, action, probe=probe, **kwargs)
+
+    def shipped(self):
+        fixture = self.account / 'memvane-smoke' / 'run1' / 'fixture'
+        fixture.mkdir(parents=True)
+        (fixture / 'a.md').write_text('a\n')
+        (fixture / 'sub').mkdir()
+        (fixture / 'sub' / 'b.md').write_text('b\n')
+        (self.record / 'plan.json').write_text(json.dumps({'shipped': True, 'remoteFixture': '~/memvane-smoke/run1/fixture',
+                                                           'prompts': {}, 'cards': []}))
+        return fixture
+
+    def created(self):
+        self.shipped()
+        result = self.volume('create', images=str(self.images), name='mvx')
+        self.assertTrue(result['ok'], result)
+        return result
+
+    def leftovers(self):
+        return sorted(path.name for path in self.record.iterdir() if path.name.endswith('.tmp'))
+
+    def snapshot(self):
+        """Every path of the stand-in account but its tools, with a file's bytes: equal snapshots mean no path
+        was removed, added or rewritten."""
+        found = {}
+        for top, dirs, files in os.walk(str(self.account)):
+            dirs[:] = [name for name in dirs if top != str(self.account) or name != 'bin']
+            for name in dirs + files:
+                path = os.path.join(top, name)
+                rel = os.path.relpath(path, str(self.account))
+                found[rel] = ('link' if os.path.islink(path) else 'dir' if os.path.isdir(path)
+                              else Path(path).read_bytes())
+        return found
+
+    def assert_left_as_is(self, result, reason, *paths):
+        """A stop that changed nothing and names ``paths`` for the operator."""
+        self.assertFalse(result['ok'])
+        self.assertEqual(result['stopped']['reason'], reason)
+        self.assertEqual(sorted(result['stopped']['paths']), sorted(str(path) for path in paths))
+        self.assertIn('clean them up yourself', result['stopped']['guide'])
+
+    def test_create_moves_the_shipped_fixture_onto_its_attached_volume(self):
+        fixture = self.shipped()
+        result = self.volume('create', images=str(self.images), name='mvx')
+        self.assertTrue(result['ok'], result)
+        self.assertEqual((result['fixture']['state'], result['spacer']['state']), ('attached', 'detached'))
+        moved = self.images / 'mvx' / 'fixture'
+        self.assertEqual(((moved / 'a.md').read_text(), (moved / 'sub' / 'b.md').read_text()), ('a\n', 'b\n'))
+        self.assertEqual([path.name for path in (self.images / 'mvx').iterdir()], ['fixture'])
+        plan = json.loads((self.record / 'plan.json').read_text())
+        self.assertEqual(plan['remoteFixture'], str(moved))
+        volume = json.loads((self.record / 'aged-volume.json').read_text())
+        # The shipped fixture stays, renamed beside where it was, for the operator to delete.
+        kept = fixture.parent / ('.fixture-moved-' + volume['token'])
+        self.assertEqual([path.name for path in fixture.parent.iterdir()], [kept.name])
+        self.assertEqual(((kept / 'a.md').read_text(), (kept / 'sub' / 'b.md').read_text()), ('a\n', 'b\n'))
+        self.assertEqual({key: volume[key] for key in ('images', 'name', 'created', 'source')},
+                         {'images': str(self.images), 'name': 'mvx', 'created': True,
+                          'source': '~/memvane-smoke/run1/fixture'})
+        self.assertEqual((self.images / 'mvx.sparseimage.aged-owner').read_text().strip(), volume['token'])
+        made = json.loads((self.images / 'mvx.sparseimage.aged-made').read_text())
+        self.assertEqual((made['token'], made['ino']), (volume['token'], (self.images / 'mvx.sparseimage').stat().st_ino))
+        self.assertEqual(self.leftovers(), [])
+        with self.assertRaises(ValueError):
+            self.volume('create', images=str(self.images), name='mvx')
+
+    def test_create_stops_before_the_move_when_the_attach_fails_and_resumes(self):
+        fixture = self.shipped()
+        self.hd(attachFails=True)
+        result = self.volume('create', images=str(self.images), name='mvx')
+        self.assertFalse(result['ok'])
+        self.assertEqual((result['stopped']['step'][0], result['stopped']['reason']), ('attached', 'failed'))
+        self.assertTrue((fixture / 'a.md').is_file())
+        self.assertFalse((self.images / 'mvx' / 'fixture').exists())
+        self.assertEqual(json.loads((self.record / 'plan.json').read_text())['remoteFixture'],
+                         '~/memvane-smoke/run1/fixture')
+        with self.assertRaises(ValueError):
+            self.volume('age')  # create did not finish
+        # The state of volumes whose create did not finish can still be read.
+        self.assertEqual(self.volume('state')['fixture']['state'], 'detached')
+        self.hd(attachFails=False)
+        self.assertTrue(self.volume('create')['ok'])
+        self.assertTrue((self.images / 'mvx' / 'fixture' / 'a.md').is_file())
+
+    def test_a_new_create_refuses_an_image_it_did_not_create(self):
+        fixture = self.shipped()
+        (self.images / 'mvx.sparseimage').write_text('another run')
+        result = self.volume('create', images=str(self.images), name='mvx')
+        self.assertFalse(result['ok'])
+        self.assertEqual(result['stopped']['reason'], 'failed')
+        self.assertIn('did not create it', result['stopped']['detail'])
+        self.assertEqual((self.images / 'mvx.sparseimage').read_text(), 'another run')
+        self.assertFalse((self.images / 'mvx.sparseimage.aged-owner').exists())
+        self.assertEqual({call[0] for call in self.calls()}, {'info'})
+        self.assertTrue(fixture.is_dir())
+        # An image another record created is refused too, also on that record's resume.
+        (self.images / 'mvx.sparseimage').unlink()
+        (self.images / 'mvx.sparseimage.aged-owner').write_text('0123456789abcdef\n')
+        result = self.volume('create')
+        self.assertIn('belongs to another record', result['stopped']['detail'])
+        self.assertEqual({call[0] for call in self.calls()}, {'info'})
+
+    def test_a_resumed_create_reuses_only_the_images_of_its_own_token(self):
+        self.shipped()
+        self.hd(attachFails=True)
+        self.assertFalse(self.volume('create', images=str(self.images), name='mvx')['ok'])
+        created = [call for call in self.calls() if call[0] == 'create']
+        self.hd(attachFails=False)
+        self.assertTrue(self.volume('create')['ok'])
+        self.assertEqual([call for call in self.calls() if call[0] == 'create'], created)
+
+    def test_a_create_that_fails_leaves_its_image_for_the_operator(self):
+        self.shipped()
+        image = self.images / 'mvx.sparseimage'
+        self.hd(createFails=True)
+        result = self.volume('create', images=str(self.images), name='mvx')
+        self.assertFalse(result['ok'])
+        self.assertEqual((result['stopped']['step'][0], result['stopped']['reason']), ('create', 'failed'))
+        self.assertEqual(image.read_text(), 'part')
+        self.assertTrue(Path(str(image) + '.aged-owner').is_file())
+        self.assertFalse(Path(str(image) + '.aged-made').exists())
+        # The retry cannot tell a partial image from one put there since: it stops and removes nothing.
+        self.hd(createFails=False)
+        before, calls = self.snapshot(), len(self.calls())
+        self.assert_left_as_is(self.volume('create'), 'leftover', image)
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual({call[0] for call in self.calls()[calls:]}, {'info'})
+        # The operator removes it and runs the same command again.
+        image.unlink()
+        self.assertTrue(self.volume('create')['ok'])
+        self.assertEqual(image.read_text(), 'image')
+        self.assertEqual([call[-1] for call in self.calls() if call[0] == 'create'],
+                         [str(image), str(image), str(self.images / 'mvxspacer.sparseimage')])
+
+    def test_an_image_without_its_made_record_stops_the_resumed_create_unchanged(self):
+        fixture = self.shipped()
+        self.hd(attachFails=True)
+        self.assertFalse(self.volume('create', images=str(self.images), name='mvx')['ok'])
+        image = self.images / 'mvx.sparseimage'
+        Path(str(image) + '.aged-made').unlink()  # as a create cut before its made record
+        self.hd(attachFails=False)
+        before, calls = self.snapshot(), len(self.calls())
+        self.assert_left_as_is(self.volume('create'), 'leftover', image)
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(image.read_text(), 'image')
+        self.assertTrue(fixture.is_dir())
+        self.assertEqual({call[0] for call in self.calls()[calls:]}, {'info'})
+
+    def test_a_resumed_create_refuses_an_image_that_is_not_the_one_it_made(self):
+        self.shipped()
+        self.hd(attachFails=True)
+        self.assertFalse(self.volume('create', images=str(self.images), name='mvx')['ok'])
+        image = self.images / 'mvx.sparseimage'
+        # Made while the image still exists, so it holds another inode on any file system.
+        other = self.images / 'other'
+        other.write_text('another image')
+        os.replace(str(other), str(image))
+        self.hd(attachFails=False)
+        before, calls = self.snapshot(), len(self.calls())
+        self.assert_left_as_is(self.volume('create'), 'leftover', image, str(image) + '.aged-made')
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(image.read_text(), 'another image')
+        self.assertEqual({call[0] for call in self.calls()[calls:]}, {'info'})
+
+    def test_a_run_cut_between_the_plan_and_the_created_record_keeps_the_fixture(self):
+        fixture = self.shipped()
+        real = os.replace
+
+        def cut(partial, path):
+            if Path(path).name == 'aged-volume.json' and json.loads(Path(partial).read_text()).get('created'):
+                raise OSError('cut before the created record')
+            real(partial, path)
+        with mock.patch('os.replace', cut):
+            with self.assertRaisesRegex(OSError, 'cut before'):
+                self.volume('create', images=str(self.images), name='mvx')
+        moved = self.images / 'mvx' / 'fixture'
+        self.assertEqual(json.loads((self.record / 'plan.json').read_text())['remoteFixture'], str(moved))
+        volume = json.loads((self.record / 'aged-volume.json').read_text())
+        self.assertEqual((volume['created'], volume['source']), (False, '~/memvane-smoke/run1/fixture'))
+        kept = fixture.parent / ('.fixture-moved-' + volume['token'])
+        self.assertFalse(fixture.exists())
+        self.assertTrue(kept.is_dir())
+        # A record whose source names the volume fixture itself, or a link to it, stops and changes nothing.
+        for source in (str(moved), str(self.account / 'link')):
+            if source.endswith('link'):
+                os.symlink(str(moved), source)
+            self.record.joinpath('aged-volume.json').write_text(json.dumps(dict(volume, source=source)))
+            before = self.snapshot()
+            result = self.volume('create')
+            self.assertFalse(result['ok'])
+            self.assertEqual(result['stopped']['reason'], 'overlap')
+            self.assertIn('is the volume fixture', result['stopped']['detail'])
+            self.assertEqual(self.snapshot(), before)
+        self.record.joinpath('aged-volume.json').write_text(json.dumps(volume))
+        # The volume fixture and the kept source are the same: the retry finishes and changes no path.
+        before = self.snapshot()
+        self.assertTrue(self.volume('create')['ok'])
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(((moved / 'a.md').read_text(), (moved / 'sub' / 'b.md').read_text()), ('a\n', 'b\n'))
+        self.assertTrue(json.loads((self.record / 'aged-volume.json').read_text())['created'])
+
+    def test_a_source_set_aside_and_an_empty_volume_fixture_stop_the_resumed_create_unchanged(self):
+        fixture = self.shipped()
+        self.hd(attachFails=True)
+        self.assertFalse(self.volume('create', images=str(self.images), name='mvx')['ok'])
+        self.hd(attachFails=False)
+        token = json.loads((self.record / 'aged-volume.json').read_text())['token']
+        # As a run cut right after it set the source aside for deletion, with the volume fixture emptied since.
+        image, mount = str(self.images / 'mvx.sparseimage'), self.images / 'mvx'
+        self.hd(attached={image: str(mount)}, nodes={image: 10}, next=11)
+        (mount / 'fixture').mkdir()
+        dropped = fixture.parent / ('.fixture-dropped-' + token)
+        os.rename(str(fixture), str(dropped))
+        before = self.snapshot()
+        self.assert_left_as_is(self.volume('create'), 'leftover', dropped, mount / 'fixture')
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(((dropped / 'a.md').read_text(), (dropped / 'sub' / 'b.md').read_text()), ('a\n', 'b\n'))
+        self.assertFalse(json.loads((self.record / 'aged-volume.json').read_text())['created'])
+
+    def test_a_source_that_is_the_volume_fixture_by_its_inode_alone_stops_unchanged(self):
+        fixture = self.shipped()
+        self.hd(attachFails=True)
+        self.assertFalse(self.volume('create', images=str(self.images), name='mvx')['ok'])
+        self.hd(attachFails=False)
+        image, mount = str(self.images / 'mvx.sparseimage'), self.images / 'mvx'
+        self.hd(attached={image: str(mount)}, nodes={image: 10}, next=11)
+        # Two paths of one file: no path comparison matches, only (st_dev, st_ino).
+        shutil.rmtree(str(fixture))
+        (mount / 'fixture').write_text('one file\n')
+        os.link(str(mount / 'fixture'), str(fixture))
+        before = self.snapshot()
+        self.assert_left_as_is(self.volume('create'), 'overlap', fixture, mount / 'fixture')
+        self.assertEqual(self.snapshot(), before)
+
+    def test_the_detach_names_the_disk_node_it_read_again_right_before(self):
+        self.created()
+        self.assertTrue(self.volume('age')['ok'])
+        detaches = [call for call in self.calls() if call[0] == 'detach']
+        self.assertEqual(len(detaches), 1)
+        self.assertRegex(detaches[0][1], r'^/dev/disk\d+$')
+        # The fixture volume gets another disk node between the first read and the detach.
+        before = len(self.calls())
+        self.hd(swapOnLs=True)
+        result = self.volume('age')
+        self.assertFalse(result['ok'])
+        self.assertEqual((result['stopped']['step'], result['stopped']['reason']), (['detached', 'fixture'], 'unknown'))
+        self.assertIn('changed before the detach', result['stopped']['detail'])
+        self.assertNotIn('detach', [call[0] for call in self.calls()[before:]])
+
+    def test_an_unreadable_session_listing_blocks_the_detach(self):
+        self.created()
+        self.sessions.unlink()
+        result = self.volume('age')
+        self.assertFalse(result['ok'])
+        self.assertEqual((result['stopped']['step'], result['stopped']['reason']), (['detached', 'fixture'], 'blocked'))
+        self.assertIn('screen -ls unreadable', result['stopped']['detail'])
+        self.assertNotIn('detach', [call[0] for call in self.calls()])
+
+    def test_a_copy_that_stops_leaves_the_source_and_removes_only_its_own_temporary_copy(self):
+        fixture = self.shipped()
+        mount = self.images / 'mvx'
+        mount.mkdir()
+        (mount / '.fixture-otherrun').mkdir()  # another run's copy
+        self.hd(copyFails=True)
+        result = self.volume('create', images=str(self.images), name='mvx')
+        self.assertFalse(result['ok'])
+        self.assertEqual((result['stopped']['step'][0], result['stopped']['reason']), ('move', 'failed'))
+        self.assertIn('No space left', result['stopped']['detail'])
+        self.assertEqual(sorted(path.name for path in mount.iterdir()), ['.fixture-otherrun'])
+        self.assertEqual(((fixture / 'a.md').read_text(), (fixture / 'sub' / 'b.md').read_text()), ('a\n', 'b\n'))
+        self.assertFalse(json.loads((self.record / 'aged-volume.json').read_text())['created'])
+        self.hd(copyFails=False)
+        self.assertTrue(self.volume('create')['ok'])
+        self.assertEqual(sorted(path.name for path in mount.iterdir()), ['.fixture-otherrun', 'fixture'])
+        self.assertFalse(fixture.exists())
+        self.assertEqual([path.name for path in fixture.parent.iterdir()],
+                         ['.fixture-moved-' + json.loads((self.record / 'aged-volume.json').read_text())['token']])
+
+    def test_a_volume_that_goes_away_during_the_copy_moves_nothing(self):
+        fixture = self.shipped()
+        self.hd(detachDuringCopy=True)
+        result = self.volume('create', images=str(self.images), name='mvx')
+        self.assertFalse(result['ok'])
+        self.assertIn('changed during the copy', result['stopped']['detail'])
+        self.assertEqual(result['fixture']['state'], 'detached')
+        self.assertEqual([path.name for path in (self.images / 'mvx').iterdir()], [])
+        self.assertTrue((fixture / 'sub' / 'b.md').is_file())
+        self.assertEqual(json.loads((self.record / 'plan.json').read_text())['remoteFixture'],
+                         '~/memvane-smoke/run1/fixture')
+
+    def test_a_run_stopped_after_its_rename_leaves_both_fixtures_for_the_operator(self):
+        fixture = self.shipped()
+        self.hd(attachFails=True)
+        self.assertFalse(self.volume('create', images=str(self.images), name='mvx')['ok'])
+        self.hd(attachFails=False)
+        token = json.loads((self.record / 'aged-volume.json').read_text())['token']
+        # The copy renamed in place, the source still there: as a run cut before it kept the source aside.
+        image, mount = str(self.images / 'mvx.sparseimage'), self.images / 'mvx'
+        self.hd(attached={image: str(mount)}, nodes={image: 10}, next=11)
+        shutil.copytree(str(fixture), str(mount / 'fixture'))
+        for text in ('other\n', 'a\n'):  # the volume copy differs, then is the same
+            (mount / 'fixture' / 'a.md').write_text(text)
+            before = self.snapshot()
+            self.assert_left_as_is(self.volume('create'), 'leftover', fixture, mount / 'fixture')
+            self.assertEqual(self.snapshot(), before)
+        # The operator, having compared them, sets the source aside under its kept name and runs again.
+        kept = fixture.parent / ('.fixture-moved-' + token)
+        os.rename(str(fixture), str(kept))
+        self.assertTrue(self.volume('create')['ok'])
+        self.assertEqual((mount / 'fixture' / 'sub' / 'b.md').read_text(), 'b\n')
+        self.assertTrue((kept / 'sub' / 'b.md').is_file())
+        # A kept source that differs from the volume fixture stops the retry too.
+        volume = json.loads((self.record / 'aged-volume.json').read_text())
+        self.record.joinpath('aged-volume.json').write_text(json.dumps(dict(volume, created=False)))
+        (kept / 'a.md').write_text('changed\n')
+        before = self.snapshot()
+        self.assert_left_as_is(self.volume('create'), 'leftover', kept, mount / 'fixture')
+        self.assertEqual(self.snapshot(), before)
+
+    def test_another_volume_at_the_mount_point_is_unknown_and_nothing_moves(self):
+        fixture = self.shipped()
+        (self.images / 'mvx').mkdir()
+        self.hd(foreign=[str((self.images / 'mvx').resolve())])
+        result = self.volume('create', images=str(self.images), name='mvx')
+        self.assertFalse(result['ok'])
+        self.assertEqual(result['stopped']['reason'], 'unknown')
+        self.assertIn('another volume', result['fixture']['reason'])
+        self.assertNotIn('attach', [call[0] for call in self.calls()])
+        self.assertTrue(fixture.is_dir())
+
+    def test_age_toggles_the_spacer_and_resumes_a_busy_detach_at_the_step_that_stopped(self):
+        self.created()
+        first = self.volume('age')
+        self.assertTrue(first['ok'], first)
+        self.assertEqual((first['fixture']['state'], first['spacer']['state']), ('attached', 'attached'))
+        self.assertNotIn('agingSpacer', json.loads((self.record / 'aged-volume.json').read_text()))
+        # The second aging detaches the spacer; the spacer is busy once the fixture image is already detached.
+        self.hd(busy=[str(self.images / 'mvxspacer')])
+        stopped = self.volume('age')
+        self.assertFalse(stopped['ok'])
+        self.assertEqual((stopped['stopped']['step'], stopped['stopped']['reason']), (['detached', 'spacer'], 'busy'))
+        self.assertEqual((stopped['fixture']['state'], stopped['spacer']['state']), ('detached', 'attached'))
+        self.assertEqual(json.loads((self.record / 'aged-volume.json').read_text())['agingSpacer'], 'detached')
+        self.hd(busy=[])
+        resumed = self.volume('age')
+        self.assertTrue(resumed['ok'], resumed)
+        self.assertEqual((resumed['fixture']['state'], resumed['spacer']['state']), ('attached', 'detached'))
+        self.assertNotIn('agingSpacer', json.loads((self.record / 'aged-volume.json').read_text()))
+        self.assertEqual(self.leftovers(), [])
+
+    def test_age_never_detaches_while_the_session_runs(self):
+        self.created()
+        self.sessions.write_text('4242\n')
+        result = self.volume('age')
+        self.assertFalse(result['ok'])
+        self.assertEqual(result['stopped']['reason'], 'session')
+        self.assertNotIn('detach', [call[0] for call in self.calls()])
+        self.assertEqual(result['fixture']['state'], 'attached')
+
+    def test_an_unreadable_state_stops_every_change(self):
+        self.created()
+        before = len(self.calls())
+        self.hd(infoFails=True)
+        self.assertEqual(self.volume('state')['fixture']['state'], 'unknown')
+        # The spacer target cannot be chosen: age stops as unknown, as a step does, before any change.
+        result = self.volume('age')
+        self.assertFalse(result['ok'])
+        self.assertEqual((result['stopped']['step'], result['stopped']['reason']), (['read', 'spacer'], 'unknown'))
+        self.assertIn('hdiutil info failed', result['stopped']['detail'])
+        self.assertNotIn('agingSpacer', json.loads((self.record / 'aged-volume.json').read_text()))
+        self.assertEqual([call[0] for call in self.calls()[before:]], ['info'] * 4)
+        # The image attached at another mount point is not the fixture volume.
+        self.hd(infoFails=False, attached={str(self.images / 'mvx.sparseimage'): str(self.images / 'elsewhere')})
+        (self.images / 'elsewhere').mkdir()
+        result = self.volume('attach')
+        self.assertFalse(result['ok'])
+        self.assertIn('attached at', result['fixture']['reason'])
+        self.assertEqual(result['stopped']['step'], ['attached', 'fixture'])
+        # A mount point that cannot be read is unknown, never detached.
+        self.hd(attached={})
+        shutil.rmtree(str(self.images / 'mvx'))
+        self.assertEqual(self.volume('state')['fixture']['state'], 'unknown')
+
+    def test_attach_after_a_restart_attaches_the_spacer_first(self):
+        self.created()
+        self.hd(attached={})
+        result = self.volume('attach')
+        self.assertTrue(result['ok'], result)
+        attaches = [call[-1] for call in self.calls() if call[0] == 'attach']
+        self.assertEqual(attaches[-2:], [str(self.images / 'mvxspacer.sparseimage'), str(self.images / 'mvx.sparseimage')])
+
+    # The bundle check.
+
+    def session(self, windows=('0',), cwd=None):
+        """A screen session stand-in: a shell whose children run as ``claude`` in ``windows``; their pids."""
+        pids = self.home / ('claude-%d.pids' % len(list(self.home.glob('claude-*.pids'))))
+        # Node as the real claude is: macOS shows no environment of a platform binary such as sleep.
+        script = ('node=$1; shift; for w in "$@"; do (export WINDOW=$w STY=$$.aged-claude; '
+                  'exec -a claude "$node" -e "setTimeout(() => {}, 600000)") & echo $! >> "$0"; done; wait')
+        shell = subprocess.Popen(['bash', '-c', script, str(pids), shutil.which('node')] + list(windows),
+                                 cwd=str(cwd or self.home))
+        self.addCleanup(lambda: (subprocess.run(['pkill', '-P', str(shell.pid)]), shell.kill(), shell.wait()))
+        children = wait_until(lambda: pids.exists() and len(pids.read_text().split()) == len(windows)
+                              and pids.read_text().split())
+        with self.sessions.open('a') as listed:
+            listed.write('%d\n' % shell.pid)
+        return children
+
+    def bundle_setup(self, *, entries=None, marked=(('1.1.17', 0),), windows=('0',), cwd=None):
+        fixture = self.account / 'fx'
+        fixture.mkdir()
+        cache = self.account / '.claude/plugins/cache/memvane-marketplace/memvane'
+        roots = {}
+        for version in ('1.1.17', '1.1.18'):
+            root = cache / version
+            (root / 'memvane').mkdir(parents=True)
+            (root / 'package.json').write_text('{"version": "%s"}' % version)
+            (root / 'memvane/a.py').write_text('a = "%s"\n' % version)
+            roots[version] = root
+        listing = entries if entries is not None else [
+            {'id': 'memvane@memvane-marketplace', 'scope': 'project', 'enabled': True,
+             'projectPath': str(fixture), 'installPath': str(roots['1.1.17']), 'version': '1.1.17'},
+            {'id': 'memvane@memvane-marketplace', 'scope': 'project', 'enabled': True,
+             'projectPath': str(self.account / 'other'), 'installPath': str(roots['1.1.18']), 'version': '1.1.18'},
+            {'id': 'memvane@memvane-marketplace', 'scope': 'user', 'enabled': True,
+             'installPath': str(roots['1.1.18']), 'version': '1.1.18'}]
+        (self.home / 'listing.json').write_text(json.dumps(listing))
+        claude = self.account / 'bin/claude'
+        claude.write_text('#!/bin/sh\ncat %s\n' % (self.home / 'listing.json'))
+        claude.chmod(0o700)
+        children = self.session(windows, cwd=cwd or fixture)
+        for version, window in marked:
+            (roots[version] / '.in_use').mkdir(exist_ok=True)
+            (roots[version] / '.in_use' / children[window]).write_text('')
+        plan = {'remoteFixture': str(fixture), 'prompts': {}, 'cards': [], 'shipped': True, 'commit': 'p' * 40}
+        (self.record / 'plan.json').write_text(json.dumps(plan))
+        tree = {name: hashlib.sha256(text.encode()).hexdigest() for name, text in
+                (('package.json', '{"version": "1.1.17"}'), ('memvane/a.py', 'a = "1.1.17"\n'))}
+        return fixture, roots, tree
+
+    def bundle(self, tree, commit='c' * 40, check='B1', releases=None, **kwargs):
+        """The check with ``releases`` mapping commits to ``(version, tag)``, others ``1.1.17`` releases."""
+        from scripts import release_smoke_aged as aged_mod
+        return aged_mod.aged_bundle(self.remote, self.record, commit, check, tree=tree, resolve=lambda named: named,
+                                    release_of=lambda named: (releases or {}).get(named, ('1.1.17', 'v1.1.17')),
+                                    **kwargs)
+
+    def git(self, repo, *args):
+        return subprocess.run(['git', '-C', str(repo), '-c', 'user.name=t', '-c', 'user.email=t@example.invalid',
+                               '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false'] + list(args),
+                              capture_output=True, text=True, check=True).stdout.strip()
+
+    def test_the_install_commit_is_the_sha_a_moving_branch_named_at_the_check(self):
+        from scripts import release_smoke_aged as aged_mod
+        _fixture, roots, _tree = self.bundle_setup()
+        root = roots['1.1.17']
+        repo = self.home / 'repo'
+        repo.mkdir()
+        self.git(repo, 'init', '-q')
+        self.git(repo, 'symbolic-ref', 'HEAD', 'refs/heads/main')
+        (root / 'plugin.json').write_text('{"version": "1.1.17"}\n')
+        (repo / 'memvane').mkdir()
+        for name in ('plugin.json', 'package.json', 'memvane/a.py'):
+            (repo / name).write_bytes((root / name).read_bytes())
+        self.git(repo, 'add', 'plugin.json', 'package.json', 'memvane/a.py')
+        self.git(repo, 'commit', '-q', '-m', 'release')
+        self.git(repo, 'tag', 'v1.1.17')
+        first = self.git(repo, 'rev-parse', 'HEAD')
+        plan = json.loads((self.record / 'plan.json').read_text())
+        (self.record / 'plan.json').write_text(json.dumps(dict(plan, commit='v1.1.17')))
+        # main moves on after it is read and before the files are compared: the comparison, the version and
+        # the record all stay on the first SHA, which the installed root matches.
+        moves = []
+
+        def release_of(sha):
+            (repo / 'memvane/a.py').write_text('a = "moved %d"\n' % len(moves))
+            self.git(repo, 'commit', '-q', '-am', 'moved')
+            moves.append(sha)
+            return aged_mod._commit_release(sha, repo)
+        result = aged_mod.aged_bundle(self.remote, self.record, 'main', 'onboard', repo=repo, release_of=release_of)
+        self.assertEqual((result['status'], result['commit'], result['commitRef']), (smoke.PASS, first, 'main'))
+        self.assertEqual(set(moves), {first})
+        self.assertNotEqual(self.git(repo, 'rev-parse', 'main'), first)
+        self.assertEqual(json.loads((self.record / 'aged-install.json').read_text())['commit'], first)
+        # main moves on between releases and the installed bundle follows it: the default stays the first SHA.
+        for path in (repo / 'memvane/a.py', root / 'memvane/a.py'):
+            path.write_text('a = "next"\n')
+        self.git(repo, 'commit', '-q', '-am', 'next')
+        result = aged_mod.aged_bundle(self.remote, self.record, None, 'B1', repo=repo)
+        self.assertEqual((result['status'], result['commit']), (smoke.FAIL, first))
+        self.assertEqual(result['identity']['different'], ['memvane/a.py'])
+        self.assertEqual(json.loads((self.record / 'aged-install.json').read_text())['commit'], first)
+        self.assertIn('names no commit', aged_mod.aged_bundle(self.remote, self.record, 'gone', 'B2', repo=repo)['reason'])
+
+    def test_the_bundle_check_passes_for_the_one_root_the_session_marks(self):
+        _fixture, roots, tree = self.bundle_setup()
+        result = self.bundle(tree)
+        self.assertEqual(result['status'], smoke.PASS, result)
+        self.assertEqual(result['identity']['installed'], str(roots['1.1.17']))
+        self.assertEqual(json.loads((self.record / 'bundle-B1.json').read_text())['status'], smoke.PASS)
+        self.assertEqual(result['preparedVersion'], '1.1.17')
+
+    def test_a_pass_records_the_install_commit_that_later_checks_default_to(self):
+        _fixture, _roots, tree = self.bundle_setup()
+        with self.assertRaisesRegex(ValueError, 'no --commit'):
+            self.bundle(tree, commit=None)
+        self.assertEqual(self.bundle(tree, commit='a' * 40, check='onboard')['status'], smoke.PASS)
+        self.assertEqual(json.loads((self.record / 'aged-install.json').read_text())['commit'], 'a' * 40)
+        result = self.bundle(tree, commit=None)
+        self.assertEqual((result['status'], result['commit'], result['recordedCommit']), (smoke.PASS, 'a' * 40, 'a' * 40))
+        # A check that does not pass leaves the recorded commit as it was.
+        self.assertEqual(self.bundle(dict(tree, **{'memvane/a.py': '0' * 64}), commit='b' * 40)['status'], smoke.FAIL)
+        self.assertEqual(json.loads((self.record / 'aged-install.json').read_text())['commit'], 'a' * 40)
+        self.assertEqual(self.leftovers(), [])
+
+    def test_a_commit_whose_version_is_not_its_release_is_refused_before_any_read(self):
+        _fixture, _roots, tree = self.bundle_setup()
+        result = self.bundle(tree, releases={'c' * 40: ('1.1.18', 'v1.1.17')})
+        self.assertEqual(result['status'], smoke.BLOCKED)
+        self.assertIn('not its release v1.1.17', result['reason'])
+        self.assertNotIn('session', result)
+        self.assertFalse((self.record / 'aged-install.json').exists())
+        self.assertEqual(json.loads((self.record / 'bundle-B1.json').read_text())['status'], smoke.BLOCKED)
+
+    def test_the_preparation_takes_only_a_bundle_of_the_release_prepare_pinned(self):
+        _fixture, _roots, tree = self.bundle_setup()
+        # The marketplace already serves the next release: its own tag matches, the pinned release does not.
+        newer = {'n' * 40: ('1.1.18', 'v1.1.18')}
+        result = self.bundle(tree, commit='n' * 40, check='onboard', releases=newer)
+        self.assertEqual(result['status'], smoke.BLOCKED)
+        self.assertIn('not the prepared release 1.1.17', result['reason'])
+        self.assertNotIn('session', result)
+        self.assertFalse((self.record / 'aged-install.json').exists())
+        # The pinned commit must be a release itself.
+        result = self.bundle(tree, check='onboard', releases={'p' * 40: ('1.1.17', 'v1.1.16')})
+        self.assertEqual(result['status'], smoke.BLOCKED)
+        self.assertIn('the prepared commit', result['reason'])
+        plan = json.loads((self.record / 'plan.json').read_text())
+        del plan['commit']
+        (self.record / 'plan.json').write_text(json.dumps(plan))
+        self.assertIn('pins no release commit', self.bundle(tree, check='onboard')['reason'])
+        # Once an install commit is recorded, the update's commit is checked against its own release only.
+        plan['commit'] = 'p' * 40
+        (self.record / 'plan.json').write_text(json.dumps(plan))
+        self.assertEqual(self.bundle(tree, check='onboard')['status'], smoke.PASS)
+        later = self.bundle(tree, commit='n' * 40, releases=newer)
+        self.assertNotIn('prepared release', later['reason'])
+        self.assertIsNone(later['preparedVersion'])
+
+    def test_a_bundle_whose_documents_differ_from_the_commit_fails(self):
+        _fixture, roots, tree = self.bundle_setup()
+        (roots['1.1.17'] / 'docs').mkdir()
+        (roots['1.1.17'] / 'docs' / 'guide.md').write_text('newer docs\n')
+        result = self.bundle(tree, check='onboard')
+        self.assertEqual(result['status'], smoke.FAIL)
+        self.assertEqual(result['identity']['different'], ['docs/guide.md'])
+        self.assertFalse((self.record / 'aged-install.json').exists())
+
+    def test_the_bundle_check_blocks_without_one_inventory_entry_or_one_session_root(self):
+        fixture, roots, tree = self.bundle_setup(marked=(('1.1.17', 0), ('1.1.18', 0)))
+        result = self.bundle(tree)
+        self.assertEqual(result['status'], smoke.BLOCKED)
+        self.assertIn('bundle roots', result['reason'])
+        entry = {'id': 'memvane@memvane-marketplace', 'scope': 'project', 'enabled': True,
+                 'projectPath': str(fixture), 'installPath': str(roots['1.1.17'])}
+        for listing, reason in (([entry, dict(entry, installPath=str(roots['1.1.18']))], '2 enabled'),
+                                ([dict(entry, enabled=False)], '0 enabled'),
+                                ([dict(entry, projectPath=str(self.account))], '0 enabled')):
+            (self.home / 'listing.json').write_text(json.dumps(listing))
+            result = self.bundle(tree)
+            self.assertEqual(result['status'], smoke.BLOCKED, listing)
+            self.assertIn(reason, result['reason'])
+        (self.home / 'listing.json').write_text('not json')
+        self.assertIn('plugin list unreadable', self.bundle(tree)['reason'])
+
+    def test_the_bundle_check_blocks_without_one_session_and_fails_on_other_bytes(self):
+        _fixture, roots, tree = self.bundle_setup()
+        listed = self.sessions.read_text()
+        self.sessions.write_text('')
+        result = self.bundle(tree)
+        self.assertEqual((result['status'], result['reason']), (smoke.BLOCKED, '0 screen sessions of that name'))
+        self.sessions.write_text(listed * 2)
+        self.assertIn('2 screen sessions', self.bundle(tree)['reason'])
+        self.sessions.unlink()
+        result = self.bundle(tree)
+        self.assertEqual(result['status'], smoke.BLOCKED)
+        self.assertIn('screen -ls unreadable', result['reason'])
+
+    def test_only_the_window_0_claude_in_the_fixture_counts(self):
+        # Window 1 marks the inventory root; the window prompts go to marks nothing.
+        _fixture, _roots, tree = self.bundle_setup(windows=('0', '1'), marked=(('1.1.17', 1),))
+        result = self.bundle(tree)
+        self.assertEqual(result['status'], smoke.BLOCKED)
+        self.assertIn('the window 0 claude marks bundle roots []', result['reason'])
+        self.assertEqual(len(result['session']['sessionPids']), 2)
+
+    def test_a_window_0_claude_outside_the_fixture_or_none_blocks(self):
+        _fixture, _roots, tree = self.bundle_setup(cwd=self.account)
+        result = self.bundle(tree)
+        self.assertEqual(result['status'], smoke.BLOCKED)
+        self.assertIn('not the fixture', result['reason'])
+        self.sessions.write_text('')
+        self.session(windows=('1',))
+        self.assertIn('window 0 of the session runs 0 claude', self.bundle(tree)['reason'])
+
+    def test_the_bundle_check_fails_when_the_root_differs_from_the_commit(self):
+        _fixture, roots, tree = self.bundle_setup()
+        (roots['1.1.17'] / 'memvane/a.py').write_text('changed\n')
+        result = self.bundle(tree)
+        self.assertEqual(result['status'], smoke.FAIL)
+        self.assertEqual(result['identity']['different'], ['memvane/a.py'])
+
+    def labelled(self, versions):
+        """A label with its prompts, its attempt's edit records and recall rows of ``versions`` by prompt name."""
+        from scripts import release_smoke_aged as aged_mod
+        plan = json.loads((self.record / 'plan.json').read_text())
+        plan['cards'] = smoke_fixture.build(self.home / 'cards', cards=15, run_id='bnd01')['cards']
+        (self.record / 'plan.json').write_text(json.dumps(plan))
+        aged_mod.aged_prompts(self.record, 'B1')
+        plan = json.loads((self.record / 'plan.json').read_text())
+        _q, e_list = aged_mod._label_prompt_groups(plan, 'B1')
+        attempt, e_list = aged_mod._new_attempt(self.record, plan, 'B1', e_list)
+        edits = {name: {'attempt': attempt, 'promptSha256': prompt['sha256'], 'mark': prompt['mark'],
+                        'state': 'arrived'} for name, prompt in e_list}
+        (self.record / 'aged-B1-attempts.json').write_text(json.dumps({'attempt': attempt, 'edits': edits}))
+        (self.record / 'aged-fixture.json').write_text(json.dumps({'installId': 'inst1', 'fixture': 'x'}))
+        self.rows(versions)
+
+    def rows(self, versions):
+        plan = json.loads((self.record / 'plan.json').read_text())
+        log = self.account / '.local/state/memvane/v2/installs/inst1/events.jsonl'
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text(''.join(json.dumps({'event': 'recall', 'prompt': {'sha256': plan['prompts'][name]['sha256']},
+                                           'pluginVersion': version}) + '\n'
+                               for name, version in versions.items()))
+
+    def test_the_label_check_reads_the_version_of_every_question_and_edit_recall_row(self):
+        _fixture, _roots, tree = self.bundle_setup()
+        names = ['B1-Q%d' % number for number in range(1, 6)] + ['B1-E1', 'B1-E2', 'B1-E3']
+        self.labelled({name: '1.1.17' for name in names})
+        result = self.bundle(tree, label='B1')
+        self.assertEqual(result['status'], smoke.PASS, result)
+        self.assertEqual(sorted(result['hooks']['rows']), sorted(names))
+        # An edit row of another version, and an edit without any row.
+        self.rows({**{name: '1.1.17' for name in names[:-2]}, 'B1-E2': '1.1.16'})
+        result = self.bundle(tree, label='B1')
+        self.assertEqual(result['status'], smoke.BLOCKED)
+        self.assertEqual((result['hooks']['otherVersion'], result['hooks']['missing']), (['B1-E2'], ['B1-E3']))
+
+    def test_the_label_check_blocks_an_edit_without_a_record_of_its_attempt(self):
+        _fixture, _roots, tree = self.bundle_setup()
+        self.labelled({})
+        attempts = json.loads((self.record / 'aged-B1-attempts.json').read_text())
+        attempts['edits']['B1-E1']['attempt'] = 'other'
+        (self.record / 'aged-B1-attempts.json').write_text(json.dumps(attempts))
+        result = self.bundle(tree, label='B1')
+        self.assertEqual(result['status'], smoke.BLOCKED)
+        self.assertIn('attempt_mismatch', result['hooks']['error'])
+
+
+class StoredNode(FixtureCase):
+    """The collector's stored device number comes only from a [device, inode] pair of integers."""
+
+    def collect(self, record):
+        from scripts import release_smoke_aged as aged_mod
+        account = self.home / 'account'
+        install = account / '.local/state/memvane/v2/installs/inst1'
+        if install.exists():
+            shutil.rmtree(str(install))
+        install.mkdir(parents=True)
+        (install / 'events.jsonl').write_text('')
+        project = account / 'fx'
+        project.mkdir(exist_ok=True)
+        if record is not None:
+            db = sqlite3.connect(str(install / 'journal.sqlite'))
+            db.execute('create table reader (id integer primary key, record text)')
+            if record != 'no row':
+                db.execute('insert into reader values (1, ?)', (record,))
+            db.commit()
+            db.close()
+        return aged_mod._remote_json(Local(account), aged_mod._COLLECT_REMOTE, 'inst1', str(project), '[]', '[]',
+                                     '[]', '[]', '', 'notes/a.md', '["event"]', '[]', '[]', '0', 'null')
+
+    def test_only_an_integer_pair_gives_the_stored_device(self):
+        data = self.collect(json.dumps({'project_node': [5, 6]}))
+        self.assertEqual((data['storedDev'], data['storedIno'], data['storedError']), (5, 6, None))
+        self.assertIsInstance(data['liveDev'], int)
+        for record, error in ((None, 'no journal'), ('no row', 'no reader record'),
+                              ('not json', 'JSONDecodeError'), (json.dumps({}), 'not a [device, inode] pair'),
+                              (json.dumps({'project_node': None}), 'pair'), (json.dumps({'project_node': []}), 'pair'),
+                              (json.dumps({'project_node': [5]}), 'pair'),
+                              (json.dumps({'project_node': [True, 6]}), 'pair'),
+                              (json.dumps({'project_node': ['5', 6]}), 'pair'),
+                              (json.dumps({'project_node': [5, 6, 7]}), 'pair')):
+            data = self.collect(record)
+            self.assertEqual((data['storedDev'], data['storedIno']), (None, None), record)
+            self.assertIn(error, data['storedError'], record)

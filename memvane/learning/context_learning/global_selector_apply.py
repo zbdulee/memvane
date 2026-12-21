@@ -156,6 +156,8 @@ def _load_apply_record(envelope, groot, service):
     record = read_journal(groot)
     if record is None or record['apply_id'] != envelope['apply_id'] or record['global_root'] != str(groot):
         raise ServiceFailure('request_changed')
+    if _rollback_needed(groot, record):
+        raise ServiceFailure('request_changed')
     new_ptr = record['new_pointer']
     if (envelope['command'] == 'global_apply_activate'
             and (record['phase'] != 'pointer_committed' or read_pointer(groot) != new_ptr)):
@@ -344,20 +346,27 @@ def _reject_before_commit(groot, row, reason):
 
 
 def _restore_incumbent_and_reject(groot, row, reason):
-    pointer_path = Path(groot) / rules.POINTER_NAME
+    if row['phase'] != 'rolling_back':
+        row.update(phase='rolling_back', reason=str(reason)[:80])
+        # The rollback decision must be durable before the incumbent is restored.
+        put_private(groot / rules.APPLY_JOURNAL, row)
+    return _complete_rollback(groot, row)
+
+
+def _complete_rollback(groot, row):
     incumbent = row.get('old_pointer')
-    if isinstance(incumbent, dict):
-        put_private(pointer_path, incumbent)
-    elif os.path.lexists(pointer_path):
-        pointer_path.unlink()
-    row['phase'] = 'rejected'
-    row['reason'] = str(reason)[:80]
-    put_private(Path(groot) / rules.APPLY_JOURNAL, row)
-    _archive(groot, row)
+    current = read_pointer(groot)
+    if current != incumbent:
+        if current != row['new_pointer'] or (incumbent is not None and not rules.valid_pointer(incumbent)):
+            raise ResourceDeferred('global_rollback_pointer_changed')
+        pointer_path = groot / rules.POINTER_NAME
+        if incumbent is None:
+            pointer_path.unlink()
+        else:
+            put_private(pointer_path, incumbent)
+    result = _reject_before_commit(groot, row, row['reason'])
     return {
-        'status': 'apply_blocked',
-        'reason': row['reason'],
-        'cycle_id': row['cycle_id'],
+        **result,
         'failures': int(row.get('failures') or 0),
         'activationPending': False,
     }
@@ -419,9 +428,10 @@ def _finish_committed(groot, row, policy, verifier, *, fault, on_activated,
 def _record_post_commit_failure(groot, row, reason):
     row['failures'] = int(row.get('failures') or 0) + 1
     row['reason'] = str(reason)[:80]
-    if row['failures'] >= FAILURE_LIMIT:
-        return _restore_incumbent_and_reject(groot, row, row['reason'])
+    # Preserve the counted failure even if the subsequent rollback phase write is interrupted.
     put_private(Path(groot) / rules.APPLY_JOURNAL, row)
+    if _failure_limit_reached(row):
+        return _restore_incumbent_and_reject(groot, row, row['reason'])
     return {
         'status': 'apply_deferred',
         'reason': row['reason'],
@@ -429,6 +439,41 @@ def _record_post_commit_failure(groot, row, reason):
         'failures': row['failures'],
         'activationPending': True,
     }
+
+
+def _failure_limit_reached(row):
+    failures = row.get('failures')
+    return type(failures) is int and failures >= FAILURE_LIMIT
+
+
+def _rollback_needed(groot, row):
+    if row['phase'] == 'rolling_back':
+        return True
+    if row['phase'] != 'pointer_committed':
+        return False
+    # A previously committed candidate with the incumbent on disk is an interrupted restore.
+    return _failure_limit_reached(row) or read_pointer(groot) == row.get('old_pointer')
+
+
+def resume_rollback(groot, apply_id):
+    """Finish a persisted restoration or a rejection whose ledger still needs settlement."""
+    fd = _lock(groot / 'global-apply.lock')
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return {'status': 'apply_deferred', 'reason': 'apply_busy'}
+        row = read_journal(groot)
+        if row is None or row['apply_id'] != apply_id:
+            raise ResourceDeferred('global_apply_journal_changed')
+        if row['phase'] == 'rejected':
+            _archive(groot, row)
+            return {'status': 'apply_blocked', 'reason': row['reason'], 'cycle_id': row['cycle_id']}
+        if _rollback_needed(groot, row):
+            return _restore_incumbent_and_reject(groot, row, row.get('reason') or 'global_contributor_revoked')
+        return None
+    finally:
+        os.close(fd)
 
 
 def abandon_pending(groot, *, reason='global_contributor_revoked'):
@@ -443,6 +488,8 @@ def abandon_pending(groot, *, reason='global_contributor_revoked'):
         row = read_journal(groot)
         if row is None or row['phase'] in ('activated', 'rejected'):
             return None
+        if _rollback_needed(groot, row):
+            return _restore_incumbent_and_reject(groot, row, row.get('reason') or reason)
         current = read_pointer(groot)
         if current == row['new_pointer']:
             return _restore_incumbent_and_reject(groot, row, reason)
@@ -464,6 +511,8 @@ def resume_committed(groot, policy, *, verifier=None, fault=lambda _: None, on_a
         row = read_journal(groot)
         if row is None or row['phase'] in ('activated', 'rejected'):
             return None
+        if _rollback_needed(groot, row):
+            return _restore_incumbent_and_reject(groot, row, row.get('reason') or 'global_contributor_revoked')
         current = read_pointer(groot)
         if current != row['new_pointer']:
             return None
@@ -476,6 +525,8 @@ def resume_committed(groot, policy, *, verifier=None, fault=lambda _: None, on_a
         except ResourceDeferred as exc:
             return {'status': 'apply_deferred', 'reason': _failure_code(exc), 'cycle_id': row['cycle_id']}
         except (OSError, ValueError, KeyError, TypeError) as exc:
+            if row['phase'] in ('rolling_back', 'rejected') or _failure_limit_reached(row):
+                raise
             return _record_post_commit_failure(groot, row, _failure_code(exc))
     finally:
         os.close(fd)
@@ -489,6 +540,9 @@ def _reconcile_prior_journal(groot, chosen, policy, *, fault, on_activated, comm
     if existing['phase'] in ('activated', 'rejected'):
         _archive(groot, existing)
         return current, None
+    if _rollback_needed(groot, existing):
+        return current, _restore_incumbent_and_reject(groot, existing,
+                                                     existing.get('reason') or 'global_contributor_revoked')
     if current == existing['new_pointer']:
         return current, _finish_committed(
             groot, existing, policy, chosen, fault=fault, on_activated=on_activated,
@@ -571,6 +625,8 @@ def apply_candidate(groot, *, cycle_id, artifact_path, artifact_sha, policy,
     except ResourceDeferred as exc:
         return {'status': 'apply_deferred', 'reason': _failure_code(exc), 'cycle_id': cycle_id}
     except (OSError, ValueError, KeyError, TypeError) as exc:
+        if row is not None and (row['phase'] in ('rolling_back', 'rejected') or _failure_limit_reached(row)):
+            raise
         reason = _failure_code(exc)
         if row is not None and row['phase'] not in ('activated', 'rejected'):
             if read_pointer(groot) == row['new_pointer']:
@@ -597,7 +653,8 @@ def read_schedule(groot: Path, *, strict=False):
 
 
 def write_schedule(groot: Path, *, last_check=None, next_check=None, last_trained=None,
-                   pending=True, complete_scan_seq=None, scan_due=None, input_digest=None):
+                   pending=True, complete_scan_seq=None, scan_due=None, input_digest=None,
+                   defer_inventory=False):
     """Publish an obligation or settle a scan without clearing a newer obligation.
 
     ``inputDigest`` is the last fresh-gold generation a handoff published; every write keeps it.
@@ -613,6 +670,8 @@ def write_schedule(groot: Path, *, last_check=None, next_check=None, last_traine
         if complete_scan_seq is not None and complete_scan_seq != seq:
             return None  # Superseded scan, no write.
         due = current.get('nextCheckAtEpoch')
+        if defer_inventory and current.get('reconcilePending') is True and rules.finite_timestamp(due) and due <= next_check:
+            return current  # The timer already owns this inventory retry.
         if complete_scan_seq is not None:
             due = scan_due  # Only a matched scan can clear or replace its obligation.
         elif next_check is not None:

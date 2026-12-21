@@ -791,7 +791,8 @@ class GlobalSelectorIntegrationTests(_TwoProjectGlobalFixture):
         seq = global_apply.read_schedule(groot)['scheduleSeq']
         remaining = len(fresh) - len(batch)
         family = global_selector._target_family(groot, strict=True)
-        global_selector._finish_schedule(groot, now=self.schedule_clock, seq=seq,
+        scan = {'seq': seq, 'preserve': None, 'pending_renewals': set()}
+        global_selector._finish_schedule(groot, now=self.schedule_clock, scan=scan,
                                          completed=None, remaining=remaining, family=family)
         self.assertEqual((len(batch), len(fresh), remaining), (128, 129, 1))
         # The follow-up is the ledger's scan due; the periodic check offers its wake then.

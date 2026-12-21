@@ -119,6 +119,29 @@ def _record_cleaned_deferral(cwd, exc):
     record_resource_defer(cwd, exc.report, reason=str(exc))
 
 
+def _start_child(argv, *, cwd, env, inherited, running_watch, memory_cleanup, cpu_scope, attempt=None):
+    stop_read = stop_write = None
+    try:
+        if running_watch:
+            stop_read, stop_write = os.pipe()
+            env['QMD_TRAINER_STOP_FD'] = str(stop_read)
+            inherited = (*inherited, stop_read)
+        attempt_id = attempt.bind(env) if attempt is not None else None
+        proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, start_new_session=True, pass_fds=inherited)
+    except BaseException:
+        if stop_write is not None:os.close(stop_write)
+        memory_cleanup()
+        cpu_scope.__exit__(None,None,None)
+        raise
+    finally:
+        if stop_read is not None:os.close(stop_read)
+    started = time.monotonic()
+    if attempt_id is not None:
+        attempt.started(attempt_id)
+    return proc, stop_write, started
+
+
 class LocalTrainer:
     """Trusted executable implementing train/predict JSON file protocol.
 
@@ -211,6 +234,7 @@ class LocalTrainer:
         if mode in ('train', 'predict') and limits is not None:
             request = {**request, 'training_limits': limits}
         control = getattr(self, 'learning_control', None)
+        commit_priority = mode == 'train' and getattr(self, 'commit_priority', False)
         if control is not None and mode in ('train','predict'):
             request = {**request, 'learning_control':control}
         if control is not None and 'calibration' in control.get('policy',{}):
@@ -234,28 +258,20 @@ class LocalTrainer:
         inherited = tuple(getattr(self, 'inherited_fds', ()))+extra_fds
         coordination_fd = getattr(self, 'coordination_fd', None)
         if coordination_fd is not None:env['QMD_TRAINER_COORD_FD']=str(coordination_fd)
+        env['QMD_TRAINER_COMMIT_PRIORITY'] = '1' if commit_priority else '0'
         from .training_watch import Watch,PROBE_INTERVAL,PROBE_BUDGET,STATS_BUDGET
         from memvane.runtime.api import coordinator as Coordinator
         from memvane.runtime.api import lease,environment
         cpu_scope=lease();cpu_budget=cpu_scope.__enter__()
         env=environment(env);inherited=(*inherited,*cpu_budget.fds)
         running_watch=(mode=='train' or control is not None and mode=='predict')
-        stop_read=stop_write=None
-        try:
-            if running_watch:
-                stop_read,stop_write=os.pipe();env['QMD_TRAINER_STOP_FD']=str(stop_read)
-                inherited=(*inherited,stop_read)
-            proc = subprocess.Popen([*self.argv, mode, str(request_path), str(pending)],
-                cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL, start_new_session=True, pass_fds=inherited)
-        except BaseException:
-            if stop_write is not None:os.close(stop_write)
-            _publish_training_memory(Coordinator, control, 0, active=running_watch)
-            cpu_scope.__exit__(None,None,None)
-            raise
-        finally:
-            if stop_read is not None:os.close(stop_read)
-        started = time.monotonic(); peak_kib = 0
+        proc, stop_write, started = _start_child(
+            [*self.argv, mode, str(request_path), str(pending)], cwd=cwd, env=env, inherited=inherited,
+            running_watch=running_watch, cpu_scope=cpu_scope,
+            memory_cleanup=lambda: _publish_training_memory(Coordinator, control, 0, active=running_watch),
+            attempt=getattr(self, 'global_attempt', None) if commit_priority else None,
+        )
+        peak_kib = 0
         rss_sum = cpu_sum = peak_cpu = samples = 0
         next_pressure_check=next_stats_check=started
         watch=Watch(clock=time.monotonic,max_load=(control or {}).get('policy',{}).get('maxLoadPerCpu',1),
@@ -302,7 +318,8 @@ class LocalTrainer:
                             peak_kib = max(peak_kib, rss)
                             peak_cpu = max(peak_cpu, cpu)
                             rss_sum += rss; cpu_sum += cpu; samples += 1
-                            _publish_training_memory(Coordinator, control, math.ceil(rss / 1024), active=running_watch)
+                            _publish_training_memory(Coordinator, control, math.ceil(rss / 1024),
+                                                     active=running_watch and not commit_priority)
                             if rss > self.max_rss_mib*1024:
                                 raise ResourceDeferred('trainer_memory_budget', {'reason':'process_group_rss_budget',
                                     'observed_peak_rss_kib':rss,'emergency':True})
@@ -322,7 +339,7 @@ class LocalTrainer:
                         next_pressure_check=time.monotonic()+PROBE_INTERVAL
                     controller=Coordinator()
                     decision=watch.observe(report,foreground=controller.demand(),
-                        priority_work=controller.priority_work(),
+                        priority_work=not commit_priority and controller.priority_work(),
                         cpu_percent=group_cpu,cpu_limit=cpu_budget.threads*100)
                     if decision['action']=='yield' and not stop_requested:
                         try:os.write(stop_write,b'y');stop_requested=True

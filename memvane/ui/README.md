@@ -104,6 +104,10 @@ SSH·headless 환경에서는 브라우저 재기동 요청에 `ui_upgrade_manua
 
 학습 집계는 설치 이벤트의 현재 파일과 `.1`·`.2` 세대를 최신순으로 최대 8 MiB 읽는다. 순환 또는 읽기 예산 때문에 집계 기간 시작점까지 닿지 않거나 로그의 누락이 확인되면 `learningEventCoverage.teacher24hPartial`·`capture7dPartial`에 표시한다. 보관된 정답은 호출을 일으킨 `parked` 행의 시각에 한 번 집계한다. 보관 답을 재사용하는 `parked_answer`와 전송 없이 소진된 `gold_attempts_exhausted`는 호출 수에 넣지 않는다.
 
+기본 학습 승인 갱신의 혼합 상태를 재승인 대상으로 정산하면 프로젝트 학습 응답은
+`selectorScope: disabled`와 `selectorReason: renewal_reapproval_required`를 반환한다.
+학습 화면의 Selector 비활성 안내에 제외 사유가 표시된다.
+
 ## 위키 휴지통 비우기
 
 Overview의 전체 프로젝트 보기(프로젝트 미선택)에서 쓰기 가능 모드일 때만 **휴지통 비우기** 버튼이 보인다. 대상은 등록된 활성 main 체크아웃마다 플러그인이 소유한 `status: discarded` 카드(`card_image` 일치, `prepared` discard intent 없음)와 `.memvane/compile/retired-wiki/` 최상위의 일반 `.md`·`.json` 보관본이다. 삭제(코드상 retire) 영수증 원장(`retirement.receipts.v1`)은 그대로 둔다. 구현은 `memvane/wiki/lifecycle/wiki_trash*.py`이고 UI는 `action-wiki-trash-*` 하위 명령으로 위임한다.

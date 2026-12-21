@@ -73,7 +73,7 @@ def _open_due(status, retry_at, reason, now):
 
 _ROWS = ('SELECT j.job_id,j.family,j.manifest,j.status,j.attempts,j.failures,j.retry_at,j.reason,'
          'j.updated_at,c.status FROM global_jobs j LEFT JOIN global_cycles c ON c.cycle_id=j.job_id')
-_RESUME_ORDER = " ORDER BY (j.status='trained') DESC,j.created_at DESC,j.rowid DESC"
+_RESUME_ORDER = " ORDER BY j.created_at,j.rowid"
 
 
 def _open_row_due(db, row, now, write=True):
@@ -129,7 +129,7 @@ def _job_row(db, job_id):
     return db.execute(_ROWS + ' WHERE j.job_id=?', (job_id,)).fetchone()
 
 
-def _owed_db(db, now, family, journal, scan_due, scan_input, write=True):
+def _owed_db(groot, db, now, family, journal, scan_due, scan_input, write=True):
     """Each owed obligation as ``(due, key, state)``; the earliest is the ledger's due.
 
     ``write`` stores the stepped-back clamps; without it the same dues are only read.
@@ -148,20 +148,21 @@ def _owed_db(db, now, family, journal, scan_due, scan_input, write=True):
     owed = []
     if 'global_jobs' in tables:
         consumed = _consumed(db, tables)
-        opened = None
+        opened = []
+        from .global_selector_recovery import ordered_open_jobs
         for row in db.execute(_ROWS + _RESUME_ORDER).fetchall():
             _job, row_family, raw, status, attempts, failures, retry_at = row[:7]
             if status in rules.OPEN_JOB_STATUSES:
-                if opened is None and _owing(row_family, raw, consumed, family, unreadable=True):
-                    own = _open_row_due(db, row, now, write)
-                    opened = (own, _job_row(db, row[0]))
+                if _owing(row_family, raw, consumed, family, unreadable=True):
+                    opened.append(row)
             elif rearmable(status, failures, retry_at, attempts) and _owing(row_family, raw, consumed, family):
                 own = _rearm_row_due(db, row, now, write)
                 key, state = _job_key(row[0]), _state(_job_row(db, row[0]))
                 owed.append((_held(db, holds, key, state, own, now, write), key, state))
-        if opened is not None:
-            own, row = opened
-            key, state = _job_key(row[0]), _state(row)
+        if opened:
+            row = ordered_open_jobs(groot, opened, status_index=3)[0]
+            own = _open_row_due(db, row, now, write)
+            key, state = _job_key(row[0]), _state(_job_row(db, row[0]))
             return [(_held(db, holds, key, state, own, now, write), key, state)]
     if rules.finite_timestamp(scan_due):
         state = json.dumps([scan_due, scan_input])
@@ -185,7 +186,7 @@ def owed(groot, now, *, family, scan_due=None, scan_input=None, timeout=1, write
         if not rules.finite_timestamp(scan_due):return None
         return min(scan_due, now + rules.CHECK_INTERVAL_SECONDS), SCAN, json.dumps([scan_due, scan_input])
     with owner._db(groot, timeout=timeout, read_only=not write) as db:
-        return min(_owed_db(db, now, family, journal, scan_due, scan_input, write), default=None)
+        return min(_owed_db(groot, db, now, family, journal, scan_due, scan_input, write), default=None)
 
 
 def next_due(groot, now, *, family, scan_due=None, scan_input=None, timeout=1, write=True):
@@ -194,11 +195,12 @@ def next_due(groot, now, *, family, scan_due=None, scan_input=None, timeout=1, w
     return None if found is None else found[0]
 
 
-def settle_pass(groot, now, *, family, floor=0):
+def settle_pass(groot, now, *, family, floor=0, hold_scan=True, registration=False):
     """After a pass: an obligation still due is held, so the check does not dispatch it again at once.
 
     The hold starts at 60 seconds (or ``floor``, a resource retry's own delay) and doubles while the
-    obligation keeps its state, up to a day. Returns the ledger's next due, or None.
+    obligation keeps its state, up to a day. Registration failure paces only
+    a scan; an open job retains its original due. Returns the next due, or None.
     """
     from . import global_selector as owner
     while True:
@@ -208,8 +210,11 @@ def settle_pass(groot, now, *, family, floor=0):
         if not os.path.lexists(groot / rules.DATABASE_NAME) and journal is None and not rules.finite_timestamp(scan_due):
             return None
         with owner._db(groot) as db:
-            found = min(_owed_db(db, now, family, journal, scan_due, scan_input), default=None)
+            found = min(_owed_db(groot, db, now, family, journal, scan_due, scan_input), default=None)
             if found is None or found[0] > now:return None if found is None else found[0]
+            is_scan = found[1] == SCAN
+            if (is_scan and not hold_scan) or (registration and not is_scan):
+                return found[0]  # This caller leaves the current obligation's due alone.
             if schedule.get('reconcilePending') is not False:
                 return _hold(db, found, now, floor)
         owner._write_schedule(groot)  # A due obligation needs the timer's check: the hint says so first.

@@ -31,13 +31,14 @@ for error in errors:
 '''
 
 RELEASE_FINISHED_CHILD = '''
-import json, os, sys, time
+import inspect, json, os, sys, time
 from pathlib import Path
+from unittest.mock import patch
 from memvane.learning.context_learning import global_selector as writer
 from memvane.learning.context_learning.local_cycle import LocalTrainer
 from memvane.runtime.api import coordinator
 Path(writer.__file__).resolve().relative_to(Path.cwd())
-root, job_id, family, refs, evidence, view, now, batch, control_root, program, activate, anchor = json.loads(sys.argv[1])
+root, job_id, family, refs, evidence, view, now, batch, control_root, program, activate, anchor, boundary = json.loads(sys.argv[1])
 root = Path(root)
 folder = root / 'cycles' / job_id
 folder.mkdir(mode=0o700, parents=True)
@@ -47,6 +48,7 @@ sample = lambda: {'ready': True, 'observed_at_mono': time.monotonic(), 'load_per
                   'available_mib': 8192, 'total_mib': 16384, 'query_status': {'memory_pressure': 'ok'},
                   'memory_pressure': {'level': 'normal', 'system_free_percent': 65}}
 class StoppedBeforeCommit(BaseException): pass
+class StoppedApply(BaseException): pass
 def stop(*args):
     # The next version uses the artifact's mtime as the durable completion clock.
     os.utime(folder / 'candidate.artifact', (now, now))
@@ -54,29 +56,81 @@ def stop(*args):
 if not activate:
     writer._persist_trained_evidence = stop
 writer._ensure_job_rows(root, job_id, family, refs, evidence, view, now)
+program = program.replace('__WRITER_BUNDLE__', repr(str(Path.cwd())))
+def train():
+    controller = coordinator(control_root)
+    args = (root, folder, folder/'candidate.artifact', job_id, policy, batch, refs, evidence,
+            lambda _p: LocalTrainer([sys.executable, '-B', '-c', program], pressure_probe=sample), controller)
+    if 'coord_fd' in inspect.signature(writer._train_artifact).parameters:
+        with controller.training(policy, sample()) as (fd, _):
+            writer._train_artifact(*args, fd, now, live_clock=False)
+    else:
+        writer._train_artifact(*args, sample(), now, live_clock=False)
 try:
-    writer._train_artifact(root, folder, folder/'candidate.artifact', job_id, policy, batch, refs, evidence,
-                           lambda p: LocalTrainer(p['trainerArgv'], pressure_probe=sample),
-                           coordinator(control_root), sample(), now, live_clock=False)
+    if boundary in ('pending_receipt', 'pending_only'):
+        replace = os.replace
+        def stop_at_receipt(source, destination, *args, **kwargs):
+            if Path(destination).name == 'train.json' and Path(source).name == 'train.json.pending':
+                raise StoppedBeforeCommit()
+            return replace(source, destination, *args, **kwargs)
+        with patch.object(os, 'replace', side_effect=stop_at_receipt):
+            train()
+    else:
+        train()
 except StoppedBeforeCommit:
     pass
 else:
     assert activate, 'writer did not reach the commit boundary'
+    if boundary in ('trained', 'schedule'):
+        if boundary == 'schedule':
+            assert writer.apply_mod.write_schedule(root, next_check=now)['nextCheckAtEpoch'] == now
+        raise SystemExit(0)
     # The release's own switch: load verification, journal, pointer and ledger rows.
     artifact = folder / 'candidate.artifact'
     verify = lambda command, row, _policy: {'status': 'prepared' if command == 'prepare' else 'activated',
                                             'token': row['apply_id']}
-    result = writer.apply_mod.apply_candidate(
-        root, cycle_id=job_id, artifact_path=artifact, artifact_sha=writer._hash(artifact),
-        policy=anchor['policy'], model_sha=anchor['model_sha'], base_sha=anchor['base_sha'],
-        contributing_projects=sorted({ref['projectRoot'] for ref in refs}), source_refs=refs,
-        reference_state=anchor['ns_root'],
-        # The fixture namespaces come from the current enrollment writer, which the release's
-        # inventory does not read; its contributor check is the only step not taken here.
-        verify_contributors=lambda: None,
-        completed_epoch=now, verifier=verify,
-        on_activated=lambda row: writer._record_activated(root, job_id, batch, row, now))
-    assert result['status'] == 'applied', result
+    def stop_apply(stage):
+        if stage == boundary:
+            raise StoppedApply()
+    legacy_rollback = boundary == 'legacy_rollback'
+    def fail_activation(command, row, policy):
+        if command == 'activate':
+            return {'status': 'fixture_activation_refused'}
+        return verify(command, row, policy)
+    incumbent = writer.apply_mod.read_pointer(root)
+    try:
+        result = writer.apply_mod.apply_candidate(
+            root, cycle_id=job_id, artifact_path=artifact, artifact_sha=writer._hash(artifact),
+            policy=anchor['policy'], model_sha=anchor['model_sha'], base_sha=anchor['base_sha'],
+            contributing_projects=sorted({ref['projectRoot'] for ref in refs}), source_refs=refs,
+            reference_state=anchor['ns_root'],
+            # The fixture namespaces come from the current enrollment writer, which the release's
+            # inventory does not read; its contributor check is the only step not taken here.
+            verify_contributors=lambda: None,
+            completed_epoch=now, verifier=fail_activation if legacy_rollback else verify, fault=stop_apply,
+            on_activated=lambda row: writer._record_activated(root, job_id, batch, row, now))
+    except StoppedApply:
+        pass
+    else:
+        if not legacy_rollback:
+            assert boundary is None and result['status'] == 'applied', (boundary, result)
+        else:
+            for _ in range(writer.apply_mod.FAILURE_LIMIT - 2):
+                assert result['status'] == 'apply_deferred', result
+                result = writer.apply_mod.resume_committed(root, policy, verifier=fail_activation)
+            assert result['failures'] == writer.apply_mod.FAILURE_LIMIT - 1, result
+            write = writer.apply_mod.put_private
+            def stop_after_restore(path, value):
+                write(path, value)
+                if path == root/writer.rules.POINTER_NAME and value == incumbent:
+                    raise StoppedApply()
+            with patch.object(writer.apply_mod, 'put_private', side_effect=stop_after_restore):
+                try:
+                    writer.apply_mod.resume_committed(root, policy, verifier=fail_activation)
+                except StoppedApply:
+                    pass
+                else:
+                    raise AssertionError('the release did not reach the incumbent restore')
 '''
 
 SYNTHETIC_TRAINER = '''
@@ -87,6 +141,24 @@ assert verb == 'train'
 head = Path(json.loads(Path(request).read_text())['artifact_path'])
 head.write_bytes(b'synthetic-reviewed-head')
 head.chmod(0o600)
+with os.fdopen(os.open(receipt, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), 'w') as result:
+    json.dump({'schema_version': 1, 'status': 'trained'}, result)
+'''
+
+SYNTHETIC_CURSOR_TRAINER = '''
+import json, os, sys
+from pathlib import Path
+sys.path.insert(0, __WRITER_BUNDLE__)
+from memvane.learning.context_learning.training_cursor import UpdateCursor, recover_completed
+verb, request_path, receipt = sys.argv[1:]
+assert verb == 'train'
+request = json.loads(Path(request_path).read_text())
+def save(path):
+    path.write_bytes(b'synthetic-reviewed-head')
+    path.chmod(0o600)
+cursor = UpdateCursor(request, [[0]])
+cursor.commit(1, save, {'cpu': [1], 'mps': None})
+assert recover_completed(request)
 with os.fdopen(os.open(receipt, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), 'w') as result:
     json.dump({'schema_version': 1, 'status': 'trained'}, result)
 '''
@@ -180,15 +252,16 @@ class GlobalWakeFixture(_TwoProjectGlobalFixture):
                                                   evidence, project['view'], stamp, errors]))
         return job_id
 
-    def release_receipt(self, *, activate=False):
+    def release_receipt(self, *, activate=False, boundary=None):
         projects = read.eligible_projects()
         batch, _ = rules.select_training_batch(read.collect_gold_cases(projects), selector._consumed_keys(self.selector))
         project = projects[0]
         refs, evidence, job_id, _ = selector._batch_metadata(project, batch)
+        program = SYNTHETIC_CURSOR_TRAINER if boundary == 'pending_receipt' else SYNTHETIC_TRAINER
         self.released.run(RELEASE_FINISHED_CHILD, json.dumps([str(self.selector), job_id, project['family'], refs,
-            evidence, project['view'], self.now, batch, str(self.coord.root), SYNTHETIC_TRAINER, activate,
+            evidence, project['view'], self.now, batch, str(self.coord.root), program, activate,
             {key: str(project[key]) if key == 'ns_root' else project[key]
-             for key in ('policy', 'model_sha', 'base_sha', 'ns_root')}]))
+             for key in ('policy', 'model_sha', 'base_sha', 'ns_root')}, boundary]))
         return job_id
 
     def add_gold(self):

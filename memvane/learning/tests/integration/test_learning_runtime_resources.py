@@ -1,5 +1,5 @@
 """Small synthetic runtime checks: no OS pressure probes, models or user DBs."""
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import json
 import os
 from pathlib import Path
@@ -11,6 +11,8 @@ import unittest
 from unittest.mock import patch
 from memvane.runtime.api import coordinator as Coordinator
 from memvane.learning.context_learning.local_cycle import ResourceDeferred
+from memvane.learning.tests.integration.global_admission_fixture import GlobalWakeFixture
+from memvane.learning.tests.integration.test_global_selector import READY
 class RuntimeChecks(unittest.TestCase):
     def setUp(self):
         topology=patch('os.cpu_count',return_value=18);topology.start();self.addCleanup(topology.stop)
@@ -122,6 +124,83 @@ class RuntimeChecks(unittest.TestCase):
             fixture.owned_pass('rev-1')
         self.assertEqual(len(seen_lp1), 1)
         self.assertEqual(seen_lp1[0].get('QMD_SETUP_GUARD_FIXTURE'), '1')
+
+
+class GlobalHardAdmission(GlobalWakeFixture):
+    def _assert_entry_refuses(self):
+        from memvane.learning.context_learning import global_selector
+
+        policy = global_selector.eligible_projects(strict=True)[0]['policy']
+        def ready(_):
+            return {**READY, 'observed_at_mono': self.tick}
+
+        def report(_):
+            return {**ready(None), 'available_mib': 128}
+
+        guards = (('learning_deferred_inference', self.coord.inference(time.monotonic() + 10, 'fixture'), ready),
+                  ('learning_compute_busy', self.coord.training(policy, ready(None)), ready),
+                  ('memory_reserve', nullcontext(), report))
+        for reason, gate, probe in guards:
+            with self.subTest(admission=reason), gate:
+                result = self.cycle(force_check=True, resource_probe=probe)
+                self.assertEqual((result['status'], result['reason']), ('deferred_resource', reason), result)
+                if reason == 'learning_compute_busy':
+                    self.assertEqual(result['resources']['gate'], 'trainer')
+                self.assert_no_jobs_or_cycles()
+                self.assertEqual(self.train_calls, [])
+        self.coord.check(policy, ready(None))
+        self.advance(300)
+
+    def _stopped_trainer(self, boundary, starts):
+        from memvane.learning.context_learning import training_cursor
+        from memvane.runtime import api as runtime, resource_coordination
+
+        fixture = self
+
+        class StopDuringSlice:
+            def call(self, _mode, request, _result, **_):
+                starts.append(boundary)
+                read, stop = os.pipe()
+                try:
+                    with patch.object(resource_coordination, 'default_root', return_value=fixture.coord.root), \
+                            patch.dict(os.environ, {'QMD_TRAINER_COORD_FD': str(self.coordination_fd),
+                                                    'QMD_TRAINER_STOP_FD': str(read)}):
+                        guard = runtime.training_guard(request['learning_control'], commit_priority=True)
+                        if boundary == 'group':
+                            cursor = training_cursor.UpdateCursor(request, [[0]])
+                            fixture.assertEqual(cursor.step, 0)
+                            with guard.controller.inference(time.monotonic() + 10, 'fixture-group'):
+                                with fixture.assertRaisesRegex(ValueError, 'learning_yield'):
+                                    guard.poll()
+                        else:
+                            os.write(stop, b'y')
+                            with fixture.assertRaisesRegex(ValueError, 'learning_yield'):
+                                guard.poll()
+                finally:
+                    os.close(read)
+                    os.close(stop)
+                # The audited adapter sidecar maps the guard exception to this trainer outcome.
+                raise ResourceDeferred('trainer_failed:learning_yield', {'reason': 'learning_yield'})
+
+        return StopDuringSlice()
+
+    def test_global_boundary_policy_preserves_hard_admission(self):
+        self._assert_entry_refuses()
+        for boundary in ('prepare', 'group'):
+            with self.subTest(boundary=boundary):
+                if boundary == 'group':
+                    self.add_gold()
+                starts = []
+                result = self.cycle(force_check=True, trainer_factory=lambda _: self._stopped_trainer(boundary, starts))
+                job = result.get('cycle_id')
+                self.assertEqual((result['status'], result['reason'], starts),
+                                 ('deferred_resource', 'trainer_failed:learning_yield', [boundary]))
+                self.assertFalse((self.selector / 'cycles' / job / 'resume/cursor.json').exists())
+                self.assertEqual(self.calls('SELECT failures FROM global_jobs WHERE job_id=?', (job,)), [(0,)])
+                trained = len(self.train_calls)
+                self.assertEqual(self.dispatch_due(), 1)
+                self.assertEqual(self.calls('SELECT status FROM global_jobs WHERE job_id=?', (job,)), [('applied',)])
+                self.assertEqual(len(self.train_calls), trained + 1)
 
 
 if __name__ == '__main__':
