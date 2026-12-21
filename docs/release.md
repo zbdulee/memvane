@@ -40,9 +40,12 @@ If the final commit changes after P2 or P5, run them again on the new commit.
 
 Merge, tag the release commit, publish a GitHub Release with compatibility
 notes, user-visible changes, upgrade notes and known limitations, then update
-the plugin on the working machine and on the smoke account. None of these
-steps waits for CI. The update unit is the whole account: the Codex plugin is
-not per project, and the per-user resident runs the highest installed version.
+the plugin on the working machine and on the smoke account. On the smoke
+account the Q1 before-update label is collected first, while the account
+still runs the previous release ([Q1 RS-AGED](#q1-rs-aged) step 1), and the
+update follows. None of these steps waits for CI. The update unit is the
+whole account: the Codex plugin is not per project, and the per-user resident
+runs the highest installed version.
 
 ### 1.1.17 release note
 
@@ -85,10 +88,235 @@ or can damage data is patched the same day. A release that must be undone is
 undone by a higher version, never a lower one. A day when the smoke account
 cannot be reached or is not prepared records Q1 and Q2 as `BLOCKED`.
 
+### Preparing AGED
+
+Q1 needs one long-lived fixture on the smoke account. It is prepared once
+and kept across releases. Its install is onboarded by the bundle of the
+release before the first release it checks: the README install takes the
+marketplace's current version, so the fixture is prepared before the release
+under test is published. A release day without a fixture onboarded that way
+records Q1 as `BLOCKED`. The fixture project lives on a disk image volume, so
+its device number can differ from the one the install stored without a
+reboot: a volume's device number comes from the disk node it gets when it is
+attached, and attaching a small spacer image first gives it another node
+while its inodes stay the same.
+
+The commands run on the operator's machine from a checkout of this
+repository, as `python3 -B scripts/release_smoke.py <command> ...`. The
+account's host and paths come from the operator's private setup and are
+passed as arguments: `USER@HOST`, `IMAGES` (the absolute directory on the
+account that holds the disk images and their mount points) and `NAME` (the
+fixture image name). `AGED` is the private record directory on the
+operator's machine and `NEW` the commit of the release under test. `PREV` is
+the commit of the bundle the fixture's install got at preparation: the
+marketplace serves its default branch, so between releases that is the
+branch head at install time, and its `plugin.json` version is the last
+release's.
+
+`aged-volume` reads each volume as `attached` (hdiutil lists that image at
+its mount point and the mount point's device is the image's disk node),
+`detached` (hdiutil does not list the image and the mount point is a
+directory on its parent's device) or `unknown` with the reason. It changes
+nothing from an unknown state and never detaches while the `aged-claude`
+session runs. Right before a detach it reads the volume again and detaches
+the image's own disk node from that read; a volume that changed in between
+stops the run as `unknown`. A session listing (`screen -ls`) it cannot read
+stops the detach as `blocked`. It prints `"ok": true` (exit 0) only when
+every step passed; otherwise `stopped` names the step and the reason
+(`unknown`, `blocked`, `session`, `busy`, `failed`, `leftover` or
+`overlap`). A `leftover` or `overlap` stop changes nothing and also prints
+the `paths` it found and a `guide`. One run at a time
+holds `AGED`. `aged-volume --action state` prints both volumes, also while
+`create` has not finished.
+
+The tools rely on three operator rules. Nothing outside `aged-volume`
+attaches or detaches the AGED images while the preparation or a Q1 run is
+in progress. The `aged-claude` session keeps the window numbers it started
+with: no window is renumbered, and no other window becomes window 0. The
+AGED volumes and their image paths are used only by the one operator who
+runs these commands, and while a command runs no other process creates or
+changes the volume's `fixture`, a `.fixture-moved-*` directory or an image
+path. When that rule is broken, `create` can overwrite or reuse another
+person's directory or image.
+
+`aged-bundle` checks the bundle the `aged-claude` session runs and writes
+`AGED/bundle-CHECK.json` (`CHECK` names the check). Without `--commit` it
+compares with the install commit recorded in `AGED/aged-install.json`; a
+check that prints `"status": "PASS"` records its commit there. It reads
+`--commit` (a SHA, tag or branch) once, as the full commit SHA it names in
+the operator's checkout at the start, and takes that SHA for the version,
+the file comparison and the record. It refuses a
+commit whose `plugin.json` version is not the newest release tag the commit
+contains, and while no install commit is recorded (the preparation) a
+commit whose version is not the version of the release `prepare` recorded
+in `AGED/plan.json` (`BLOCKED` before anything is read). It takes the one
+enabled project-scope MemVane entry of `claude plugin list --json` in the
+fixture whose `projectPath` is the fixture and the one `screen` session
+named `aged-claude`. The session's window 0, where prompts are pasted, must
+run one `claude` process whose working directory is the fixture and which
+marks that entry's `installPath` and no other MemVane bundle root in the
+plugin cache as in use. Every file of that root must be the commit's file,
+documents included, and its `package.json` version the commit's. With
+`--label` it also reads the install log's
+`recall` rows of the label's five question prompts and of the three edit
+prompts of the label's attempt record (`promptSha256`): each prompt has a
+row and every row carries the commit's `pluginVersion`. It prints
+`"status": "PASS"` (exit 0) only when all of that holds; an entry, process,
+root, file or row it cannot read is `BLOCKED`, and other bundle files are
+`FAIL`.
+
+1. Ship the fixture into a new record directory:
+   `prepare --remote USER@HOST --commit TAG --out AGED`, `TAG` the commit of
+   the last release's tag. It records that commit in `AGED/plan.json`; the
+   onboarding bundle check in step 3 takes only a bundle of that release's
+   version. It writes
+   `AGED/plan.json` (`cards`, `roles`, `remoteFixture` and the RS-core
+   prompts). A non-empty `forbiddenEnv` leaves the fixture unshipped (exit 1).
+2. Move it onto a volume:
+   `aged-volume --remote USER@HOST --out AGED --action create --images IMAGES --name NAME`.
+   It creates the fixture and spacer images, attaches the fixture image,
+   moves the shipped fixture onto it, sets `remoteFixture` in
+   `AGED/plan.json` to the fixture's path on the volume and prints it as
+   `fixturePath`. An `.aged-owner` file beside each image name holds the
+   token of `AGED/aged-volume.json` before the image is made, and an
+   `.aged-made` file with the token and the image's inode is written once
+   `hdiutil create` succeeds. It refuses an image name whose `.aged-owner`
+   file is missing or names another token, and reuses only an image whose
+   `.aged-made` file names the token and the image's inode. An image
+   without that `.aged-made` file, or with one that names another token or
+   inode, stops the run as `leftover`. `AGED/aged-volume.json` keeps the
+   shipped fixture's path (`source`) from the first run. The fixture is
+   copied into a temporary directory of the run on the volume, compared
+   with the shipped fixture and renamed into place; the shipped fixture is
+   then renamed to `.fixture-moved-<token>` in its directory and kept. A
+   resumed move finishes only when the volume fixture and that kept copy
+   are both there and the same. Any other set of the shipped fixture, the
+   kept copy, a `.fixture-dropped-<token>` directory and the volume fixture
+   stops it as `leftover`, and a path that is the volume fixture itself
+   (the same path, a link to it or the same inode) as `overlap`. `create`
+   removes no image, shipped fixture or kept copy; a copy that stops
+   removes only the run's own temporary directory. A stopped run resumes
+   with the same command and no `--images` or `--name`.
+
+   After a `leftover` or `overlap` stop the operator reads
+   `aged-volume --action state` and the listed `paths`, cleans them up in
+   this order and runs the same command again. An image is this record's
+   only when its `.aged-made` file names the token of
+   `AGED/aged-volume.json` and the image's inode; `create` reuses such an
+   image and does not stop on it. A copy of the fixture is checked against
+   `AGED/fixture-tree`, the bytes `prepare` shipped: it holds the same
+   files with the same SHA-256 and no other file outside `.git`. A copy
+   that fails the check can be the incomplete copy a stopped run left, so
+   it is never renamed back; the operator starts a new fixture from step 1
+   with a new record directory and a new `NAME` instead.
+   1. An image the stop names: its owner is not confirmed, so the operator
+      does not delete it. When the shipped fixture or its kept copy exists
+      and passes the check, the operator moves the image and its
+      `.aged-made` file out of `IMAGES` (or renames them to names `create`
+      does not use) and keeps them, and keeps the `.aged-owner` file.
+      Otherwise the image may hold the only copy of the fixture: it stays
+      where it is and a new fixture starts from step 1.
+   2. A volume fixture that is empty or differs from the shipped fixture
+      or the kept copy: delete the volume fixture. A kept copy is renamed
+      back to the shipped path only when it passes the check.
+   3. A shipped fixture beside a volume fixture with the same content:
+      rename the shipped fixture to `.fixture-moved-<token>`.
+   4. A `.fixture-dropped-<token>` directory with no volume fixture left:
+      rename it back to the shipped path only when it passes the check.
+   5. An `overlap` path: remove the link at the shipped path, or set
+      `source` in `AGED/aged-volume.json` to the shipped fixture's path.
+
+   Once step 6 has passed, the operator deletes the kept
+   `.fixture-moved-<token>` directory and, when it is empty, its parent.
+   `aged-send` stages prompt files and window
+   hardcopies in the parent of `remoteFixture`, the volume root, outside the
+   project.
+3. In the fixture directory on the account, install the Claude plugin at
+   project scope by the README steps and start the `aged-claude` session the
+   way the RS-core sessions start (`screen` in UTF-8 mode, detached, with
+   `claude` as the command of a login shell). Answer the folder trust screen
+   in the session. Then
+   `aged-bundle --remote USER@HOST --out AGED --commit PREV --check onboard`
+   passes and records `PREV` as the install commit; otherwise the
+   preparation stops. `PREV` is the head of the account's marketplace clone
+   right after the install, and its `plugin.json` version is the version of
+   `TAG`.
+4. Onboard, in this order:
+   1. Check that the session shows its input line and no permission or
+      trust screen.
+   2. `aged-send --remote USER@HOST --out AGED --prompt P0` exits 0 and
+      prints `"pasted": true` and `"submitted": true`. No hook row can
+      confirm P0, so `row` stays `null`.
+   3. The operator answers the setup's approval screens in the session
+      until the setup reports the activation as `selected`.
+   4. The fixture's `.memvane/route.json` has `"status": "active"` and an
+      `installId`. That install's log
+      (`~/.local/state/memvane/v2/installs/<installId>/events.jsonl`) gets an
+      `index.publish` row with `outcome: published`, the RS-ONBOARD
+      evidence: the RS-ONBOARD item looks only for such a row and does not
+      compare its time with P0. This preparation waits at most 30 minutes
+      after the P0 send, a limit of its own. Without the row by then the
+      preparation stops there and the operator reads the cause from that
+      log.
+   5. Write `AGED/aged-fixture.json` as
+      `{"installId": "<installId>", "fixture": "<fixturePath>"}`.
+
+   A stopped onboarding resumes in the same fixture and `AGED` once the
+   cause is fixed: from substep 1, sending P0 again. A new fixture starts at
+   step 1 with a new record directory and a new `NAME`: `prepare` refuses a
+   record directory that already holds a shipped fixture.
+5. Age the device number. Quit the `aged-claude` session, then
+   `aged-volume --remote USER@HOST --out AGED --action age`. It detaches the
+   fixture image, attaches the spacer when it is detached (detaches it when
+   it is attached) and attaches the fixture image again. It keeps the spacer
+   target in `AGED/aged-volume.json` until the last step passes, so when it
+   stops with `busy` the operator waits for the background index work to
+   end and runs the same command, which resumes at the step that stopped.
+   A spacer whose state is `unknown` before the run chooses its target
+   stops the run before any change, with `stopped` naming the step
+   `["read", "spacer"]` and the reason `unknown` (exit 1).
+   An `unknown` or `failed` stop is read from `stopped` and the volume state
+   before anything else runs. Then start the session again as in step 3.
+6. Check the fixture with a label used only for this check, never a release
+   label (below `LABEL`): `aged-prompts`, `aged-run` and `aged-collect` of
+   the Q1 steps with `--label LABEL`. The fixture is ready when all of these
+   hold:
+   - `aged-run` exits 0 and prints `"ok": true`;
+   - `AGED/aged-LABEL-attempts.json` has a `pin` object and a `view`, no
+     `viewError`, and `edits` holds `LABEL-E1`, `LABEL-E2` and `LABEL-E3`,
+     each with the state `arrived` and an `attempt` equal to the file's
+     top-level `attempt`;
+   - `aged-collect` prints `"edits": {"arrived": 3}`, `"blocked": null` and
+     `"syncFailed": 0`;
+   - `storedDev` and `liveDev` of `aged-collect` are both integers and
+     differ.
+
+   `storedDev` comes from the reader record's `project_node` in the
+   install's `journal.sqlite` only when it is a `[device, inode]` pair of
+   integers; otherwise it is `null` and `storedError` names why (no
+   journal, no reader record, a record that is not JSON, or another
+   `project_node`): compare the `installId` of `AGED/aged-fixture.json` with
+   the fixture's `.memvane/route.json` and check that the activation reached
+   `selected`. `liveDev` is the fixture's own device number; when the
+   fixture path cannot be read, `aged-collect` exits with an error instead:
+   check `fixture` in `AGED/aged-fixture.json` and the `aged-volume` state.
+   Two equal integers mean the volume got its old disk node: repeat step 5,
+   which flips the spacer, then check with a new label. The check leaves
+   three paragraphs in the edit card's source; later labels append after
+   them.
+
+A machine restart detaches both images. Before the next label,
+`aged-volume --remote USER@HOST --out AGED --action attach` attaches the
+spacer, then the fixture image, and the `aged-claude` session starts again.
+When old smoke runs are cleaned from the account, the AGED images, their
+`.aged-owner` and `.aged-made` files and their mount points under `IMAGES`, the fixture on the volume and its install
+directory `~/.local/state/memvane/v2/installs/<installId>/` are kept, and
+so is the kept `.fixture-moved-<token>` copy until step 6 has passed.
+
 ### Q1 RS-AGED
 
-Q1 keeps its own private record directory, the record of the run that
-prepared the long-lived fixture (call it `AGED`), apart from the day's Q2
+Q1 uses a private record directory for the long-lived fixture (`AGED`, see
+[Preparing AGED](#preparing-aged)), apart from the day's Q2
 record directory (`Q2`). `AGED/plan.json` holds that fixture's
 `remoteFixture`, `cards` and `roles`; `AGED/aged-fixture.json` holds
 `installId` (the fixture install's directory name under the account's
@@ -96,13 +324,19 @@ record directory (`Q2`). `AGED/plan.json` holds that fixture's
 the account). An interactive Claude Code session runs in the fixture
 directory inside the `aged-claude` screen session, prepared as the RS-core
 sessions are. Q2 never writes to `AGED`, and Q1 never writes to `Q2` except
-for `aged.json`.
+for `aged.json`. `release_smoke.py` below runs on the operator's machine as
+`python3 -B scripts/release_smoke.py` from a checkout of this repository.
 
 Each run picks two labels of its own, 2 to 12 characters of `A-Z` and `0-9`
 (below `B1116` before and `A1116` after the update). A label of an earlier run
 is never reused: its prompt hashes and attempt records belong to that run.
 
-1. Before the update: `release_smoke.py aged-prompts --out AGED --label B1116`
+1. Before the update, while the account still runs the previous release
+   (its MemVane processes, listed as for the RS-UPDATE evidence, run only
+   that version),
+   `release_smoke.py aged-bundle --remote USER@HOST --out AGED --check B1116-root`
+   passes against the recorded install commit ([Preparing AGED](#preparing-aged)). Then
+   `release_smoke.py aged-prompts --out AGED --label B1116`
    writes eight single-line prompts (`B1116-Q1..Q5`, each targeting one card,
    and `B1116-E1..E3`, each asking the `Edit` tool to append a ~300-character
    paragraph to the edit card's source).
@@ -132,10 +366,25 @@ is never reused: its prompt hashes and attempt records belong to that run.
    `attempt_mismatch`. It reads the install log with its rotated generations
    (`events.jsonl.2`, `.1`, then the live file) after the observation window
    of the last edit prompt has ended (it waits for the rest of the window
-   once) and checks the span.
-2. Update the plugins (the Q2 update step), then restart the `aged-claude`
-   session so its hooks are the updated plugin's.
-3. After the update: the same three commands with `--label A1116`.
+   once) and checks the span. Then
+   `release_smoke.py aged-bundle --remote USER@HOST --out AGED --check B1116-rows --label B1116`
+   passes: the session still runs the previous bundle and every question
+   and edit prompt of the label has `recall` rows of its version.
+2. Update the plugins (the Q2 update step, and the project-scope Claude
+   plugin in the AGED fixture by the README update steps), then restart the
+   `aged-claude` session so its hooks are the updated plugin's.
+3. After the update, once the account's MemVane processes run only the new
+   release: the same commands with `--label A1116`. The two `aged-bundle`
+   checks take `--commit NEW`:
+   `aged-bundle --remote USER@HOST --out AGED --commit NEW --check A1116-root`
+   before `aged-prompts`, and
+   `aged-bundle --remote USER@HOST --out AGED --commit NEW --check A1116-rows --label A1116`
+   after `aged-collect`; `aged-prompts`, `aged-run` and `aged-collect` take no
+   `--commit`. The passing `A1116-root` records `NEW` as the install commit,
+   the `PREV` of the next release's Q1.
+
+   An `aged-bundle` check that does not print `"status": "PASS"` records Q1
+   as `BLOCKED`.
 4. `release_smoke.py aged-judge --out AGED --before B1116 --after A1116 --aged-out Q2`
    writes `Q2/aged.json` and prints the reference value computed from that
    file.
