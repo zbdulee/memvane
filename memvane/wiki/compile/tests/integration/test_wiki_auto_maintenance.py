@@ -93,14 +93,17 @@ class AutoWikiMaintenanceTests(FixtureCase):
         # Only beta was paid; alpha's proof-bound terminal verdict blocked duplicate payment.
         self.assertEqual(len(fake.calls), 2)
 
-        # Proof-bound UI lookup matches alpha's revision even after verify_jobs retention,
-        # and does NOT match if card bytes change (never links by path/status alone).
+        # The UI keeps the exact verdict after retention and identifies a gap for changed bytes.
         idx = verify.verify_outcome_index(self.root)
         rev = [self.project.revision(note)]
         matched = verify.match_verify_outcome(idx, '.memvane/wiki/concepts/alpha.md', self.card_sha('concepts/alpha.md'), rev)
         self.assertEqual((matched['verdict'], matched['result']), ('fail', 'kept'))
-        different_sha = hashlib.sha256(b'different card bytes').hexdigest()
-        self.assertIsNone(verify.match_verify_outcome(idx, '.memvane/wiki/concepts/alpha.md', different_sha, rev))
+        card.write_text(card.read_text(encoding='utf-8') + '\nHuman edit.\n', encoding='utf-8')
+        changed = verify.match_verify_outcome(
+            idx, '.memvane/wiki/concepts/alpha.md', self.card_sha('concepts/alpha.md'), rev,
+        )
+        self.assertEqual(changed['result'], 'current_history_missing')
+        self.assertIsNone(changed['verdict'])
 
     def machine_card_text(self, title: str, sources=(), *, status: str = 'generated',
                           raw_revisions: list[str] | None = None, extra_tail: str = '') -> str:
