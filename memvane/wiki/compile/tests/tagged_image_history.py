@@ -113,6 +113,12 @@ def run(root, name, rev, mode, config):
     generation = {'action': 'created', 'targetPath': rel, 'sourceHash': rev['sha256'], 'status': 'generated'}
     if mode == 'provider-child':
         return _orphan_provider(root)
+    if mode == 'manual-review':
+        return verify.enqueue_manual_review(root, config, rel, engine='claude')
+    if mode == 'reload':
+        return verify.reconcile_unreviewed(root, config)
+    if mode == 'verify':
+        return verify.run(root, config, config['compile'])
     if mode.startswith('discard'):
         return _discard(root, config, rel, mode)
     if mode == 'replace':
@@ -143,7 +149,7 @@ def run(root, name, rev, mode, config):
         finally:
             os.close(lock)
         return None
-    if mode in ('interrupt', 'interrupt-codex', 'unavailable', 'refund', 'invalid-codex',
+    if mode in ('interrupt', 'interrupt-codex', 'unavailable', 'refund', 'invalid', 'invalid-codex',
                 'returned-error', 'stall', 'before-reservation'):
         from memvane.wiki.engines.execution import _InvocationReason
         from memvane.wiki.verify import wiki_verify_worker as worker
@@ -153,7 +159,7 @@ def run(root, name, rev, mode, config):
                 return None, _InvocationReason('extractor_failed', 'cli_absent'), 127
             if mode == 'refund':
                 return None, _InvocationReason('resource_deferred', 'admission'), 75
-            if mode == 'invalid-codex':
+            if mode in ('invalid', 'invalid-codex'):
                 return None, 'invalid_extractor_json', 0
             if mode == 'returned-error':
                 return None, 'unconfirmed_extractor_exit', None

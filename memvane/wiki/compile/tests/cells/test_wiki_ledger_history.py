@@ -296,6 +296,8 @@ class WikiLedgerHistory(FixtureCase):
             ('refund-other-engine', ('unavailable', 'interrupt-codex', stop, stop), 1, 'dropped', 1),
             ('refund-only', ('refund', stop, stop, stop), 0, 'dropped', 0),
             ('returned-error', ('returned-error', 'returned-error', 'stall'), 0, 'dropped', 0),
+            ('same-engine-error', ('interrupt', 'returned-error', 'stall'), 1, 'dropped', 1),
+            ('same-engine-invalid', ('interrupt', 'invalid'), 1, 'dropped', 1),
             ('done-invalid', ('interrupt', 'invalid-codex'), 1, 'done', 1),
             ('returned-verdict', ('interrupt', 'settle'), 1, 'done', 0),
             ('open-claim', ('interrupt', 'interrupt'), 2, 'claimed', 0),
@@ -303,6 +305,9 @@ class WikiLedgerHistory(FixtureCase):
         for released in (True, False):
             for case, events, entered, state, corrections in cases:
                 with self.subTest(released=released, case=case):
+                    unproved = released and case in ('returned-error', 'same-engine-error', 'same-engine-invalid')
+                    if unproved:
+                        corrections = 0
                     self.start_project(f'order-{released}-{case}')
                     if case in ('refund-other-engine', 'done-invalid'):
                         self.config['compile']['verify'].update(builtins=['claude', 'codex'])
@@ -322,6 +327,13 @@ class WikiLedgerHistory(FixtureCase):
                             receipt = row['payload']
                             self.assertEqual((receipt['segmentEntries'], receipt['notStarted']), (1, 'admission'))
                             self.assertFalse(receipt.get('reservation') or receipt.get('terminal'))
+                        if case.startswith('same-engine-'):
+                            row, = store.suppression_rows('paid_attempt').values()
+                            receipt = row['payload']
+                            self.assertEqual(receipt['segmentEntries'], 2)
+                            self.assertTrue(receipt['potentiallyPaid'])
+                            self.assertFalse(receipt.get('reservation'))
+                            self.assertEqual(receipt.get('unreturnedEntries'), None if released else 1)
                     self.assertTrue(self.convert_history())
                     with patch('memvane.wiki.engines.api.run_extractor', return_value=(PASS, None, 0)) as paid:
                         if events[-1] == stop:
@@ -338,15 +350,89 @@ class WikiLedgerHistory(FixtureCase):
                             if corrections:
                                 recovery, = receipts.values()
                                 self.assertEqual(recovery['payload']['previousJobId'], old['jobId'])
-                            if case in ('refund-only', 'returned-error'):
+                            if unproved or case in ('refund-only', 'returned-error'):
                                 result = store.get_suppression('verify_verdict', key)['payload']
-                                self.assertEqual(result['result'], 'review_no_unreturned_entry')
+                                self.assertEqual(result['result'], 'review_unreturned_entry_unproved' if unproved
+                                                 else 'review_no_unreturned_entry')
                         for _ in range(2):
                             if state != 'claimed':
                                 self.run_verify()
                             counts = verify.reconcile_unreviewed(self.root, self.config)
                             self.assertEqual((counts['queued'], counts.get('halted', 0)), (0, 0))
                             self.assertEqual(paid.call_count, corrections)
+
+    def test_environment_wait_survives_reconciliation_with_and_without_first_review(self):
+        for released in (True, False):
+            for entry in ('first', 'manual-review', 'reload'):
+                with self.subTest(released=released, entry=entry):
+                    self.start_project(f'environment-{released}-{entry}')
+                    self._assert_environment_wait(released, entry)
+
+    def _assert_environment_wait(self, released, entry):
+        from memvane.wiki.engines import api as engines
+
+        name = 'waiting'
+        target = self.target(name)
+        anchored = entry == 'first'
+        self.seed(name, 'review', released=released)
+        bin_dir = self.root / 'fixture-bin'
+        bin_dir.mkdir()
+        (bin_dir / 'python3').symlink_to(sys.executable)
+        calls = self.root / 'verifier-calls'
+        env = {'PATH': os.pathsep.join((str(bin_dir), '/usr/bin', '/bin')),
+               'MEMVANE_EXTRACTOR_CLAUDE_BIN': '', 'QMD_EXTRACTOR_CLAUDE_BIN': '',
+               'FIXTURE_VERIFIER_CALLS': str(calls)}
+        engines.set_extractor_cli('claude', phase='verify')
+        with patch.dict(os.environ, env):
+            self.assertIsNone(engines.extractor_binary_identity('claude', self.root))
+            if not anchored:
+                path = self.path(name)
+                moved = path.with_suffix('.hidden')
+                path.rename(moved)
+                self.seed(name, 'verify', released=released)
+                moved.rename(path)
+                result = self.seed(name, entry, released=released)
+                self.assertEqual(result['status' if entry == 'manual-review' else 'queued'],
+                                 'queued' if entry == 'manual-review' else 1)
+            for _ in range(3):
+                self.seed(name, 'unavailable', released=released)
+            self.assertTrue(self.convert_history())
+            with pipeline.open_pipeline(self.root, readonly=True) as store:
+                originals = store.verify_job_records([target])
+                self.assertEqual([(row['state'], row['reason']) for row in originals],
+                                 ([] if anchored else [('done', 'card_missing')])
+                                 + [('dropped', 'requeue_exhausted')])
+                suppression = store.get_suppression('verify_verdict', target)
+                self.assertTrue(suppression['payload']['engineEnvironment'])
+                receipts = store.suppression_rows('verify_recheck')
+                self.assertEqual([row['payload']['state'] for row in receipts.values()],
+                                 ['initial_unpaid'] if anchored else [])
+            for _ in range(2):
+                counts = verify.reconcile_unreviewed(self.root, self.config)
+                self.assertEqual((counts['queued'], counts['halted']), (0, 1))
+                self.run_verify()
+                self.assertFalse(calls.exists())
+                with pipeline.open_pipeline(self.root, readonly=True) as store:
+                    self.assertEqual(store.get_suppression('verify_verdict', target), suppression)
+                    self.assertEqual(store.verify_job_records([target]), originals)
+            cli = bin_dir / 'claude'
+            cli.write_text('#!/bin/sh\n'
+                           'printf "verify\\n" >> "$FIXTURE_VERIFIER_CALLS"\n'
+                           f"printf '%s\\n' '{json.dumps(PASS)}'\n", encoding='utf-8')
+            cli.chmod(0o700)
+            self.assertEqual(verify.reconcile_unreviewed(self.root, self.config)['queued'], 1)
+            with pipeline.open_pipeline(self.root, readonly=True) as store:
+                self.assertEqual([job['state'] for job in store.verify_job_records([target])],
+                                 [row['state'] for row in originals] + ['queued'])
+                self.assertEqual(store.suppression_rows('review_recovery'), {})
+                receipts = store.suppression_rows('verify_recheck')
+                self.assertEqual([row['payload']['state'] for row in receipts.values()],
+                                 ['initial_resumed'] if anchored else [])
+            for _ in range(2):
+                self.run_verify()
+                self.assertEqual(verify.reconcile_unreviewed(self.root, self.config)['queued'], 0)
+                self.assertEqual(calls.read_text().splitlines(), ['verify'])
+            self.assertIn(b'status: verified', self.path(name).read_bytes())
 
     def test_cutover_finishes_with_an_external_wiki_path(self):
         from memvane.wiki.compile import wiki_compile_worker as owner

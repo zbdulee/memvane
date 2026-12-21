@@ -39,13 +39,16 @@ def _closed_unreturned_job(cur, review, generation):
     rows = cur.execute("SELECT job_id,payload_json FROM verify_jobs WHERE target_path=? "
                        "AND state IN ('done','dropped') AND claim_token IS NULL AND claim_pid IS NULL "
                        'ORDER BY created_ns DESC,job_id DESC', (review['targetPath'],))
+    unproved = False
     for row in rows:
         job = json.loads(row['payload_json'])
         if not _same_ordinary_review(job, review, generation['originKey'], generation.get('ambiguous')):
             continue
-        if _has_unreturned_entry(cur, row['job_id']):
-            return row['job_id']
-    return None
+        evidence = _unreturned_job_evidence(cur, row['job_id'])
+        if evidence == 'proved':
+            return row['job_id'], False
+        unproved |= evidence == 'unproved'
+    return None, unproved
 
 
 def _same_ordinary_review(job, review, origin, ambiguous):
@@ -57,13 +60,21 @@ def _same_ordinary_review(job, review, origin, ambiguous):
             and proof_digest_of(job.get('expectedTargetHash'), job.get('sourceRevisions')) == review['proofDigest'])
 
 
-def _has_unreturned_entry(cur, job_id):
+def _unreturned_job_evidence(cur, job_id):
     # The exact revision belongs to the closed job. Its entries share that
     # immutable job ID across engine, input budget and claim changes.
     prefix = f'verify:{job_id}:'
     rows = cur.execute('SELECT payload_json FROM suppressions WHERE kind=? AND key>=? AND key<?',
                        (PAID_ATTEMPT_KIND, prefix, prefix + '\uffff'))
-    return any(_unreturned_entries(json.loads(row['payload_json'])) > 0 for row in rows)
+    evidence = None
+    for row in rows:
+        receipt = json.loads(row['payload_json'])
+        if _unreturned_entries(receipt) > 0:
+            return 'proved'
+        # A released receipt can include an older lost entry alongside a returned result.
+        if 'unreturnedEntries' not in receipt and receipt.get('potentiallyPaid') and receipt.get('segmentEntries', 0) > 1:
+            evidence = 'unproved'
+    return evidence
 
 
 def recovery_admission(cur, review, generation, status):
@@ -75,8 +86,11 @@ def recovery_admission(cur, review, generation, status):
     if not review.get('engine'):
         return None
     if status == 'closed':
-        old = _closed_unreturned_job(cur, review, generation)
-        return ('unreturned', key, old) if old else None
+        old, unproved = _closed_unreturned_job(cur, review, generation)
+        if old:
+            return 'unreturned', key, old
+        if unproved:
+            return 'unproved'
     if status == 'missing' and generation.get('ambiguous'):
         return 'missing', key, None
     return None
@@ -94,14 +108,17 @@ def _resolve_review_status(cur, payload, current, status, evidence, now):
         _persist_recovered_verdict(cur, target, sha, revision, proof, verdict, now)
         return 'reviewed', [], None
     repair = recovery_admission(cur, payload, current, 'closed')
-    if repair:
+    if isinstance(repair, tuple):
         return 'queue_recovery', [current], repair
-    if status == 'unpaid_close':
+    if status == 'environment_wait':
+        return 'halted', generations, None
+    if status == 'unpaid_close' and repair != 'unproved':
         return None
-    if status == 'halted' and current and proof:
+    if (status == 'halted' or repair == 'unproved') and current and proof:
         if not payload.get('engine'):
             return 'engineUnknown', [], None
-        reason = 'review_no_unreturned_entry'
+        reason = 'review_unreturned_entry_unproved' if repair == 'unproved' else 'review_no_unreturned_entry'
+        # Rule 2: the suppression is the only settlement effect and write failures raise.
         write_review_suppression(cur, target, proof, {
             'cardSha256': sha, 'sourceRevisionsDigest': revision, 'jobKind': 'review', 'result': reason,
             'reasons': [reason], 'publishOrigin': current['originKey'],

@@ -444,7 +444,7 @@ def _review_payload_status(payload, origin, engine_environment):
         previous = payload.get('engineEnvironment')
         if previous and engine_environment and previous != engine_environment:
             return 'queue', None
-        return 'halted', None
+        return ('environment_wait' if previous else 'halted'), None
     if result == LEGACY_HISTORY_UNVERIFIED:
         return 'legacyUnverified', None
     if result in ('invalid_verdict', 'invalid_extractor_json'):
@@ -568,7 +568,7 @@ def _classify_payload(cur, payload: dict, *, terminal_only: bool, reload_marked:
     logs = generation_audit(logs, current, generations, sha, rev_digest)
     sup_status, sup_recorded = _suppression_status(cur, target, payload.get('proofDigest'), current, now,
                                                        payload.get('_engineEnvironment'))
-    if sup_status not in (None, 'halted', 'closed'):
+    if sup_status not in (None, 'environment_wait', 'halted', 'closed'):
         return sup_status, generations, sup_recorded
     job_status, job_recorded = _verify_jobs_status(cur, target, sha, payload.get('sourceRevisions'),
                                                    terminal_only=terminal_only, origin=origin,
@@ -580,7 +580,7 @@ def _classify_payload(cur, payload: dict, *, terminal_only: bool, reload_marked:
         return job_status, generations, job_recorded
     evidence = card_image, generations, logs
     status = sup_status or job_status
-    if status in ('halted', 'closed', 'unpaid_close'):
+    if status in ('environment_wait', 'halted', 'closed', 'unpaid_close'):
         settled = _resolve_review_status(cur, payload, current, status, evidence, now)
         if settled is not None:
             return settled
