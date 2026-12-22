@@ -66,6 +66,15 @@ User-visible changes:
 - The dashboard's hidden-checkout toggle states when a missing main checkout
   is unregistered (24 hours after it first disappears, after two observations
   at least 60 seconds apart) and when its index is cleaned up.
+- The wiki ledger records each card's life: every publish, replacement,
+  deletion and duplicate merge of a card path starts or ends a life, and a
+  new life at the same path never reuses an earlier life's review verdict.
+- A review whose job ended without a returned answer gets one correction
+  review, or closes with a recorded reason such as
+  `review_no_unreturned_entry`. It does not stay deferred with the same input
+  on the next pass.
+- A review whose CLI is missing waits with no paid call and resumes when the
+  engine environment changes.
 
 Upgrade notes:
 
@@ -75,6 +84,12 @@ Upgrade notes:
 - A learning namespace that recorded an earlier install or plugin cache is
   rebound to the current selection and returns to account-wide training. No
   manual step is needed.
+- On the first pass after the update the wiki compile owner converts the
+  1.1.17 ledger results, queues and intents to the new card-life records,
+  in batches under an exclusive fence. While a 1.1.17 owner is still running
+  the conversion waits (`upgrade_owner_active`) and converts, prunes and
+  queues nothing. Until the last batch commits, reads do not use converted
+  evidence and retention skips the converted range. No manual step is needed.
 - Installations with older hooks or workers still running after the update are unsupported.
 
 Known limitations:
@@ -92,6 +107,18 @@ Known limitations:
   empty pass every three hours, with no paid call and no trainer.
 - A Hermes profile `config.yaml` that is a symbolic link is refused, and
   generation uses the Hermes default model.
+- A review job resumed after an engine environment change has no cap on
+  paid re-entries when its claim keeps dying.
+- A review receipt removed by terminal retention (`TERMINAL_RETENTION_NS`)
+  is settled as `review_no_unreturned_entry`. A transport-ended review of a
+  1.1.17 job is recorded with the same reason, and an `unpaid_close` that
+  cannot prove its entries is settled the same way.
+- Retained card-life transition and lineage rows accumulate with no pruning,
+  and an old life's receipts stay unsettled while a new life at the same path
+  is alive.
+- A SQLite error while reporting a busy ledger is not handled, and an
+  exception in `queue_recovered_reviews` skips that pass's supersession
+  settlement.
 
 ## After the release
 
