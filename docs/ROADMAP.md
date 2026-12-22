@@ -56,7 +56,7 @@
 | 1.1.10 | 위키 검수 복구 및 제외 경로 정산(`target_source_folder_excluded`·`source_folder_excluded` compile 영구 종결, 추출 외삽 금지·검수 요약 허용 프롬프트 조정, 수동 `enqueue_manual_review`·`enqueue_manual_recompile` API 및 `latest_verify_outcomes`·`v1_pending_verify_count` 조회, stale `generated` 카드 `wakePending` 7일 쿨다운·cap 보류 커서 유지, 대시보드 Wiki 탭 1.x 이관 배너·검수 판정 배지·`previewSha256` 기반 다시 검수/원문 재추출 제어 및 `ui action-wiki-reverify`/`recompile` CLI) |
 | 1.1.16 | 게시 뒤 원문이 바뀌거나 사라진 카드의 recall 제외(반환 카드의 원문 SHA·길이 대조, 대시보드 Recall의 원문 검사 탈락 지표), 위키 원장의 게시·폐기 복구 증거와 재시도 정산·provider 한도 회복(원장 DDL 유지), selector의 잠긴 학습 store·새 resident 대기 제거와 `selectorHostReason` 기록, 출시 QA 문서의 전제와 로그 기반 Q1 판정 절차(sync 시간은 참고값), 부하 민감 시험과 구조·품질 검사 정리 |
 | 1.1.17 | 자원 admission은 회복을 확인하고 배치와 학습을 재개하며, runtime timer는 전역 Selector 원장을 주기적으로 읽어 기한이 지난 작업을 깨운다(#314). `skipPaths`는 순서가 있는 Git ignore 패턴으로 파일까지 제외하고, 위키는 원문 revision별 추출 영수증과 검증 카드로 자동 추출 여부를 판정한다(#316). 첫 `inconclusive` 검수는 같은 세대에서 자동으로 재검수하며 유료 재진입 횟수에 상한을 둔다(#313). Recall은 Selector 응답 기한을 지키고 단계별 지연을 기록한다(#310). 이벤트 로그는 `events_lock_busy`도 거절 카운터에 포함하고, Q1 자동 판정 승격에 필요한 증거 계약(요청·원문 revision·게시의 연결)을 정한다(#311). 전체 시험은 일곱 part로 나뉜다(#312). 문서와 대시보드는 카드 retire를 ‘삭제’로 표시하며(#307), 개발 규칙은 하위 호환을 기본으로 두지 않고 MemVane 고유의 오케스트레이션 규칙을 둔다(#309, #315). |
-| 1.1.18 | 전역 Selector는 프로젝트 gold 커밋을 일정으로 이어받아 학습을 끝까지 돌리고, 기본 학습 namespace 갱신·첫 optimizer 그룹 보호·중단 복구를 상태 조합표의 회귀 시험으로 고정한다(#328). 위키 추출 프롬프트는 원문 안의 지시를 따르지 않고, 원문에 없는 내용은 「이 문서에는 없다」로만 쓰며, 요약 첫 문장에 결론이나 현재 값을 둔다. 검수·dedup 프롬프트는 입력을 지시로 보지 않고, 템플릿만 바뀐 대기 검수는 새 프롬프트로 한 번 실행된다(#327). Hermes 위키 생성은 모델 지정이 없으면 Hermes 프로필의 provider·model을 명시해 쓰고, 활성화 질문은 실제로 선택되는 생성 모델을 알린다(#319, #324, #326). 대시보드의 숨긴 체크아웃 토글은 경로 없음 정리 규칙을 적고, 출시 QA의 RQA-GIT-02·RQA-WIKI-02는 연결 worktree view와 비동기 게시에 맞춘 절차를 쓴다(#325). 출시 smoke는 Q1 AGED fixture를 준비·검사하는 `aged-volume`·`aged-bundle`을 둔다(#330). 위키 API 시험은 대소문자를 구분하는 파일 시스템에서도 맞는 기대값을 쓰고(#324), 전체 시험은 아홉 part로 나뉜다(#329). 위키 원장은 카드 생애마다 이미지 전이를 기록해 같은 경로의 새 생애가 이전 판정을 쓰지 않게 하고, 현재 버전만으로 「이전 이력 미확인」이 생기는 칸을 없앤다. 답이 돌아오지 않은 채 끝난 검수는 정산 증거로 보정 검수 1회를 받거나 사유를 남기고 닫히며, CLI가 없는 검수는 과금 없이 환경 변화를 기다린다. 1.1.17 원장은 업그레이드 뒤 첫 pass에서 독점 fence 아래 새 기록으로 전환된다(#331). |
+| 1.1.18 | 전역 Selector는 프로젝트 gold 커밋을 일정으로 이어받아 학습을 끝까지 돌린다. 이전 설치·캐시를 기록한 공식 기본 학습 profile의 namespace는 승인 출처와 현재 공식 선택이 증명되면 기존 권한 그대로 재결속하고, 소유자의 재승인이 필요한 namespace는 `renewal_reapproval_required`로 학습에서 뺀다(#328). 위키 추출 프롬프트는 원문 안의 지시를 따르지 말고 요약 첫 문장에 결론이나 현재 값을 두라고 요청하며, 부재 표현은 완전한 원문 요약의 범위 표시(「이 문서에는 없다」)로만 허용하고 잘린 원문에는 쓰지 않게 한다. 검수·dedup 프롬프트는 입력을 지시가 아닌 데이터로 다루라고 요청한다(#327). Hermes 위키 생성은 모델 지정이 없으면 읽을 수 있는 유효한 Hermes 프로필 provider·model을 명시해 쓰고, 그렇지 않으면 Hermes 기본 모델을 쓴다. 활성화 질문은 이름을 알 때 생성 모델 이름을 알린다(#319, #324, #326). 대시보드의 숨긴 체크아웃 토글은 경로 없음 정리 규칙을 적고, 출시 QA의 RQA-GIT-02·RQA-WIKI-02는 연결 worktree view와 비동기 게시 절차를 쓴다(#325). 출시 smoke는 Q1 AGED fixture를 준비·검사하는 `aged-volume`·`aged-bundle`을 둔다(#330). 위키 API 시험은 대소문자를 구분하는 파일 시스템에서도 맞는 기대값을 쓰고(#324), 전체 시험은 아홉 part로 나뉜다(#329). 위키 원장은 카드 생애와 그 안의 이미지 전이를 기록하고, 생애가 증명된 경로의 새 생애는 이전 생애의 검수 판정을 쓰지 않는다. 답이 돌아오지 않은 채 끝난 검수는 정산 증거로 보정 검수 1회를 받거나 사유를 남기고 닫히며, CLI가 없는 검수는 과금 없이 환경 변화를 기다린다(#331). |
 
 ## 한눈에
 
@@ -218,7 +218,7 @@ L2 후속 ── L3
 
 ### 전역 Selector 일정의 남은 경계
 
-- **현재 동작.** 전역 Selector는 미정산 갱신 namespace를 `global_inventory_unverified`로 제외하고 나머지를 학습하며, 제외한 pass도 다음 scan 만기를 남긴다. 세 경계가 남아 있다.
+- **현재 동작.** 전역 Selector는 미정산 갱신 namespace를 `global_inventory_unverified`로 제외하고 나머지를 학습하며, 제외한 pass도 다음 scan 만기를 남긴다. 다른 프로젝트의 배치가 학습을 마쳐도 미정산 namespace의 적용 저널이 열려 있으면 `apply_deferred`로 활성 모델 적용을 미루고, 그 갱신이 정산된 뒤 적용한다. 세 경계가 남아 있다.
   - 더 새 버전이 갱신을 소유해 정산이 계속 안 되면, 3시간마다 학습 없는 빈 pass가 반복된다(유료 호출·trainer는 0).
   - sweep 대상 namespace의 판정이 없으면 timer tick마다 만기를 현재 시각으로 당긴다(`global_selector_sweep.py`).
   - 미정산 namespace의 열린 job이 계정 만기를 잡으면 다른 namespace의 다음 scan이 최대 하루 늦어질 수 있다.
@@ -237,11 +237,11 @@ L2 후속 ── L3
 
 - **현재 동작.** 위키 원장은 카드 생애마다 이미지 전이를 기록하고, 답이 돌아오지 않은 채 끝난 일반 검수에 정산 증거로 보정 1회를 주거나 사유를 남겨 닫는다(`memvane/wiki/pipeline/review_recovery.py`). 남은 경계는 다음과 같다.
   - 환경이 바뀌어 재개된 검수 job이 dead-claim으로 반복 종료되면 유료 재진입 상한이 없다.
-  - 보존 정리(`TERMINAL_RETENTION_NS`)로 지워진 영수증은 `review_no_unreturned_entry`로 정산된다. 1.1.17 job의 T transport 종결도 같은 사유로 기록되고, `unpaid_close`는 미반환 진입을 증명하지 못해도 같은 사유로 정산된다.
+  - 보존 정리(`TERMINAL_RETENTION_NS`)로 지워진 영수증은 `review_no_unreturned_entry`로 정산되고, 1.1.17 job의 T transport 종결도 같은 사유로 기록된다. `unpaid_close`는 고유 사유가 없다. 남은 영수증이 진입을 미입증으로 남기면 `review_unreturned_entry_unproved`로 정산되고, 그런 영수증이 없으면 일반 미정산 분류로 넘어간다.
   - 보존된 `retained:` TRANSITION·LINEAGE 행은 정리되지 않고 쌓인다. 같은 경로의 새 생애가 사는 동안 옛 생애의 영수증은 미정산으로 남아 저장 공간을 쓴다.
   - busy 보고 중의 sqlite 예외를 처리하지 않는다. `queue_recovered_reviews`가 예외로 끝나면 그 pass의 supersession 정산을 건너뛴다.
   - 상태표의 「H21 T transport 소진」「H21 T 무과금 종결과 증명 불가」 행에 회귀 시험이 없고, P08 행에 무효 출력 분기(유료 합계 2)가 적혀 있지 않다. 시험이 전역 `time.time_ns`를 patch하고, `ReleasedWriter`가 v1.1.17의 `tests.support`를 import한다.
-- **범위.** 재개 job의 재진입을 같은 트랜잭션의 `offeredEnvironment` 표지로 막는다. T transport 종결과 증명 불가 정산에 별도 사유를 두고, 보존 정리가 지운 영수증의 정산을 구분한다. 보존 행과 옛 생애 영수증의 회수 조건, busy 보고와 `queue_recovered_reviews`의 예외 처리를 정한다. 빠진 상태표 행을 실제 writer 시험으로 채운다. [위키 원장 상태표](dev/progress-1.1.18-wiki-ledger.md)
+- **범위.** 재개 job의 재진입을 같은 트랜잭션의 `offeredEnvironment` 표지로 막는다. T transport 종결과 증거 없는 `unpaid_close`에 별도 사유를 두고, 보존 정리가 지운 영수증의 정산을 구분한다. 보존 행과 옛 생애 영수증의 회수 조건, busy 보고와 `queue_recovered_reviews`의 예외 처리를 정한다. 빠진 상태표 행을 실제 writer 시험으로 채운다. [위키 원장 상태표](dev/progress-1.1.18-wiki-ledger.md)
 - **의존.** 없음. **크기.** M. **불변.** 확인.
 - **합격.** 환경 재개 job이 반복 종료돼도 유료 재진입이 상한 안에 있고, 각 종결 사유가 원인별로 구분되며, 보존 행과 옛 영수증이 정산 뒤 회수된다. 추가한 칸이 개수·상태 회귀 시험으로 남는다.
 
