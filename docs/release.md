@@ -26,13 +26,15 @@ card bodies. Record a run with the
 The real embedding smoke runs alone on an approved machine:
 
 ```bash
-npm run dev:guard -- --kind model-test -- node --test --test-concurrency=1 memvane/resident/tests/resident-model-smoke.test.mjs
+QMD_REAL_MODEL_TESTS=1 npm run dev:guard -- --kind model-test -- node --test --test-concurrency=1 memvane/resident/tests/resident-model-smoke.test.mjs
 ```
 
 It uses the selected local embed runtime read-only, creates its own disposable
 runtime state and sends a synthetic document and query through the resident's
 worker startup path. Record `ready`, a guard refusal, or a guard stop
-separately.
+separately. Without `QMD_REAL_MODEL_TESTS=1` the test is skipped and the guard
+still reports `passed`, so a pass also needs the test report to show `pass 1`
+and `skipped 0`.
 
 If the final commit changes after P2 or P5, run them again on the new commit.
 
@@ -51,45 +53,55 @@ runs the highest installed version.
 
 User-visible changes:
 
-- Wiki extraction ignores instructions written inside a source document,
-  states a missing fact only as "this document does not state it", and puts
-  the conclusion or current value in the first sentence of the summary.
-  Review and duplicate checks treat their input as data, not as instructions.
+- The wiki extraction prompt asks the model not to follow instructions
+  written inside a source document and to put the conclusion or current
+  value in the first sentence of the summary. It allows an absence statement
+  only as "this document does not state it" for a complete source, and asks
+  for none when the source is truncated. The review and duplicate-check
+  prompts ask the model to treat their input as data, not as instructions.
 - The account-wide Selector takes over new project labels on its own
-  schedule and trains to completion. A project whose learning namespace is
-  still being renewed sits out that pass while the other projects train, and
-  the next scan is still scheduled.
-- Hermes wiki generation uses the provider and model of the active Hermes
-  profile when no model is configured. When the profile cannot be read it
-  falls back to the Hermes default and logs the reason. The activation
-  question names the model that generates the wiki cards.
+  schedule and trains to completion. A project whose learning namespace has
+  an unsettled renewal sits out that pass while the other projects train.
+- When no model is configured for Hermes wiki generation, MemVane passes the
+  provider and model of the active Hermes profile. When it cannot get a valid
+  provider and model pair from the profile, Hermes uses its default model and
+  the reason is logged. The activation question names the generation model
+  when its name is known. See [settings](settings.md).
 - The dashboard's hidden-checkout toggle states when a missing main checkout
   is unregistered (24 hours after it first disappears, after two observations
   at least 60 seconds apart) and when its index is cleaned up.
-- The wiki ledger records each card's life: every publish, replacement,
-  deletion and duplicate merge of a card path starts or ends a life, and a
-  new life at the same path never reuses an earlier life's review verdict.
-- A review whose job ended without a returned answer gets one correction
-  review, or closes with a recorded reason such as
-  `review_no_unreturned_entry`. It does not stay deferred with the same input
-  on the next pass.
-- A review whose CLI is missing waits with no paid call and resumes when the
-  engine environment changes.
+- The wiki ledger records each card's life and the image transitions inside
+  it. A new life at a path whose earlier life is proved does not reuse that
+  life's review verdict. A closed review whose job ended without a returned
+  answer and that is not waiting for its engine environment gets one
+  correction review or closes with a recorded reason, and does not stay
+  deferred with the same input on the next pass. A review whose CLI is
+  missing waits with no paid call until the engine environment changes. The
+  ledger rules are in the [wiki pipeline README](../memvane/wiki/pipeline/README.md).
 
 Upgrade notes:
 
-- The prompt change creates no new extraction, review or duplicate check. A
-  review that was already waiting runs once with the new prompt. A waiting
-  review whose other input changed stops before any paid call.
+- The prompt change queues no new extraction, review or duplicate check. A
+  waiting automatic re-review runs once with the new prompt only when its
+  stored input differs by a verified earlier-release template; otherwise it
+  stops before any paid call. See the [wiki verify README](../memvane/wiki/verify/README.md#판정).
 - A learning namespace that recorded an earlier install or plugin cache is
-  rebound to the current selection and returns to account-wide training. No
-  manual step is needed.
-- On the first pass after the update the wiki compile owner converts the
-  1.1.17 ledger results, queues and intents to the new card-life records,
-  in batches under an exclusive fence. While a 1.1.17 owner is still running
-  the conversion waits (`upgrade_owner_active`) and converts, prunes and
-  queues nothing. Until the last batch commits, reads do not use converted
-  evidence and retention skips the converted range. No manual step is needed.
+  renewed to the current official default learning profile with its existing
+  permissions, when the renewal can prove it. A renewal that needs the
+  owner's approval is recorded as `renewal_reapproval_required` and that
+  namespace stays out of training until the owner's setup or the next plugin
+  version. A renewal stopped while learning is turned off gets its previous
+  pair back, and turning learning on again in the same version renews it.
+  The conditions are in the [learning README](../memvane/learning/README.md).
+- On the first pass after the update the wiki compile owner recovers
+  interrupted card work and then converts the 1.1.17 card images that have
+  publish evidence and no card-life record yet, in batches under an exclusive
+  fence.
+  The pass reports `upgrade_owner_active` while a 1.1.17 owner or provider
+  still holds the fence, and `card_recovery_pending` while a publish or
+  deletion cannot be recovered yet; both retry on the next pass. The image
+  conversion does not rewrite queues or earlier verdicts. No manual step is
+  needed.
 - Installations with older hooks or workers still running after the update are unsupported.
 
 Known limitations:
@@ -103,16 +115,23 @@ Known limitations:
 - A process stopped after a paid review response and before the verdict is
   saved can make one more call. A rerun after the CLI rejects the effort
   option can discard one paid response.
-- While a newer version owns a renewal, the account-wide Selector repeats an
-  empty pass every three hours, with no paid call and no trainer.
+- The account-wide Selector's schedule has open edges: while a newer version
+  owns a renewal and no other project can train, it repeats an empty pass
+  every three hours (no paid call, no trainer); a sweep target with no renewal verdict can pull the next check
+  to the current time on timer ticks; an open job of an unsettled namespace
+  can delay another namespace's next scan by up to a day. A batch trained
+  for other projects waits as `apply_deferred` while an apply journal of an
+  unsettled namespace is open, and checks its contributors again before it
+  applies. See [ROADMAP](ROADMAP.md#전역-selector-일정의-남은-경계).
 - A Hermes profile `config.yaml` that is a symbolic link is refused, and
   generation uses the Hermes default model.
 - A review job resumed after an engine environment change has no cap on
   paid re-entries when its claim keeps dying.
-- A review receipt removed by terminal retention (`TERMINAL_RETENTION_NS`)
-  is settled as `review_no_unreturned_entry`. A transport-ended review of a
-  1.1.17 job is recorded with the same reason, and an `unpaid_close` that
-  cannot prove its entries is settled the same way.
+- Some closed reviews share a settlement reason across different causes. A
+  review whose receipts terminal retention (`TERMINAL_RETENTION_NS`) removed
+  and a transport-ended review of a 1.1.17 job can both close as
+  `review_no_unreturned_entry`, which means no unreturned entry was found,
+  not that none happened.
 - Retained card-life transition and lineage rows accumulate with no pruning,
   and an old life's receipts stay unsettled while a new life at the same path
   is alive.
@@ -127,7 +146,7 @@ CI runs on the release commit after the merge:
 | ID | Check | Evidence |
 |---|---|---|
 | P3 CI | Every job green on the release commit, including the macOS arm64 job on the system Python 3.9. | run URL |
-| P4 full suite | The CI parts of P3. A remote-host `npm test` in its own unedited worktree only for conditions CI does not cover. | run URL or seven guard run ids |
+| P4 full suite | The CI parts of P3. A remote-host `npm test` in its own unedited worktree only for conditions CI does not cover. | run URL, or the guard run id of every part the run requested |
 
 The smoke runs on a separate machine's test account, never on the working
 machine. `scripts/release_smoke.py` runs on the operator's machine, reaches

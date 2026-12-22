@@ -32,7 +32,7 @@ npm run lint                               # Ruff(Python 3.9) + ESLint(ui/src) �
 npm run quality                            # 복잡도 기준선(한도 10) + jscpd 중복률(한도 3%) 검사
 npm run dev:guard -- --kind backup -- <명령> # 같은 잠금을 단독으로
 npm run dev:guard -- --kind hash -- <명령>   # 단독
-npm run dev:guard -- --kind model-test -- node --test <실제 모델 시험> # 학습용 자원 제한 유지
+npm run dev:guard -- --kind model-test -- node --test <실제 모델 시험> # 학습용 자원 제한 유지. 시험마다 opt-in 변수가 있다(임베딩 smoke 예: QMD_REAL_MODEL_TESTS=1, 없으면 skip돼도 guard는 passed)
 
 bash skills/query/scripts/query.sh <프로젝트> "<질문>"  # 선택된 Laya 경로의 수동 recall
 bash skills/update/scripts/update.sh <프로젝트>          # 선택된 MemVane 색인의 full-scan sync wake 큐잉
