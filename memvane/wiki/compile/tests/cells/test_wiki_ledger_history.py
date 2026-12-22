@@ -368,7 +368,13 @@ class WikiLedgerHistory(FixtureCase):
                     self.start_project(f'environment-{released}-{entry}')
                     self._assert_environment_wait(released, entry)
 
-    def _assert_environment_wait(self, released, entry):
+    def test_environment_wait_defers_correction_after_unreturned_entry(self):
+        for released in (True, False):
+            with self.subTest(released=released):
+                self.start_project(f'environment-unreturned-{released}')
+                self._assert_environment_wait(released, 'manual-review', unreturned=True)
+
+    def _assert_environment_wait(self, released, entry, *, unreturned=False):
         from memvane.wiki.engines import api as engines
 
         name = 'waiting'
@@ -394,6 +400,9 @@ class WikiLedgerHistory(FixtureCase):
                 result = self.seed(name, entry, released=released)
                 self.assertEqual(result['status' if entry == 'manual-review' else 'queued'],
                                  'queued' if entry == 'manual-review' else 1)
+            if unreturned:
+                self.stop_writer(name, 'interrupt', released)
+                self.assertEqual((self.root / 'entered').read_bytes(), b'x')
             for _ in range(3):
                 self.seed(name, 'unavailable', released=released)
             self.assertTrue(self.convert_history())
@@ -407,6 +416,12 @@ class WikiLedgerHistory(FixtureCase):
                 receipts = store.suppression_rows('verify_recheck')
                 self.assertEqual([row['payload']['state'] for row in receipts.values()],
                                  ['initial_unpaid'] if anchored else [])
+                if unreturned:
+                    row, = store.suppression_rows('paid_attempt').values()
+                    receipt = row['payload']
+                    self.assertEqual((receipt['segmentEntries'], receipt['notStarted']), (1, 'cli_absent'))
+                    self.assertFalse(receipt.get('reservation'))
+                    self.assertEqual(receipt.get('unreturnedEntries'), None if released else 1)
             for _ in range(2):
                 counts = verify.reconcile_unreviewed(self.root, self.config)
                 self.assertEqual((counts['queued'], counts['halted']), (0, 1))
@@ -415,6 +430,7 @@ class WikiLedgerHistory(FixtureCase):
                 with pipeline.open_pipeline(self.root, readonly=True) as store:
                     self.assertEqual(store.get_suppression('verify_verdict', target), suppression)
                     self.assertEqual(store.verify_job_records([target]), originals)
+                    self.assertEqual(store.suppression_rows('review_recovery'), {})
             cli = bin_dir / 'claude'
             cli.write_text('#!/bin/sh\n'
                            'printf "verify\\n" >> "$FIXTURE_VERIFIER_CALLS"\n'

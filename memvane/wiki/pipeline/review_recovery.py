@@ -107,11 +107,11 @@ def _resolve_review_status(cur, payload, current, status, evidence, now):
     if verdict is not None:
         _persist_recovered_verdict(cur, target, sha, revision, proof, verdict, now)
         return 'reviewed', [], None
+    if status == 'environment_wait':
+        return 'halted', generations, None
     repair = recovery_admission(cur, payload, current, 'closed')
     if isinstance(repair, tuple):
         return 'queue_recovery', [current], repair
-    if status == 'environment_wait':
-        return 'halted', generations, None
     if status == 'unpaid_close' and repair != 'unproved':
         return None
     if (status == 'halted' or repair == 'unproved') and current and proof:
