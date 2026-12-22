@@ -77,9 +77,11 @@ class RenewalScanSettlement(GlobalWakeFixture):
         self.assertEqual(self.calls('SELECT count(*) FROM global_consumption'), [(1,)])
 
     def test_renewal_result_survives_completion_and_scan_boundaries(self):
+        # Each boundary selects a version newer than the enabled install, whatever version is released.
+        major, minor, patch_level = (int(part) for part in self.version.split('.'))
         for index, boundary in enumerate(('before_result', 'after_result', 'before_scan', 'after_scan'), 1):
             with self.subTest(boundary=boundary):
-                version = '1.1.' + str(17 + index)
+                version = '%d.%d.%d' % (major, minor, patch_level + index)
                 shutil.rmtree(self.selector)
                 self.selector = selector.global_root(create=True)
                 self.select(host='claude', version=version, marker='renewal-scan-settlement')

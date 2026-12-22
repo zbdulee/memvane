@@ -47,18 +47,78 @@ update follows. None of these steps waits for CI. The update unit is the
 whole account: the Codex plugin is not per project, and the per-user resident
 runs the highest installed version.
 
-### 1.1.17 release note
+### 1.1.18 release note
 
-MemVane uses the existing `skipPaths` array as Git ignore patterns. `build`
-matches the exact name `build` and leaves `rebuild` eligible. `build/` matches
-directories named `build` at any depth, and `docs/a.md` excludes the file at that
-project-relative path. Check which files remain eligible for wiki generation and
-new edit captures. Card search visibility can change without changing card files.
-Removing an exclusion leaves a blocked extraction unwritten until the source
-changes or you request a manual recompile, except that deleting another
-source cited by a shared card triggers one re-extraction if the remaining
-source is eligible.
-Installations with older hooks or workers still running after the update are unsupported.
+User-visible changes:
+
+- Wiki extraction ignores instructions written inside a source document,
+  states a missing fact only as "this document does not state it", and puts
+  the conclusion or current value in the first sentence of the summary.
+  Review and duplicate checks treat their input as data, not as instructions.
+- The account-wide Selector takes over new project labels on its own
+  schedule and trains to completion. A project whose learning namespace is
+  still being renewed sits out that pass while the other projects train, and
+  the next scan is still scheduled.
+- Hermes wiki generation uses the provider and model of the active Hermes
+  profile when no model is configured. When the profile cannot be read it
+  falls back to the Hermes default and logs the reason. The activation
+  question names the model that generates the wiki cards.
+- The dashboard's hidden-checkout toggle states when a missing main checkout
+  is unregistered (24 hours after it first disappears, after two observations
+  at least 60 seconds apart) and when its index is cleaned up.
+- The wiki ledger records each card's life: every publish, replacement,
+  deletion and duplicate merge of a card path starts or ends a life, and a
+  new life at the same path never reuses an earlier life's review verdict.
+- A review whose job ended without a returned answer gets one correction
+  review, or closes with a recorded reason such as
+  `review_no_unreturned_entry`. It does not stay deferred with the same input
+  on the next pass.
+- A review whose CLI is missing waits with no paid call and resumes when the
+  engine environment changes.
+
+Upgrade notes:
+
+- The prompt change creates no new extraction, review or duplicate check. A
+  review that was already waiting runs once with the new prompt. A waiting
+  review whose other input changed stops before any paid call.
+- A learning namespace that recorded an earlier install or plugin cache is
+  rebound to the current selection and returns to account-wide training. No
+  manual step is needed.
+- On the first pass after the update the wiki compile owner converts the
+  1.1.17 ledger results, queues and intents to the new card-life records,
+  in batches under an exclusive fence. While a 1.1.17 owner is still running
+  the conversion waits (`upgrade_owner_active`) and converts, prunes and
+  queues nothing. Until the last batch commits, reads do not use converted
+  evidence and retention skips the converted range. No manual step is needed.
+- Installations with older hooks or workers still running after the update are unsupported.
+
+Known limitations:
+
+- A waiting review stays deferred for the rest of a bundle version when a
+  dependency outside the environment hash, such as a wrapper interpreter,
+  recovers after the first recheck.
+- A review that ends with no call leaves its card out of default recall, and
+  the card page offers no single re-review. A source change or a manual
+  recompile reviews it again.
+- A process stopped after a paid review response and before the verdict is
+  saved can make one more call. A rerun after the CLI rejects the effort
+  option can discard one paid response.
+- While a newer version owns a renewal, the account-wide Selector repeats an
+  empty pass every three hours, with no paid call and no trainer.
+- A Hermes profile `config.yaml` that is a symbolic link is refused, and
+  generation uses the Hermes default model.
+- A review job resumed after an engine environment change has no cap on
+  paid re-entries when its claim keeps dying.
+- A review receipt removed by terminal retention (`TERMINAL_RETENTION_NS`)
+  is settled as `review_no_unreturned_entry`. A transport-ended review of a
+  1.1.17 job is recorded with the same reason, and an `unpaid_close` that
+  cannot prove its entries is settled the same way.
+- Retained card-life transition and lineage rows accumulate with no pruning,
+  and an old life's receipts stay unsettled while a new life at the same path
+  is alive.
+- A SQLite error while reporting a busy ledger is not handled, and an
+  exception in `queue_recovered_reviews` skips that pass's supersession
+  settlement.
 
 ## After the release
 

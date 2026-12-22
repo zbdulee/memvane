@@ -13,6 +13,22 @@ from memvane.learning.context_learning.selector_heal import official_runtime
 from tests.support.released_writer import ROOT, ReleasedWriter
 
 
+def _ahead(case, step):
+    """The version ``step`` patches above the release whose install ``case`` enabled.
+
+    A world staged by a released writer, and its replay, counts from that
+    writer's own version, so the upgrade it stages stays the one it was written for.
+    """
+    base = getattr(case, 'enabled_version', None)
+    if base is None:
+        from memvane.kernel import memvane_version
+        tree = os.environ.get('GSEL_RELEASED_TREE')
+        manifest = Path(tree) / 'plugin.json' if tree else Path(memvane_version.__file__).resolve().parents[2] / 'plugin.json'
+        base = json.loads(manifest.read_text('utf-8'))['version']
+    major, minor, patch_level = (int(part) for part in base.split('.'))
+    return '%d.%d.%d' % (major, minor, patch_level + step)
+
+
 def _repeat_activation(case):
     from memvane.learning import default_enrollment
     from memvane.learning.context_learning import global_selector, project_scope, selector_heal
@@ -43,13 +59,13 @@ def _competing_approval(case):
             os.close(lease)
 
     original = renewal._read_targets(case.root)
-    case.select(host='claude', version='1.1.19', marker='other-owner')
+    case.select(host='claude', version=_ahead(case, 2), marker='other-owner')
     case.assertEqual(renew()['status'], 'renewed')
     alternate = renewal._read_targets(case.root)
     case.assertNotEqual(alternate[project_scope.NAME], original[project_scope.NAME])
     _restore_approval_targets(case.root, original)
 
-    case.select(host='claude', version='1.1.18', marker='interrupted-owner')
+    case.select(host='claude', version=_ahead(case, 1), marker='interrupted-owner')
     approval = case.root / project_scope.NAME
     write = renewal._restore_bytes
 
@@ -80,7 +96,7 @@ def _stage_codex_inventory(case, action):
     from memvane.learning import default_renewal
     from memvane.learning.context_learning import host_inventory, selector_heal
 
-    case.select(host='codex', version='1.1.18', marker='approved-codex')
+    case.select(host='codex', version=_ahead(case, 1), marker='approved-codex')
     lease = selector_heal._prepare_lease(None)
     try:
         result = default_renewal.renew(case.project, case.state, case.install_id, lease_fd=lease)
@@ -99,7 +115,7 @@ def _stage_codex_inventory(case, action):
     case.assertEqual(cache['stamp'], host_inventory._records_stamp('codex', case.home, case.project, executable))
     result = {'listed': listing, 'prior_trains': len(case.train_calls)}
     if action == 'codex-disabled-other':
-        case.version = '1.1.18'
+        case.version = _ahead(case, 1)
         case.add_second_project()
         case.edits_b = 0
         case.capture_b()
@@ -108,7 +124,7 @@ def _stage_codex_inventory(case, action):
         case.assertEqual(captured['teacher']['outcomes'], ['gold'])
         result['other_project'] = str(other)
     previous = case.running
-    case.select(host='codex', version='1.1.19', marker='current-codex')
+    case.select(host='codex', version=_ahead(case, 2), marker='current-codex')
     if action == 'codex-stale':
         config = case.project / '.codex/config.toml'
         config.parent.mkdir(mode=0o700, exist_ok=True)
@@ -402,9 +418,9 @@ def _install_fixture_runtime(case):
 def _stage_unsettled_renewal(case, boundary):
     with case.assertRaises(Interrupted):
         case.cycle(force_check=True, fault=case._stop_at(boundary))
-    case.select(host='claude', version='1.1.19', marker='pending-renewal-target')
+    case.select(host='claude', version=_ahead(case, 2), marker='pending-renewal-target')
     _interrupt_renewal(case, 'publish', 'after:intent')
-    case.version = '1.1.18'
+    case.version = _ahead(case, 1)
     case.select(host='claude', version=case.version, marker='pending-renewal-owner')
     case.add_second_project()
     case.capture_b()
@@ -442,7 +458,7 @@ try:
         _repeat_activation(case)
     elif action == 'gold-before-handoff':
         extra.update(_interrupt_gold_before_handoff(case))
-        case.select(host='claude', version='1.1.18', marker='handoff-upgrade')
+        case.select(host='claude', version=_ahead(case, 1), marker='handoff-upgrade')
     elif action == 'conflict':
         with case.assertRaises(Interrupted):
             case.cycle(force_check=True, fault=case._stop_at('trained'))
@@ -461,18 +477,18 @@ try:
         extra.update(_stage_unsettled_renewal(case, action.split(':', 1)[1]))
     elif action == 'project-cache-bytes':
         case.write(case.running / 'memvane/marker.py', 'different bytes in the old project-scoped cache')
-        case.select(host='claude', version='1.1.18', marker='project-scoped-upgrade')
-        extra['version'] = '1.1.18'
+        case.select(host='claude', version=_ahead(case, 1), marker='project-scoped-upgrade')
+        extra['version'] = _ahead(case, 1)
     elif action.startswith('account:'):
         _, host, _ = action.split(':')
         if host == 'cross':
             extra.update(_stage_codex_inventory(case, action))
         else:
-            case.select(host='claude', version='1.1.18', marker='account-upgrade')
-        extra['version'] = '1.1.19' if host == 'cross' else '1.1.18'
+            case.select(host='claude', version=_ahead(case, 1), marker='account-upgrade')
+        extra['version'] = _ahead(case, 2) if host == 'cross' else _ahead(case, 1)
     elif action.startswith('refusal:'):
-        _stage_reapproval_settings(case, '1.1.18')
-        extra['version'] = '1.1.18'
+        _stage_reapproval_settings(case, _ahead(case, 1))
+        extra['version'] = _ahead(case, 1)
     elif action.startswith('startup:'):
         from memvane.learning.context_learning import global_selector_apply as apply
         if action != 'startup:dispatch_before_renewal':
@@ -484,16 +500,16 @@ try:
         saved = apply.write_schedule(case.selector, complete_scan_seq=saved['scheduleSeq'], pending=False)
         case.assertIsNone(saved['nextCheckAtEpoch'])
         case.assertEqual(case.queue.pending(), [])
-        case.select(host='claude', version='1.1.18', marker='account-upgrade')
-        extra['version'] = '1.1.18'
+        case.select(host='claude', version=_ahead(case, 1), marker='account-upgrade')
+        extra['version'] = _ahead(case, 1)
     elif action == 'pending-runtime':
         case.project, built, case.root = _selected_without_learning_runtime(case)
         case.state, case.install_id = built.state, built.install_id
-        case.select(host='claude', version='1.1.20', marker='no-runtime')
-        extra['version'] = '1.1.20'
+        case.select(host='claude', version=_ahead(case, 3), marker='no-runtime')
+        extra['version'] = _ahead(case, 3)
     else:
         previous = case.running
-        case.select(host='claude', version='1.1.18', marker='upgrade')
+        case.select(host='claude', version=_ahead(case, 1), marker='upgrade')
         if action == 'remove':
             shutil.rmtree(previous)
         assert previous.is_dir() == (action == 'keep')
@@ -660,11 +676,16 @@ class HistoricalApproval(GlobalWakeFixture):
         super().setUpClass()
         cls.previous = ReleasedWriter(cls, '037b2200')
 
+    def setUp(self):
+        super().setUp()
+        # The release that enabled this install: every upgrade these cases stage goes above it.
+        self.enabled_version = self.version
+
     def _run_historical_world(self, action, current=_CURRENT_WORLD, *, stub=True, writer=None):
         writer = writer or self.previous
         metadata = self.tmp / ('historical-' + action + '.json')
         source = _LEGACY_HEADERS + '\n'.join(inspect.getsource(helper) for helper in (
-            _repeat_activation, _restore_approval_targets, _competing_approval, _stage_codex_inventory,
+            _ahead, _repeat_activation, _restore_approval_targets, _competing_approval, _stage_codex_inventory,
             _renew_fixture, _interrupt_renewal, _write_learning_settings, _stage_renewal_boundary,
             _rewrite_same_evidence, _stage_reapproval_settings, _interrupt_gold_before_handoff,
             _selected_without_learning_runtime, _stage_unsettled_renewal)) + _LEGACY_WORLD
@@ -1166,8 +1187,8 @@ class HistoricalApproval(GlobalWakeFixture):
 
         # Reselect the exact bundle sealed by the release writer's intent.
         with patch.object(self, 'bundle', side_effect=installed_bundle):
-            self.select(host='claude', version='1.1.19', marker='pending-renewal-target')
-        with patch.object(memvane_version, 'plugin_version', return_value='1.1.19'):
+            self.select(host='claude', version=_ahead(self, 2), marker='pending-renewal-target')
+        with patch.object(memvane_version, 'plugin_version', return_value=_ahead(self, 2)):
             due = ledger_read_json(request_path)['retryAfterNs'] + 1
             self.assertEqual(_request_renewal(self, due), 'spawned')
             self.assertEqual(observation.verdict(self.decision), 'renewed')
@@ -1277,8 +1298,8 @@ class HistoricalApproval(GlobalWakeFixture):
             self.assertEqual(len([row for row in events(self.state)
                                   if row.get('reason') == observation.REAPPROVAL]), 1)
         if not project_scoped:
-            self.select(host='claude', version='1.1.18', marker='official-upgrade')
-            with patch.object(memvane_version, 'plugin_version', return_value='1.1.18'):
+            self.select(host='claude', version=_ahead(self, 1), marker='official-upgrade')
+            with patch.object(memvane_version, 'plugin_version', return_value=_ahead(self, 1)):
                 self.assertEqual(_request_renewal(self, now_ns + 7200 * 10**9), 'spawned')
                 self.assertEqual(observation.verdict(self.decision), 'renewed')
                 self.assertNotEqual(approval.read_bytes(), original)
@@ -1287,7 +1308,7 @@ class HistoricalApproval(GlobalWakeFixture):
 
     def test_settled_maintenance_refusals_are_not_reoffered(self):
         for index, point in enumerate(('before_publish', 'after_publish')):
-            version = f'1.1.{18 + index}'
+            version = _ahead(self, 1 + index)
             with self.subTest(writer='current', interrupted=point):
                 _stage_reapproval_settings(self, version)
                 self._assert_reapproval_publication(point, version, index=index)
@@ -1302,16 +1323,21 @@ class HistoricalApproval(GlobalWakeFixture):
 
     def _assert_settled_carryover(self, revision, kind):
         from contextlib import nullcontext
+        from memvane.kernel import memvane_version
         from memvane.learning import default_enrollment
         from memvane.learning.tests.project import test_local_learning_settings as settings
 
         supported = default_enrollment.carry_supported
         case = settings.CarryFixture() if kind == 'unsupported' else settings.CarryOriginPending()
+        # A released writer's request runs in a world at its own version, as when it was the running release.
+        released = json.loads((self.previous.tree / 'plugin.json').read_text('utf-8'))['version'] if revision else None
+        running = patch.object(memvane_version, 'plugin_version', return_value=released) if revision else nullcontext()
         try:
-            case.setUp()
-            validate = patch.object(default_enrollment, 'carry_supported', supported) if kind == 'unsupported' else nullcontext()
-            with validate:
-                self._assert_carryover_request(case, revision, kind)
+            with running:
+                case.setUp()
+                validate = patch.object(default_enrollment, 'carry_supported', supported) if kind == 'unsupported' else nullcontext()
+                with validate:
+                    self._assert_carryover_request(case, revision, kind)
         finally:
             case.doCleanups()
 
@@ -1450,7 +1476,7 @@ with patch.object(writer.subprocess, 'Popen') as spawn, sync_owner(decision['sto
         from memvane.learning.context_learning import project_scope, selector_heal
 
         project, built, root = _selected_without_learning_runtime(self)
-        version = '1.1.20'
+        version = _ahead(self, 3)
         self.select(host='claude', version=version, marker='pending-runtime-reopened')
         with patch.object(self, 'project', project), patch.object(memvane_version, 'plugin_version', return_value=version), \
                 patch.object(selector_heal, 'official_runtime', official_runtime):
@@ -1485,7 +1511,7 @@ with patch.object(writer.subprocess, 'Popen') as spawn, sync_owner(decision['sto
         from memvane.learning.context_learning import selector_heal
 
         decision = selector_maintenance._selected_route(self.project)
-        with patch.object(memvane_version, 'plugin_version', return_value='1.1.20'), \
+        with patch.object(memvane_version, 'plugin_version', return_value=_ahead(self, 3)), \
                 patch.object(selector_heal, 'official_runtime', return_value=(str(self.runtime_file), None)):
             before = len(self.train_calls), len(self.launches())
             self.assertEqual(_request_renewal(self, int(self.now + 14400) * 10**9), 'spawned')
@@ -1508,7 +1534,7 @@ with patch.object(writer.subprocess, 'Popen') as spawn, sync_owner(decision['sto
         approval = self.root / project_scope.NAME
         stopped = fence.read_bytes(), approval.read_bytes()
         counts = len(self.train_calls), len(self.launches())
-        for index, version in enumerate(('1.1.18', '1.1.19'), 1):
+        for index, version in enumerate((_ahead(self, 1), _ahead(self, 2)), 1):
             with patch.object(memvane_version, 'plugin_version', return_value=version):
                 now_ns = int(self.now + index * 3600) * 10**9
                 self.assertEqual(_request_renewal(self, now_ns), 'spawned')
@@ -1535,13 +1561,13 @@ with patch.object(writer.subprocess, 'Popen') as spawn, sync_owner(decision['sto
         self.assertEqual(self.calls('SELECT count(*) FROM global_consumption'), [(0,)])
 
         _restore_approval_targets(self.root, alternate)
-        self.select(host='claude', version='1.1.20', marker='new-official')
-        with patch.object(memvane_version, 'plugin_version', return_value='1.1.20'):
+        self.select(host='claude', version=_ahead(self, 3), marker='new-official')
+        with patch.object(memvane_version, 'plugin_version', return_value=_ahead(self, 3)):
             self.assertEqual(_request_renewal(self, int(self.now + 14400) * 10**9), 'spawned')
             self.assertEqual(observation.verdict(self.decision), 'renewed')
             self.assertFalse(fence.exists())
             renewed = project_scope._envelope(self.root)
-            self.assertEqual(renewed['binding']['installations'][0]['version'], '1.1.20')
+            self.assertEqual(renewed['binding']['installations'][0]['version'], _ahead(self, 3))
             prior = default_renewal._decode(alternate)[project_scope.NAME]['proposal']
             self.assertEqual(plan._without(renewed, {'binding'}), plan._without(prior, {'binding'}))
             self.assertEqual(plan._without(renewed['binding'], plan.BINDING_DERIVED),
