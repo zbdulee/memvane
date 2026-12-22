@@ -219,7 +219,7 @@ L2 후속 ── L3
 ### 전역 Selector 일정의 남은 경계
 
 - **현재 동작.** 전역 Selector는 미정산 갱신 namespace를 `global_inventory_unverified`로 제외하고 나머지를 학습하며, 제외한 pass도 다음 scan 만기를 남긴다. 다른 프로젝트의 배치가 학습을 마쳐도 미정산 namespace의 적용 저널이 열려 있으면 `apply_deferred`로 활성 모델 적용을 미루고, 갱신이 정산되면 기여자와 후보를 다시 확인한 뒤 적용 여부를 정한다. 세 경계가 남아 있다.
-  - 더 새 버전이 갱신을 소유해 정산이 계속 안 되면, 3시간마다 학습 없는 빈 pass가 반복된다(유료 호출·trainer는 0).
+  - 더 새 버전이 갱신을 소유해 정산이 계속 안 되고 다른 학습 대상도 없으면, 3시간마다 학습 없는 빈 pass가 반복된다(유료 호출·trainer는 0).
   - 판정이 없는 sweep 대상 namespace가 미게시 버전이거나 Codex 목록이 낡았으면 timer tick마다 만기를 현재 시각으로 당긴다(`global_selector_sweep.py`).
   - 미정산 namespace의 열린 job이 계정 만기를 잡으면 다른 namespace의 다음 scan이 최대 하루 늦어질 수 있다.
 - **범위.** 갱신 진행 근거에 scan 유지를 묶고, 판정 없는 sweep 대상과 열린 job의 만기 계산을 고친다. 혼합 job·journal 상태(I24)의 전용 회귀 시험을 더하고, 시스템 Python 3.9의 J20 부하성 실패 지점(admission 단정 시점의 trainer 사유, 첫 process-group 표본)을 계측한다. [전역 Selector 상태표](dev/progress-1.1.18-global-selector.md)
@@ -235,7 +235,7 @@ L2 후속 ── L3
 
 ### 위키 카드 생애 원장의 남은 경계
 
-- **현재 동작.** 위키 원장은 카드 생애마다 이미지 전이를 기록하고, 답이 돌아오지 않은 채 끝난 일반 검수에 정산 증거로 보정 1회를 주거나 사유를 남겨 닫는다(`memvane/wiki/pipeline/review_recovery.py`). 남은 경계는 다음과 같다.
+- **현재 동작.** 위키 원장은 카드 생애마다 이미지 전이를 기록하고, 답이 돌아오지 않은 채 끝난 일반 검수 중 환경 대기가 아닌 것에 정산 증거로 보정 1회를 주거나 사유를 남겨 닫는다. 환경 대기 검수는 보정 자격을 대조하기 전에 대기한다(`memvane/wiki/pipeline/review_recovery.py`). 남은 경계는 다음과 같다.
   - 환경이 바뀌어 재개된 검수 job이 dead-claim으로 반복 종료되면 유료 재진입 상한이 없다.
   - 보존 정리(`TERMINAL_RETENTION_NS`)로 지워진 영수증은 `review_no_unreturned_entry`로 정산되고, 1.1.17 job의 T transport 종결도 같은 사유로 기록된다. `review_no_unreturned_entry`는 미반환 진입을 찾지 못했다는 뜻이지 없었다는 증명이 아니다. 같은 생애·입력의 일반 검수 job에서 `unpaid_close`는 남은 영수증이 미반환 진입을 증명하면 보정 검수를 받고, 미입증으로 남기면 `review_unreturned_entry_unproved`로 정산되며, 둘 다 아니면 고유 사유 없이 일반 미정산 분류로 넘어간다.
   - 보존된 `retained:` TRANSITION·LINEAGE 행은 정리되지 않고 쌓인다. 같은 경로의 새 생애가 사는 동안 옛 생애의 영수증은 미정산으로 남아 저장 공간을 쓴다.

@@ -72,18 +72,19 @@ User-visible changes:
   at least 60 seconds apart) and when its index is cleaned up.
 - The wiki ledger records each card's life and the image transitions inside
   it. A new life at a path whose earlier life is proved does not reuse that
-  life's review verdict. A review whose job ended without a returned answer
-  gets one correction review or closes with a recorded reason, and does not
-  stay deferred with the same input on the next pass. A review whose CLI is
+  life's review verdict. A closed review whose job ended without a returned
+  answer and that is not waiting for its engine environment gets one
+  correction review or closes with a recorded reason, and does not stay
+  deferred with the same input on the next pass. A review whose CLI is
   missing waits with no paid call until the engine environment changes. The
   ledger rules are in the [wiki pipeline README](../memvane/wiki/pipeline/README.md).
 
 Upgrade notes:
 
 - The prompt change queues no new extraction, review or duplicate check. A
-  waiting automatic re-review whose stored input differs only by the prompt
-  template runs once with the new prompt; otherwise it stops before any paid
-  call.
+  waiting automatic re-review runs once with the new prompt only when its
+  stored input differs by a verified earlier-release template; otherwise it
+  stops before any paid call. See the [wiki verify README](../memvane/wiki/verify/README.md#판정).
 - A learning namespace that recorded an earlier install or plugin cache is
   renewed to the current official default learning profile with its existing
   permissions, when the renewal can prove it. A renewal that needs the
@@ -115,8 +116,8 @@ Known limitations:
   saved can make one more call. A rerun after the CLI rejects the effort
   option can discard one paid response.
 - The account-wide Selector's schedule has open edges: while a newer version
-  owns a renewal it repeats an empty pass every three hours (no paid call, no
-  trainer); a sweep target with no renewal verdict can pull the next check
+  owns a renewal and no other project can train, it repeats an empty pass
+  every three hours (no paid call, no trainer); a sweep target with no renewal verdict can pull the next check
   to the current time on timer ticks; an open job of an unsettled namespace
   can delay another namespace's next scan by up to a day. A batch trained
   for other projects waits as `apply_deferred` while an apply journal of an
