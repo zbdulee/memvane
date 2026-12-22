@@ -13,6 +13,7 @@ from contextlib import nullcontext
 from memvane.wiki.pipeline.records import paid_single_entry_spent
 from memvane.wiki.pipeline.review_reload import (_canonical_revisions, _generation_entry,
                                                  proof_digest_of, write_review_suppression)
+from memvane.wiki.pipeline.review_recovery import _owns_paid_claim, record_review_entry
 from memvane.wiki.pipeline.types import (CAPACITY_ANSWER_KIND, CARD_IMAGE_KIND, DEDUP_STATES, DISCARD_IMAGE_LINK_KIND,
                                          PAID_ATTEMPT_KIND, PROVIDER_LIMIT_KIND,
                                          SUPERSESSION_PROOF_KIND, SUPPRESSION_KINDS,
@@ -43,15 +44,6 @@ def _write_progress(cur, kind, key, digest, payload, now):
         'payload_json=excluded.payload_json, updated_ns=excluded.updated_ns',
         (kind, key, digest, _dumps(payload), now),
     )
-
-
-def _owns_paid_claim(cur, key, claim_token):
-    if claim_token is None:
-        return True
-    role, job_id, _ = key.split(':', 2)
-    table = {'compile': 'compile_jobs', 'verify': 'verify_jobs'}[role]
-    return cur.execute(f"SELECT 1 FROM {table} WHERE job_id=? AND state='claimed' AND claim_token=?",
-                       (job_id, claim_token)).fetchone() is not None
 
 
 def insert_generation(cur, row: dict, origin_key: str | None, now: int) -> int:
@@ -109,7 +101,7 @@ def _discard_image_link_matches(previous, link, predecessor: int, expected: str)
     )
 
 
-def remember_card_image(cur, image: tuple[str, int | None], publish, now: int) -> None:
+def remember_card_image(cur, image: tuple[str, int | None], publish, now: int) -> bool:
     """Carry ownership or a confirmed mismatch across a successful publish."""
     # Accepted boundary (R15-C1): if an older release replaces the card after an official downgrade
     # following ambiguous discard settlement, ownership continuity does not carry across that replace
@@ -122,20 +114,20 @@ def remember_card_image(cur, image: tuple[str, int | None], publish, now: int) -
                     (UNOWNED_CARD_KIND, DISCARD_IMAGE_LINK_KIND, key))
     else:
         if predecessor is None:
-            return
+            return False
         rows = {row['kind']: row for row in cur.execute(
             'SELECT kind, body_hash, payload_json FROM suppressions WHERE key = ? AND kind IN (?, ?, ?)',
             (key, CARD_IMAGE_KIND, UNOWNED_CARD_KIND, DISCARD_IMAGE_LINK_KIND),
         )}
         if UNOWNED_CARD_KIND in rows:
-            return
+            return False
         previous = rows.get(CARD_IMAGE_KIND)
         if previous is not None:
             direct_ok = (previous['body_hash'] == expected
                          and _loads(previous['payload_json']) == {'inode': predecessor})
             if not direct_ok and not _discard_image_link_matches(
                     previous, rows.get(DISCARD_IMAGE_LINK_KIND), predecessor, expected):
-                return
+                return False
         else:
             evidence = _release_card_image(cur, publish['target_path'], predecessor, expected,
                                            exclude=publish['tx_id'], require_creation=True)
@@ -143,7 +135,7 @@ def remember_card_image(cur, image: tuple[str, int | None], publish, now: int) -
                 cur.execute('INSERT INTO suppressions(kind, key, body_hash, payload_json, updated_ns) '
                             'VALUES(?, ?, ?, ?, ?)', (UNOWNED_CARD_KIND, key, expected, '{}', now))
             if evidence is not True:
-                return
+                return False
     cur.execute(
         'INSERT INTO suppressions(kind, key, body_hash, payload_json, updated_ns) VALUES(?, ?, ?, ?, ?) '
         'ON CONFLICT(kind, key) DO UPDATE SET body_hash = excluded.body_hash, '
@@ -151,6 +143,7 @@ def remember_card_image(cur, image: tuple[str, int | None], publish, now: int) -
         (CARD_IMAGE_KIND, key, publish['temp_sha'], _dumps({'inode': publish['temp_ino']}), now),
     )
     cur.execute('DELETE FROM suppressions WHERE kind = ? AND key = ?', (DISCARD_IMAGE_LINK_KIND, key))
+    return True
 
 
 def _unpack_v1_review(item: dict) -> tuple[dict, bytes | None, str | None]:
@@ -522,6 +515,7 @@ class DecisionLedgerMixin:
             transport = {'engine': engine, 'count': count, 'due': None if terminal else now + waits[count - 1]}
             progress = {'segmentEntries': 0, 'attempts': prev.get('attempts', 0), 'potentiallyPaid': True,
                         'transport': transport, 'terminal': terminal}
+            record_review_entry(key, prev, progress, 'transport')
             _write_progress(cur, PAID_ATTEMPT_KIND, key, proof, progress, time.time_ns())
             if source_guard is not None:
                 self._release_source_entry(cur, source_guard)
@@ -575,6 +569,7 @@ class DecisionLedgerMixin:
                         # A no-charge refund sent nothing: it restores the slot as it was before this entry.
                         self._release_source_entry(cur, source_guard, refund=no_charge is not None)
             progress.update(segmentEntries=slots, terminal=terminal)
+            record_review_entry(key, prev, progress, outcome)
             _write_progress(cur, PAID_ATTEMPT_KIND, key, proof, progress, time.time_ns())
             return not terminal
 

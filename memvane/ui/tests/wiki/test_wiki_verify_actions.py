@@ -377,7 +377,7 @@ class ManualActionTests(_WikiVerifyCase):
         with pipeline.open_pipeline(self.root) as store:
             self.assertGreater(store.prune_terminal(time.time_ns() + 31 * DAY_NS)['verifyJobs'], 0)
 
-    def test_rowless_legacy_approvals_are_single_use_and_old_worker_can_consume(self):
+    def test_rowless_sqlite_history_gap_uses_a_single_use_regular_approval(self):
         from memvane.settings import types as settings_types
 
         engines.set_extractor_cli('claude', phase='verify', home=self.home)
@@ -393,18 +393,19 @@ class ManualActionTests(_WikiVerifyCase):
                              ('released-verifier', INCONCLUSIVE)):
             with self.subTest(name=name):
                 rel, card, source = self._publish_without_review_history(name)
-                if name == 'fresh-fail':
-                    status, _, old_bulk = self.post(app, cookie, self.id, 'wiki-reverify-bulk/preview', {})
-                    self.assertEqual((status, old_bulk['sampleRels']), (200, [rel]))
                 self._prune_review_jobs()
-                self.assertIsNone(self._receipt(rel))  # The UI must detect rowless legacy from the real generation.
-                self._assert_only_manually_reviewed(app, cookie, rel)
-                if name == 'fresh-fail':
-                    status, _, skipped = self.post(app, cookie, self.id, 'wiki-reverify-bulk/apply',
-                                                   {'previewSha256': old_bulk['previewSha256']})
-                    self.assertEqual((status, skipped['queued'], skipped['rejectedReasons']),
-                                     (200, 0, {'legacy_history_unverified': 1}), skipped)
-                approval = self._approve_legacy(app, cookie, rel)
+                self.assertIsNone(self._receipt(rel))
+                detail = self._detail(rel)
+                self.assertEqual(detail['verifyOutcome']['result'], 'current_history_missing')
+                self.assertFalse(detail['legacyReverifyEligible'])
+                summary = wiki_adapters.wiki_list(self.id, home=self.home)['generatedSummary']
+                self.assertEqual((summary['legacyUnverified'], summary['reverifyEligible']), (0, 1))
+                status, _, bulk = self.post(app, cookie, self.id, 'wiki-reverify-bulk/preview', {})
+                self.assertEqual(status, 200)
+                self.assertIn(rel, bulk['sampleRels'])
+                status, _, preview = self.preview(app, cookie, 'reverify', rel)
+                self.assertEqual((status, preview['verifyOutcome']['result']), (200, 'current_history_missing'))
+                approval = {'rel': rel, 'previewSha256': preview['previewSha256']}
                 before = self.rows(), len(self.wakes())
                 for path in (card, source):
                     original = path.read_bytes()

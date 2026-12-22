@@ -879,6 +879,52 @@ with patch.object(workspace, 'selected', return_value=route), patch.object(works
         self.assertEqual((self.calls, self.queued()), ([SOURCE], []))
         self.assertIn('status: generated', (self.root / target).read_text(encoding='utf-8'))
 
+    def test_p08_tagged_regeneration_review_entry_has_no_second_attempt_after_cutover(self):
+        from memvane.wiki.pipeline import api as pipeline
+        from memvane.wiki.verify import api as verify
+
+        target, _ = self._queue_regeneration_after_a_released_review_without_quotes()
+        self.answer = {'candidates': [{'title': 'Canoe', 'summary': 'Regenerated route.'}]}
+        self.writer = self.real_writer
+        self.worker_pass()
+        bundle = archived_tag(Path(__file__).resolve().parents[5], self.tmp, 'v1.1.17')
+        child = subprocess.run([sys.executable, '-B', '-c', '''
+import json
+import os
+from pathlib import Path
+import sys
+from unittest.mock import patch
+from memvane.wiki.engines import api as engines
+from memvane.wiki.verify import api as verify
+from memvane.wiki.workspace import api as workspace
+
+assert Path(verify.__file__).is_relative_to(Path.cwd())
+root, config, selected = json.load(sys.stdin)
+root = Path(root)
+def lost(*args):
+    (root / 'regeneration-provider-entry').write_bytes(b'x')
+    os._exit(41)
+with patch.object(workspace, 'selected', return_value=selected), patch.object(workspace, 'recheck'), \\
+        patch.object(engines, 'run_extractor', lost):
+    verify.run(root, config, config['compile'])
+'''], cwd=bundle, input=json.dumps([str(self.root), self.config, self.bound]), capture_output=True,
+                               text=True, timeout=30)
+        self.assertEqual(child.returncode, 41, child.stderr)
+        self.assertEqual((self.root / 'regeneration-provider-entry').read_bytes(), b'x')
+        with pipeline.open_pipeline(self.root) as store:
+            pending, = store.open_verify_jobs()
+            self.assertIn('_regenerationReview', pending['payload'])
+            self.assertTrue(store.convert_image_history('.memvane/wiki'))
+        with patch.object(engines, 'run_extractor') as paid:
+            for _ in range(2):
+                verify.run(self.root, self.config, self.config['compile'])
+            paid.assert_not_called()
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual((len(store.generation_records()), store.open_verify_jobs()), (2, []))
+            receipt = store.get_suppression('verify_recheck', target)['payload']
+            self.assertEqual((receipt['state'], receipt['reason']), ('stopped', 'regeneration_first_review_exhausted'))
+        self.assertEqual((self.calls, self.queued()), ([SOURCE], []))
+
     def real_writer(self, root, candidate, *, final_reason=None, check=False):
         args = ['wiki-compile', '--cwd', str(root)]
         if candidate.get('_compileSibling') and not check:

@@ -28,19 +28,19 @@ def open_pipeline_dir(compile_dir, *, readonly=False, timeout_ms=None):
 
 def publish_card(project_root, wiki_root, target_path, content, *, expected_target_sha=None,
                  audit_kind=None, audit_payload=None, tx_id=None, lock_context=None,
-                 generation=None):
+                 generation=None, transition=None, authorize_repin=None):
     from memvane.wiki.pipeline.publish import publish_card as implementation
     return implementation(
         project_root, wiki_root, target_path, content,
         expected_target_sha=expected_target_sha,
         audit_kind=audit_kind, audit_payload=audit_payload, tx_id=tx_id, lock_context=lock_context,
-        generation=generation,
+        generation=generation, transition=transition, authorize_repin=authorize_repin,
     )
 
 
-def recover_publishes(project_root, wiki_root, *, lock_context=None):
+def recover_publishes(project_root, wiki_root, *, lock_context=None, authorize_repin=None):
     from memvane.wiki.pipeline.publish import recover_publishes as implementation
-    return implementation(project_root, wiki_root, lock_context=lock_context)
+    return implementation(project_root, wiki_root, lock_context=lock_context, authorize_repin=authorize_repin)
 
 
 def needs_v1_migration(project_root, *, wiki_root=None):
@@ -82,7 +82,7 @@ def classify_review_history(logs, card_sha, rev_digest, source_hash, card_image,
                             reload_marked, *, unpaid_done=False):
     from memvane.wiki.pipeline.review_reload import (
         current_publish_generation, generation_audit, has_unpaid_skip_audit, is_legacy_history_unverified,
-        recover_audit_verdict,
+        recover_audit_verdict, unresolved_publish_history,
     )
     current = current_publish_generation(card_sha, rev_digest, card_image, generations)
     logs = generation_audit(logs, current, generations, card_sha, rev_digest)
@@ -91,11 +91,13 @@ def classify_review_history(logs, card_sha, rev_digest, source_hash, card_image,
         return 'recovered', recovered
     unpaid = unpaid_done or has_unpaid_skip_audit(logs, card_sha, rev_digest, source_hash, card_image, generations)
     if current:
-        return ('current_history_missing', None) if not unpaid and current.get('reviewState') == 'queued' else (None, None)
+        return ('current_history_missing', None) if not unpaid and current.get('reviewState') in (
+            'queued', 'history_missing') else (None, None)
     if not unpaid and is_legacy_history_unverified(
-            card_sha, source_hash, card_image, generations, reload_marked,
-            rev_digest=rev_digest, logs=logs):
+            card_sha, source_hash, card_image, generations, reload_marked):
         return 'legacy_unverified', None
+    if not unpaid and unresolved_publish_history(card_sha, card_image, generations, logs):
+        return 'current_history_missing', None
     return None, None
 
 

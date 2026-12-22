@@ -13,7 +13,8 @@ import json
 import time
 import uuid
 
-from memvane.wiki.pipeline.decisions import _owns_paid_claim, _paid_job_prefix, _write_progress, insert_generation
+from memvane.wiki.pipeline.decisions import _paid_job_prefix, _write_progress, insert_generation
+from memvane.wiki.pipeline.review_recovery import _owns_paid_claim
 from memvane.wiki.pipeline.types import CAPACITY_ANSWER_KIND, PAID_ATTEMPT_KIND, PipelineError, SOURCE_ENQUEUED_NS
 
 QUEUES = {'source': 'compile_jobs', 'verify': 'verify_jobs'}

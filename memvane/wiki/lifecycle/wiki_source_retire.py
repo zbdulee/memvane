@@ -774,8 +774,10 @@ def record_source_revisions(root: Path, wiki_root: Path, selected, card: Path,
             patched = wiki_card.render_frontmatter_fields(patched, {'updated': updated})
             if patched is None:
                 return False
+            transition = {'role': 'source_revision_backfill', 'sourceRevisions': revisions}
             return pipeline.publish_card(root, wiki_root, subpath, patched, lock_context=nullcontext,
-                                         expected_target_sha=hashlib.sha256(raw).hexdigest()).state == 'published'
+                                         expected_target_sha=hashlib.sha256(raw).hexdigest(),
+                                         transition=transition).state == 'published'
         try:
             if not wiki_card.insert_source_revisions(card, revisions, expected_text=text, publish=publish):
                 return 'blocked'

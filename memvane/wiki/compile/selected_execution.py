@@ -77,10 +77,11 @@ def _pending_reason(verify: Path, answer: dict, before, after) -> str:
     return 'compile_backlog_not_reduced'
 
 
-def _needs_v1_migration(project: Path) -> bool:
+def _needs_wiki_migration(project: Path) -> bool:
     from memvane.wiki.pipeline import api as pipeline
+    from memvane.wiki.compile.ledger_upgrade import upgrade_needed
     try:
-        return bool(pipeline.needs_v1_migration(project))
+        return bool(pipeline.needs_v1_migration(project)) or upgrade_needed(project)
     except (OSError, ValueError, sqlite3.Error):
         return False
 
@@ -130,7 +131,7 @@ def _progress_outcome(verify: Path, answer: dict, before, after, *, lifecycle=No
 
 def _pre_worker_lifecycle(project: Path, source: Path, verify: Path, bound):
     """Run lifecycle before the worker unless 1.x migration must happen first."""
-    if _needs_v1_migration(project):
+    if _needs_wiki_migration(project):
         return True, None, None
     lc = _run_service_lifecycle(project, bound)
     if lc['reason'] == 'owner_busy':
@@ -210,14 +211,15 @@ def _run(project: Path):
     if isinstance(answer, dict) and answer.get('state') == 'deferred':
         if (isinstance(answer.get('reason'), str)
                 and answer['reason'] in _DEFERRED_REASONS | {
-                    'resource_deferred', 'card_recovery_pending', 'compile_paths_unavailable'}):
+                    'resource_deferred', 'card_recovery_pending', 'compile_paths_unavailable', 'upgrade_owner_active',
+                    'upgrade_failed'}):
             return {'state': 'deferred', 'reason': answer['reason']}
         return {'state': 'deferred', 'reason': 'compile_worker_result_invalid'}
     if not isinstance(answer, dict) or type(answer.get('processed')) is not int:
         return {'state': 'deferred', 'reason': 'compile_worker_result_invalid'}
     if answer.get('busy') is True:
         # The worker could not take the compile run lock, even if it is free now.
-        return {'state': 'deferred', 'reason': 'owner_busy',
+        return {'state': 'deferred', 'reason': answer.get('reason', 'owner_busy'),
                 'compilePass': _compile_pass_summary(answer)}
     if migrating:
         lc = _run_service_lifecycle(project, bound)
@@ -460,7 +462,7 @@ def _startup_wiki_work(project):
     from memvane.wiki.pipeline import api as pipeline
     from memvane.wiki.verify import api as wiki_verify
 
-    return pipeline.needs_v1_migration(project) or wiki_verify.has_runnable_deferred_reviews(project) is True
+    return _needs_wiki_migration(project) or wiki_verify.has_runnable_deferred_reviews(project) is True
 
 
 def _idle_locked(project: Path, source: Path, verify: Path, bound, *, include_lifecycle: bool = True, probe_publish=False):

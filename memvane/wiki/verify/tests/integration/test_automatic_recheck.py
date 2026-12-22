@@ -905,18 +905,12 @@ print(json.dumps(result))
                         self.assertEqual(len(self.rows()), 2)
                         continue
                     reconcile = verify.reconcile_unreviewed(self.root, self.config())
-                    if mode == 'keeper_with_ancestry':
-                        self.assertEqual((reconcile['queued'], reconcile['legacyUnverified']), (0, 1), reconcile)
-                    else:
-                        self.assertEqual(reconcile['queued'], 1, reconcile)
+                    self.assertEqual((reconcile['queued'], reconcile['legacyUnverified']), (1, 0), reconcile)
                     self.run_verify()
                     self.run_verify()
                 self.assert_status('generated')
-                if mode == 'keeper_with_ancestry':
-                    self.assertEqual((counts, len(self.rows()), self._transitions()), (['inconclusive'], 2, []))
-                    continue
                 self.assertEqual((counts, len(self.rows()), self._transitions()),
-                                 (['inconclusive', 'inconclusive'], 2, []))
+                                 (['inconclusive', 'inconclusive'], 3 if mode == 'keeper_with_ancestry' else 2, []))
 
     def test_first_verifier_absence_closes_without_a_paid_entry_or_followup(self):
         self._publish_real_card()
@@ -1313,10 +1307,10 @@ print(json.dumps(result))
         provider = self._review_provider(iter((INCONCLUSIVE, PASS)), counts)
         publish = worker._commit_verified_image
 
-        def release_and_publish(root, config, job, live, wiki, rendered, expected, store, authorize):
+        def release_and_publish(root, config, job, live, wiki, rendered, expected, store, authorize, recorded):
             token, = store._conn.execute("SELECT claim_token FROM verify_jobs WHERE state='claimed'").fetchone()
             self.assertEqual(store.release_verify_claim(token), 1)
-            return publish(root, config, job, live, wiki, rendered, expected, store, authorize)
+            return publish(root, config, job, live, wiki, rendered, expected, store, authorize, recorded)
 
         with mock.patch('memvane.runtime.api.provider_run', side_effect=provider):
             self.run_verify()

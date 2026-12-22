@@ -396,7 +396,11 @@ class ReviewReload(FixtureCase):
         source = Path(worker.__file__).read_text()
         main = source[source.index('def _main():'):source.index('def migrate_v1_state')]
         call = main.index('reload_unreviewed_cards(root, config, selected_route=selected_route)')
-        self.assertLess(main.index('migrated = migrate_v1_state(root, config)'), call)
+        self.assertLess(main.index('migrated = _upgrade_wiki_ledger(root, config, selected_route)'), call)
+        from memvane.wiki.compile import ledger_upgrade
+        cutover = Path(ledger_upgrade.__file__).read_text()
+        self.assertLess(cutover.index('migrated = migrate_v1_state(root, config)'),
+                        cutover.index('store.convert_image_history(prefix)'))
         self.assertLess(call, main.index('return _main_locked('))
 
 

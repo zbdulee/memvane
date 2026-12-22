@@ -82,6 +82,14 @@ def settle_permanent_deletions(root, wiki_root, *, now=None):
     return implementation(root, wiki_root, now=now)
 
 
+def recover_pending_retirements(root, wiki_root, selected):
+    from memvane.wiki.lifecycle.prune_unlink import has_pending_retire_intents, recover_retirements
+
+    # Rule 1: only cleared detach intents allow the upgrade to read the owned image.
+    recover_retirements(root, wiki_root, selected, lambda _message: None)
+    return not has_pending_retire_intents(root)
+
+
 def settle_absent_proofs(root, wiki_root, *, now=None):
     from memvane.wiki.lifecycle.wiki_trash_apply import settle_absent_proofs as implementation
     return implementation(root, wiki_root, now=now)

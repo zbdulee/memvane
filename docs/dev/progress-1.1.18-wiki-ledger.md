@@ -7,7 +7,7 @@
 | 항목 | 판정과 제품 진입점 |
 |---|---|
 | 브랜치에 원문이 남은 카드 | [`LineageJudge._judge`](../../memvane/wiki/lifecycle/git_branch_safety.py#L313)가 계보를 판단하고 [`retire_deleted_source`](../../memvane/wiki/lifecycle/wiki_source_retire.py#L360)가 묶음의 `held_branch` 및 파일 삭제를 정한다. [`recheck_retire_paths`](../../memvane/wiki/lifecycle/git_branch_safety.py#L216)는 파일 분리 앞뒤의 계보 재확인을 맡는다. sync의 [`classify_cards`](../../memvane/sync/view_ingest.py#L22)와 [`_source_verdict`](../../memvane/sync/view_ingest.py#L35)는 원문 부재를 근거로 별도 검색 제외를 게시하지 않는다. recall은 [`filter_current_sources`](../../memvane/recall/verified_rows.py#L530)에서 선택한 카드의 인용 원문을 대조한다. |
-| 이전 이력 미확인 | 자동 회차의 [`_classify_payload`](../../memvane/wiki/pipeline/review_reload.py#L575), 조회의 [`match_verify_outcome`](../../memvane/wiki/verify/verdict_proof.py#L608) → [`classify_review_history`](../../memvane/wiki/pipeline/api.py#L81)가 [`is_legacy_history_unverified`](../../memvane/wiki/pipeline/review_reload.py#L317)를 호출한다. 둘 다 [`current_publish_generation`](../../memvane/wiki/pipeline/review_reload.py#L349)이 인정한 정확한 첫 게시 이미지는 `current_history_missing` 경로에서 다룬다. `publish:` 계보가 있어도 마지막 실게시 세대의 원본 카드 SHA와 현재 카드 SHA가 어긋나면 이 보호를 받지 않는다. dedup keeper, verify pass 및 비-schema3 lifecycle revision backfill writer는 교체 게시에 generation 인자를 넘기지 않는다. live 카드 상태와 남은 판정 증거에 따라 H08·H16·H17에서 UI와 자동 재적재의 도달 범위를 확인한다. |
+| 이전 이력 미확인 | 자동 회차의 [`_classify_payload`](../../memvane/wiki/pipeline/review_reload.py#L549), 조회의 [`match_verify_outcome`](../../memvane/wiki/verify/verdict_proof.py#L610) → [`classify_review_history`](../../memvane/wiki/pipeline/api.py#L81)가 [`is_legacy_history_unverified`](../../memvane/wiki/pipeline/review_reload.py#L322)를 호출한다. [`current_publish_generation`](../../memvane/wiki/pipeline/review_reload.py#L340)은 정확한 첫 게시 및 `card_image`와 묶인 현재 계보 이미지를 확인한다. dedup keeper, verify pass, 비-schema3 lifecycle revision backfill은 같은 생애의 이미지 전이를 확정한다. 현재 계보의 이력 공백은 `current_history_missing`이다. live 카드 상태와 남은 판정 증거에 따라 H08·H16·H17에서 UI와 자동 재적재의 도달 범위를 확인한다. |
 | 삭제 보류 강등 | [`record_after`](../../memvane/wiki/compile/supersession.py#L388)가 추출 결과와 이전 인용 카드를 대조하고, [`recorded`](../../memvane/wiki/compile/supersession.py#L273)는 원문 revision의 기존 시도 증거를 확인한다. [`_pending`](../../memvane/wiki/compile/supersession.py#L450) 및 [`_settle_one`](../../memvane/wiki/compile/supersession.py#L486)의 삭제 재개는 `pending` 작업을 대상으로 한다. `_settle_one`도 다시 쓴 카드가 검수된 뒤 `held_ratio`, 소유 불일치는 `held_ownership`, 원문 이동은 `source_changed`를 기록한다. `held_ratio`와 `held_truncated`는 이전 이미지와 인용을 유지한다. |
 | 원장과 디스크 불일치 | [`remember_card_image`](../../memvane/wiki/pipeline/decisions.py#L112)는 확정 게시 때 전체 카드 SHA와 inode를 기록한다. [`card_image_matches`](../../memvane/wiki/pipeline/records.py#L84)는 일부 변경·삭제의 소유권 가드다. [`admit_job`](../../memvane/wiki/compile/source_result.py#L197)과 [`selected_compiled_revision_card`](../../memvane/wiki/compile/wiki_compile_worker.py#L287)는 원문 쪽의 추출 또는 게시 증거를 처리한다. 최신 `card_image`와 디스크를 회차별로 대조해 복구 작업을 여는 진입점은 이 경로에 없다. |
 
@@ -34,11 +34,21 @@
 
 실제 생성과 기계 게시 전이를 같은 생애에 묶는다. dedup keeper·verify pass·lifecycle 원문 revision backfill 게시도 전이 역할과 새 이미지 증거를 확정한다. 동일 검수 입력의 terminal 결과 또는 그 결과가 쓴 출력에 대한 명시적 연결이 있을 때 결론을 이전한다. 증거 변화는 별도 판정 대상으로 둔다. retention은 판정 이관을 원본 job 정리와 같은 트랜잭션에 넣는다. 현재 계보 증거의 공백은 `current_history_missing`이고, `legacy_history_unverified`는 1.x 이관 입력을 가리킨다.
 
-**현재 동작.** 기준 및 T의 일반 첫 검수는 같은 job·engine·입력 proof에서 두 슬롯을 쓴다. [`_invoke_review_plan`](../../memvane/wiki/verify/wiki_verify_worker.py#L625)의 예약 후 provider 응답과 [`_obtain_verdict`](../../memvane/wiki/verify/wiki_verify_worker.py#L1171)의 `_verdict` 저장 전에 죽으면, [`recover_dead_claims`](../../memvane/wiki/pipeline/queues.py#L239)가 기존 claim을 큐로 되돌리고 [`_reserve_paid_slot`](../../memvane/wiki/pipeline/source_results.py#L27)이 남은 두 번째 슬롯을 허용한다. 기존 job이 queued/claimed/deferred인 동안 [`_classify_payload`](../../memvane/wiki/pipeline/review_reload.py#L575)는 `open`이다. 첫 미응답 직후의 추가 비용은 기존 재시도 1회이고, 이력 공백과 새 보정 비용은 0이다. 두 번째 미응답 직후에는 `segmentEntries=2`여도 아직 `terminal`과 job 종결이 없을 수 있다. 다음 진입에서 provider 호출 0회로 stall을 기록하고 원래 job이 닫힌 뒤에만 별도 보정을 평가한다.
+T의 `card_image`와 게시 txn을 inode·전체 SHA로 연결할 수 있으면 그 생애를 이관한다. 같은 바이트를 다시 게시한 T 행은 temp inode가 live에 놓인 증거가 있어야 생애를 증명한다. T 보존 정리로 연결이 사라지면 해당 경로를 기존 생애 하나로 묶고 판정 공백은 `current_history_missing`으로 표시한다. 같은 생애·입력의 종결 증거는 재사용한다. `verified` 카드는 자동 적재하지 않는다. 종결 증거가 없는 `generated` 카드에는 생애와 전체 입력 proof에 결속한 복구 검수 1회를 열며 동일 입력의 재등록은 0회다.
 
-**확정 · 종결된 미응답 검수 보정.** 최초 호출과 기존 재시도가 둘 다 응답 없이 끝나 원 job이 종결된 카드는 보정 검수 1회를 연다. 1.1.17에서 이관한 카드와 1.1.18에서 같은 상태에 도달한 카드에 동일한 상태 판정을 적용한다(H19/H21). 보정 통과 시 `verified`·fresh recall 후보로 복귀한다. 판정 불가 또는 보정 미응답은 `generated`·비노출로 정산한다. 새 유료 진입은 정확히 1회이며 이 보정 자체는 재시도하거나 다른 보정을 생성하지 않는다. 게시가 Git 추적 바이트를 바꾸면 unstaged 변경이 생기고 제품은 stage하지 않는다.
+**현재 동작.** 기준 및 T의 일반 첫 검수는 같은 job·engine·입력 proof에서 두 슬롯을 쓴다. [`_invoke_review_plan`](../../memvane/wiki/verify/wiki_verify_worker.py#L625)의 예약 후 provider 응답과 [`_obtain_verdict`](../../memvane/wiki/verify/wiki_verify_worker.py#L1171)의 `_verdict` 저장 전에 죽으면, [`recover_dead_claims`](../../memvane/wiki/pipeline/queues.py#L239)가 기존 claim을 큐로 되돌리고 [`_reserve_paid_slot`](../../memvane/wiki/pipeline/source_results.py#L27)이 남은 두 번째 슬롯을 허용한다. 기존 job이 queued/claimed/deferred인 동안 [`_classify_payload`](../../memvane/wiki/pipeline/review_reload.py#L549)는 `open`이다. 첫 미응답 직후의 추가 비용은 기존 재시도 1회이고, 이력 공백과 새 보정 비용은 0이다. 두 번째 미응답 직후에는 `segmentEntries=2`여도 아직 `terminal`과 job 종결이 없을 수 있다. 다음 진입에서 provider 호출 0회로 stall을 기록하고 원래 job이 닫힌 뒤에만 별도 보정을 평가한다.
 
-compile owner는 같은 생애·입력에서 원 일반 검수의 최종 상태·claim 없음·두 미응답 진입의 소진 증거, 판정 부재, 같은 입력의 다른 열린 검수와 보정 키 부재를 한 원장 쓰기 트랜잭션에서 CAS한다. 출시 버전이나 변환 마커 전후는 보정 조건에 넣지 않는다. 명시적 미응답 소진은 두 진입을 세되 확정 무과금 환급·응답이 돌아온 실패·provider/환경 대기·별도 단일 진입의 종료를 제외한다. 새 writer는 실제 진입과 반환/환급을 같은 입력의 시도 영수증에 남긴다. 이관 시에는 닫힌 원 job과 정확히 일치하는 attempt key/proof, 두 비환급 슬롯, terminal 소진, 판정 부재를 함께 본다. `paid_attempt`의 응답 기록, transport 또는 환경 종료와 구별할 수 있을 때만 두 미응답 상태로 이관한다. `requeue_exhausted`나 claim 횟수만으로 판정하지 않는다. 증거가 불충분하면 이유를 남기고 같은 입력의 보정을 정산한다.
+**확정 · 종결된 미응답 검수 보정.** compile owner는 같은 생애와 입력 proof에 대해 아래 조건을 한 원장 쓰기 트랜잭션에서 확인한다.
+
+1. 원 일반 검수 job이 `done` 또는 `dropped`로 종결되고 claim이 해제된다.
+2. 같은 카드 revision에 열린 검수 job이나 claim이 없다.
+3. 그 revision에 반환된 유효 판정 증거가 없다.
+4. 원 job의 영수증에 유료 가능성이 있는 미반환 진입이 1건 이상 남아 있다.
+5. 보정 키가 비어 있다.
+
+T와 N은 같은 조건을 쓴다. 확인된 무과금은 해당 진입만 환급한다. 현재 writer의 미반환 계수와 T 영수증이 증명하는 남은 진입만 센다. T 영수증에서 반환된 유료 가능성 때문에 과거 진입을 구분할 수 없으면 남은 예약이 증명하는 진입만 쓴다. 환급과 중단의 순서, 예약의 현재 유무, 시도 한도에 도달한 방식은 보정 조건이 아니다. 미반환 진입 없이 재회수 한도로 종결된 검수는 `review_no_unreturned_entry`로 정산한다. 같은 엔진에서 반환 오류나 무효 출력이 앞선 T 진입을 가리면 `review_unreturned_entry_unproved`로 정산한다. 유효 판정이나 보정 영수증은 기존 결과를 유지한다. CLI 부재로 소진된 검수는 첫 검수 연결 유무와 관계없이 환경 증거를 유지한다. 같은 환경에서는 보정과 재적재를 대기하고, CLI 환경이 바뀌면 일반 검수를 다시 큐에 넣는다. 재개 job이 환경 영수증을 갱신하지 않고 claim 회수 한도로 닫히면, 다음 pass에서도 이전 환경과 비교해 다시 적재한다.
+
+보정 통과 시 `verified`·fresh recall 후보로 복귀한다. 판정 불가 또는 보정 미응답은 `generated`·비노출로 정산한다. 새 유료 진입은 1회 이하고 다른 보정을 생성하지 않는다. 게시가 Git 추적 바이트를 바꾸면 unstaged 변경이 생긴다.
 
 이전 job의 재진입을 차단하는 인계 영수증과 보정 job을 같은 트랜잭션에서 확정한다. 예약 직전 claim 확인과 자동 등록은 그 영수증을 읽는다. verify가 기존 job을 먼저 claim했거나 큐에 되돌렸다면 인계 CAS가 실패하고 보정 키는 생성되지 않는다. 기존 재시도 슬롯이 남은 H13에서 기존 경로를 유지한다. 열린 두 번째 슬롯이 아직 job 종결로 이어지지 않은 H20도 보정 0이다.
 
@@ -123,15 +133,20 @@ D11에서는 상대 branch에 대상 카드의 다른 바이트가 있을 때 �
 | H10 | N/T · 원문이 사라져 카드 삭제 확정 전후 및 보존 정리 뒤 | 보관본 1, 활성 카드·열린 작업 0, 같은 바이트로 부활 0 | 0/0/0 |
 | H11 | N/T · 수동 unlink 뒤 같은 원문 pass, 이어서 실제 원문 edit | 동일 원문 정산 → 새 revision에서만 카드 생성 | 1/1/0 |
 | H12 | N/T · 확정 휴지통 영수증 → mature proof cleanup, 중간 중단 후 재개 | 해당 생애의 판정만 정리. 같은 초·같은 경로의 다른 생애를 지우지 않고 자동 부활 0 | 0/0/0 |
-| H13 | T→N · T 첫 검수 미응답, 예약 1·`_verdict` 없음. 죽은 claim의 큐 복귀 전/후 및 verify 선점·compile observe 순서를 각각 실행 | 기존 job·proof가 두 번째 슬롯에서 재시도한다. 성공 시 기존 경로 게시. open 상태의 이력 공백·보정 키·신규 보정 행 0 | 재개 검수 0/1/0 · 보정 0/0/0 |
+| H13 | T→N · T 첫 검수 미응답, 예약 1·`_verdict` 없음. compile이 죽은 claim, 복귀한 큐, verify가 다시 선점한 claim을 각각 관측. 동일한 큐·claim 상태에서 순서만 다른 조합은 같은 `open` 분기를 공유 | 기존 job·proof가 두 번째 슬롯에서 재시도한다. 성공 시 기존 경로 게시. open 상태의 이력 공백·보정 키·신규 보정 행 0 | 재개 검수 0/1/0 · 보정 0/0/0 |
 | H14 | N/T · verify job의 근거 없는 stale/missing 종료 후 같은 generation proof 복원 | 무과금 증거를 바탕으로 새 검수 생성, 같은 입력에서 행 1 | 0/1/0 |
 | H15 | T · 태그 owner가 실제 1.x 이관을 실행한 상태, provenance 미증명 | 이관 이력 미확인으로 정산. current-history 수에 포함하지 않음 | 0/0/0 |
 | H16 | N/T · 실제 verify pass stamp → terminal verify job·audit의 보존 정리 전/후. verified 출력 SHA≠최초 생성 SHA | UI는 정확한 연결 증거 회수 또는 `current_history_missing` 표시. 이미 verified라 자동 generated reload 등록 0, legacy 0, 기존 상태 유지 | 0/0/0 |
 | H17 | N/T · sourceRevisions 없는 기계 카드의 비-schema3 lifecycle backfill 게시 및 reload, schema3 거절 각각 | 비-schema3는 전이 연결, generated이고 실제 새 검수 입력이 준비된 경우에만 검수 1. 기존 exact 결과는 재사용. schema3는 게시·새 행 0 | 새 검수 0/1/0 · 기존 결과/거절 0/0/0 |
 | H18 | N · H19/H21 보정 job 생성 직후 / 확인된 무과금 / 유료 보정 진입 미응답 / 판정 커밋 뒤 중단 각각 | 기존 job으로 첫 슬롯 / 환급한 동일 슬롯 / `review_recovery_interrupted` 종결 / 저장 판정 게시. 기존 job 재진입·새 보정 키·미응답 뒤 재호출 각각 0 | 각 0/1/0 · 0/1/0 · 0/0/0 · 0/0/0 |
-| H19 | T→N · T 일반 검수 두 미응답, terminal 증명·원 job 최종 종결·판정 없음 | 보정 인계와 신규 job 각각 1. 생애·입력의 보정 검수 1회, pass면 verified·fresh 후보. 기존 호출 및 다음 동일 pass 보정 각각 0 | 0/1/0 |
-| H20 | N/T · `segmentEntries=2`지만 기존 claim/queued 행은 아직 열린 상태, 이후 원 job이 stall로 정산 | 원 job은 guard에서 추가 provider 진입 없이 종결. 열린 동안 보정 작업 0, 닫힌 뒤에만 H19/H21의 상태 판정 | 종결 pass 0/0/0 |
-| H21 | N · 1.1.18 일반 검수가 새로 생겨 두 번 미응답으로 소진·종결. 또는 같은 terminal 상태이지만 원 사유가 quota·응답 오류 등인 대조 입력 | 미응답 소진이면 H19와 같은 보정 인계·검수 1회. 반환된 오류·대기·불명 증거는 미응답 둘로 분류하지 않는다. 구/신 writer 표지 조회 0 | 대상 0/1/0 · 대조 0/0/0 |
+| H19 | T→N · 종결된 일반 검수에 미반환 1·2건. 환급→미반환, 미반환→환급→예약 전 중단, paid slot·dead claim 소진을 각각 관측 | 동일 revision에 열린 job·유효 판정·보정 키가 없으면 보정 인계와 신규 job 각각 1. 다음 동일 pass 보정·유료 호출 0 | 0/1/0 |
+| H20 | N/T · 미반환 진입이 남아 있고 원 claim 또는 job이 열림 | 열린 동안 보정 0. 원 job 종결 뒤 H19/H21의 상태 조건을 검사 | 열린 동안 0/0/0 |
+| H21 | N · H19와 같은 순서 조합. T/N의 유효 판정 반환, 무과금만 확인, 별도 엔진의 환급, 유효 판정 없이 `done`인 조합도 대조 | 원 job이 종결되고 미반환 증거가 있으면 보정 1. 유효 판정·열린 job은 기존 경로를 유지하며, 미반환 없이 소진하면 `review_no_unreturned_entry`로 정산 | 대상 0/1/0 · 대조 0/0/0 |
+| H21 증명 불가 | T/N · 미반환 뒤 같은 엔진의 반환 오류 또는 무효 출력 | T는 앞선 진입을 구분할 수 없어 `review_unreturned_entry_unproved`로 정산한다. N은 미반환 1건을 증명해 보정 job 하나를 만든다. 종결 다음의 동일 pass는 0 | T 0/0/0 · N 0/1/0 |
+| H21 T transport 소진 | T · 미반환 이후 같은 엔진 transport가 슬롯 계수를 지우고 일반 검수가 재회수 한도로 소진 | 미반환 진입을 복원할 수 없어 보정 0. `review_no_unreturned_entry` 기록 | 0/0/0 |
+| H21 T 무과금 종결과 증명 불가 | T · 유효 판정과 열린 job이 없고 `unpaid_close`의 일반 검수에 혼합 슬롯 영수증이 남음 | `review_unreturned_entry_unproved` 기록. 일반 재적재와 보정 각각 0 | 0/0/0 |
+| H22 | T→N · 보존 정리로 실제 게시와 no-op을 구분하는 txn 연결이 없음. 같은 입력의 종결 판정은 남음 | 기존 생애 하나와 해당 판정 유지. 다음 동일 pass의 신규 작업과 호출 0 | 0/0/0 |
+| H23 | T→N · 동일한 게시 연결 공백이 있고 종결 판정이 없는 fresh `generated` | 기존 생애 하나, `current_history_missing`, 복구 검수 키 1개. 다음 동일 pass의 신규 작업과 호출 0 | 0/1/0 |
 
 ### 영속 쓰기 사이의 중단과 재부팅
 
@@ -145,6 +160,8 @@ D11에서는 상대 branch에 대상 카드의 다른 바이트가 있을 때 �
 | P06 | N/T · `_verdict` 커밋 → verify publish/terminal 정산 전, 재부팅 포함 | 저장 판정 재사용 → `verified` 또는 이미 확정 확인 | 0/0/0 |
 | P07 | N/T · verify 카드 exchange → verify queue terminal 전에 중단 (게시 txn 확정 전/후 각 실행) | 게시 복구 → 기존 verify 행 정산. 같은 생애 판정·게시 중복 0 | 0/0/0 |
 | P08 | N/T · 일반 추출·검수에서 확정 무과금 / 최초 미응답 뒤 claim 회수 / 재시도도 미응답 / 별도 `_regenerationReview` 단일 진입 각각 | 무과금은 해당 예약 환급·재개. 일반 미응답은 기존 verify 슬롯 또는 추출의 원문 revision source guard에 남은 한 번으로 재개. 두 진입 뒤 stall 또는 단일 진입 소진은 종결. H19는 원 job 종결 뒤의 별도 정책 | 환급·첫 재개는 추출 1/0/0 또는 검수 0/1/0 · 소진 0/0/0 |
+| P08 환경 대기 | T/N · 첫 검수 연결이 있거나 없는 일반 검수가 CLI 부재로 소진 | 같은 환경에서 대기 영수증 변경과 적재 각각 0. CLI 설치 후 일반 검수 적재 1, 보정 0. 다음 pass의 적재와 호출 각각 0 | 동일 환경 0/0/0 · 설치 후 0/1/0 · 다음 0/0/0 |
+| P08 환경 대기와 미반환 | T/N · 첫 검수 연결 없는 일반 검수에 미반환 1건이 남고 재시도가 CLI 부재로 소진 | 같은 환경에서는 대기 영수증 변경·적재·보정 각각 0. CLI 설치 후 일반 검수 적재 1, 보정 0. 재개 검수 통과 뒤 적재·추가 호출 각각 0 | 동일 환경 0/0/0 · 설치 후 0/1/0 · 통과 뒤 0/0/0 |
 | P09 | N/T · dedup verdict·keeper 계획 → keeper 게시 → loser 보관 → pair 완료 사이 각각 | checkpoint 재개. keeper 1, loser 보관 1, 열린 pair 0 | 0/0/0 |
 | P10 | N/T · 보관 파일 fsync → retire intent, intent → 파일 분리, 분리 → 미확정 영수증, 영수증 → 분리본 삭제, 삭제 → dir fsync/확정 사이 각각 | 영수증 전은 롤백 후 새 증거로 삭제, 영수증 후는 삭제 재개 또는 기존 파일 존재에 따라 롤백. 확정 보관본 1 또는 증명된 롤백 | 0/0/0 |
 | P11 | N/T · 검수 행 보존 정리에서 판정 승격과 큐 삭제 사이, 별도 audit 정리 전/후 | 동일 트랜잭션 롤백 또는 둘 다 확정. 다시 정리해도 판정 1 | 0/0/0 |
@@ -252,7 +269,7 @@ CodeGraphContext는 main 체크아웃의 정확한 로컬 경로를 `repo_path`�
 | 1.1.18 추가 상태 | writer와 트랜잭션 | reader와 보존 |
 |---|---|---|
 | 이미지 전이 및 보정 증거, current `card_image`, 복구 작업·expected 증거 | compile owner의 준비 → 기존 `begin_publish_txn`; `finish_publish_txn`이 이미지와 완료 행을 함께 확정. 정상 branch 전환 및 inode 재고정은 증명된 live 이미지의 원장 CAS | publish 복구, history/reload에서의 분기·전이 조회, drift·ownership 가드. 동일 생애의 완료 증거가 retention에서 사라져 루프가 생기지 않게 하며, 회수는 해당 이미지와 남은 참조가 정산된 뒤 |
-| H13–H21 검수 인계 영수증·보정 키, 강등 검수 job 및 coverage·조건부 재개/종결 | compile owner가 원 job·proof·두 미응답 terminal·열린 claim 부재 CAS로 이전 경로를 닫고 단일 진입 보정 job을 함께 활성화. writer 버전은 조건에 두지 않는다 | verify 예약·claim과 자동 등록은 같은 권한을 읽는다. supersession·drift·상태 조회도 해당 작업 증거를 읽으며 사용 중인 판정·예약은 prune에서 제외 |
+| H13–H21 검수 인계 영수증·보정 키, 강등 검수 job 및 coverage·조건부 재개/종결 | compile owner가 종결된 원 job·proof·미반환 진입 1건 이상·열린 claim/유효 판정/보정 키 부재 CAS로 이전 경로를 닫고 단일 진입 보정 job을 함께 활성화. writer 버전은 조건에 두지 않는다 | verify 예약·claim과 자동 등록은 같은 권한을 읽는다. supersession·drift·상태 조회도 해당 작업 증거를 읽으며 사용 중인 판정·예약은 prune에서 제외 |
 | D13 소유 보류 재개 및 전이 영수증 | compile owner의 이미지 재고정 직후 전용 writer가 `supersession`·`supersession_proof`·`card_image`를 CAS해 대상만 `heldCards`에서 해제하고 두 행의 pending과 영수증을 함께 기록 | `pending_supersessions`/`_settle_one`이 삭제를 잇는다. intake는 추출 이벤트만 ACK하고 이전 proof 복구 CAS가 새 pending을 되돌리지 않는다. 영수증은 동일 대상·입력의 재전이를 막고 retention은 진행 중인 증거를 지운 상태로 정산하지 않는다. |
 | D04/D15 원문 단위 복구 응답·대상별 처리 | compile owner의 현재 원문·작업·영수증 CAS로 유료 응답 및 모든 후보를 보존하고 기존 writer로 적격 결과를 게시 | compile replay, verify, supersession, drift 상태 조회. 대상 미반환 영수증과 형제 진행을 분리한다. |
 | 기존 view의 부재 증거 및 trust 변경 | sync owner가 같은 `s_stage_jobs`와 `s_stage_items`에 봉인하고 head CAS로 게시 | `_rows_publish`의 재관측, 기존 head reader. 취소 stage는 기존 stage 수명 주기에 따라 제거 |
@@ -265,7 +282,7 @@ CodeGraphContext는 main 체크아웃의 정확한 로컬 경로를 `repo_path`�
 
 | 칸 | 시험 이름 및 seed writer | runner |
 |---|---|---|
-| H01–H08, H13–H21 | `test_wiki_ledger_review_history[case_id,writer]`. 생성·교체·부활과 verify worker, dedup keeper 전이 및 비-schema3 lifecycle backfill, 실제 retention을 쓴다. H13은 T의 실제 provider 진입 지점에서 가짜 adapter의 진입 신호를 확인하고 verdict 커밋 전 worker를 중단한다. 예약 1, live 생애 1, verdict 0을 확인한 뒤 기준/T에서 기존 job을 실제 재개해 비용을 대조한다. H19/H20은 두 번째 중단에서 슬롯 소진·최종 job 종결을 구별한다. H21은 현재 writer에서 같은 비용/상태를 확인하며, H18은 새 보정 job의 단일 진입과 무과금 환급을 확인한다. H15 선행 입력은 1.x writer가 쓴다. UI/자동 reload를 모두 단정한다. | `memvane/wiki/compile/tests/run-cells.test.mjs` |
+| H01–H08, H13–H23 | `test_wiki_ledger_review_history[case_id,writer]`. 생성·교체·부활과 verify worker, dedup keeper 전이 및 비-schema3 lifecycle backfill, 실제 retention을 쓴다. H13은 T의 실제 provider 진입 지점에서 가짜 adapter의 진입 신호를 확인하고 verdict 커밋 전 worker를 중단한다. 예약 1, live 생애 1, verdict 0을 확인한 뒤 기존 job을 실제 재개해 비용을 대조한다. H19/H20/H21/P08의 진입 순서와 종결, H21의 T 증명 불가와 N 보정은 `test_review_correction_depends_on_closed_revision_evidence`가 T/N 실제 writer로 시험한다. P08 환경 대기는 `test_environment_wait_survives_reconciliation_with_and_without_first_review`가 T/N의 일반 검수와 첫 검수로 시험한다. 미반환과 환경 대기의 교차는 `test_environment_wait_defers_correction_after_unreturned_entry`로 시험한다. `test_p08_review_refund_does_not_spend_the_remaining_unreturned_slot`은 원 job의 재시도 슬롯과 별도 보정을 대조한다. H18은 보정의 단일 진입과 무과금 환급을 확인한다. H15 선행 입력은 1.x writer가 쓴다. H22/H23은 T 보존 정리 뒤 종결 판정의 유무에 따라 호출 0/1회와 다음 pass 0회를 단정한다. | `memvane/wiki/compile/tests/run-cells.test.mjs` |
 | H09–H12, P10, B11 | `test_wiki_ledger_deleted_generations[case_id,writer]`, `test_wiki_ledger_retire_fence[B11,writer]`. dedup/원문 삭제/retirement/휴지통 writer와 실제 Git을 거친다. 보관본과 확정 영수증, 생애별 판정, 분리 직전/뒤 Git 경합을 시험한다. | `memvane/wiki/lifecycle/tests/run.test.mjs` |
 | P01–P08, P13–P18 | `test_wiki_ledger_publish_and_verify_resume[case_id,writer]`, `test_wiki_ledger_upgrade_fence[case_id,writer]`. 누적 row 수, 이전 owner와 retention의 경합을 확인한다. publish·claim·paid attempt 경계마다 외부 프로세스에서 중단하고 새 owner로 연다. | wiki/compile의 신규 `run-resume.test.mjs`, `resumecells` tier |
 | U01–U10 | `test_compile_max_source_chars_upgrade[case_id,writer]`. T의 카드·영수증·frozen checkpoint·예약/판정, `reserve_followup`·`publish_plan/consume_plan_entry`, `v1.0.24`의 1.x 검수 억제 writer와 T 이관, age prune의 intent/영수증 writer를 사용한다. U03은 stored coverage 유무, U04/U05는 업그레이드 직전·직후 예약/실행, U06은 cursor 재구축·재스캔과 검증된 뒷부분 수정, U07은 50,000/50,001 경계, U09는 가짜 provider·시계와 실제 attempt/cooldown, U10은 12,000 앞뒤와 explicit 값의 mirror/primary를 단정한다. 다음 pass의 호출 수를 별도로 잰다. | wiki/compile의 신규 `run-resume.test.mjs`, `resumecells` tier |

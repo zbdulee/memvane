@@ -294,15 +294,15 @@ class JobQueueTests(FixtureCase):
         v2_replace = {'action': 'updated', 'originKey': None, 'sourceHash': 'h1'}
         v1_create = {'action': 'created', 'originKey': 'v1-manifest:1:' + 'c' * 64, 'sourceHash': 'h1'}
 
-        self.assertTrue(rr.is_legacy_history_unverified(sha, 'h1', img, [v2_create], False))
-        self.assertTrue(rr.is_legacy_history_unverified(sha, 'h1', img, [v2_create, v2_replace], False))
+        self.assertFalse(rr.is_legacy_history_unverified(sha, 'h1', img, [v2_create], False))
+        self.assertFalse(rr.is_legacy_history_unverified(sha, 'h1', img, [v2_create, v2_replace], False))
         self.assertFalse(rr.is_legacy_history_unverified(sha, 'h1', None, [v2_replace], False))
         self.assertFalse(rr.is_legacy_history_unverified(sha, 'h1', img, [v2_replace], True))
         self.assertFalse(rr.is_legacy_history_unverified(sha, 'h1', None, [v1_create, v2_replace], False))
         self.assertTrue(rr.is_legacy_history_unverified(sha, 'h1', None, [v1_create, v2_replace], True))
         self.assertFalse(rr.is_legacy_history_unverified(
             sha, 'h1', img, [{'action': 'created', 'originKey': 'publish:', 'sourceHash': 'h1'}], True))
-        self.assertTrue(rr.is_legacy_history_unverified(
+        self.assertFalse(rr.is_legacy_history_unverified(
             sha, 'h1', img, [{'action': 'updated', 'originKey': 'publish:tx1234', 'sourceHash': 'h1'}], True))
         self.assertFalse(rr.is_legacy_history_unverified(
             sha, 'h1', img, [{'action': 'deleted', 'originKey': 'publish:tx1234', 'sourceHash': 'h1'}], True))

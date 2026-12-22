@@ -93,14 +93,17 @@ class AutoWikiMaintenanceTests(FixtureCase):
         # Only beta was paid; alpha's proof-bound terminal verdict blocked duplicate payment.
         self.assertEqual(len(fake.calls), 2)
 
-        # Proof-bound UI lookup matches alpha's revision even after verify_jobs retention,
-        # and does NOT match if card bytes change (never links by path/status alone).
+        # The UI keeps the exact verdict after retention and identifies a gap for changed bytes.
         idx = verify.verify_outcome_index(self.root)
         rev = [self.project.revision(note)]
         matched = verify.match_verify_outcome(idx, '.memvane/wiki/concepts/alpha.md', self.card_sha('concepts/alpha.md'), rev)
         self.assertEqual((matched['verdict'], matched['result']), ('fail', 'kept'))
-        different_sha = hashlib.sha256(b'different card bytes').hexdigest()
-        self.assertIsNone(verify.match_verify_outcome(idx, '.memvane/wiki/concepts/alpha.md', different_sha, rev))
+        card.write_text(card.read_text(encoding='utf-8') + '\nHuman edit.\n', encoding='utf-8')
+        changed = verify.match_verify_outcome(
+            idx, '.memvane/wiki/concepts/alpha.md', self.card_sha('concepts/alpha.md'), rev,
+        )
+        self.assertEqual(changed['result'], 'current_history_missing')
+        self.assertIsNone(changed['verdict'])
 
     def machine_card_text(self, title: str, sources=(), *, status: str = 'generated',
                           raw_revisions: list[str] | None = None, extra_tail: str = '') -> str:
@@ -146,7 +149,7 @@ class AutoWikiMaintenanceTests(FixtureCase):
         self.assertEqual(supersession.citation(text + '\nManual note.\n', same, current), supersession.PROTECTED)
 
     def test_dropped_narrows_to_requeue_exhausted_durable_cap_and_non_verdict_recovery(self):
-        # 1. Real dead-claim exhaustion -> dropped/requeue_exhausted + durable cap proof across 31d retention.
+        # Dead claims without a provider entry close with a durable reason.
         card = self.compile_card('exhausted', 'Exhausted source.\n')
         dead_pid = 999_991
         with mock.patch.dict(os.environ, {'QMD_FORCE_DEAD_PIDS': str(dead_pid)}):
@@ -155,22 +158,23 @@ class AutoWikiMaintenanceTests(FixtureCase):
                     store.recover_dead_claims('verify')
                     batch = store.claim_verify_batch(dead_pid, f'tok-{attempt}', budget=5)
                     self.assertEqual(len(batch['claimed']), 1)
-            FakeEngines({'verify': PASS}).install(self)
+            unused = FakeEngines({'verify': PASS}).install(self)
             verify.run(self.root, self.config, self.config['compile'])
         counts = worker.reload_unreviewed_cards(self.root, self.config)
-        self.assertEqual((counts['halted'], counts['reviewed'], counts['queued']), (1, 0, 0))
+        self.assertEqual((counts['halted'], counts['reviewed'], counts['queued']), (0, 1, 0))
         # Prune verify_jobs after 31 days: durable proof still prevents retry-cap reset!
         with pipeline.open_pipeline(self.root) as store:
             self.assertEqual(store.prune_terminal(time.time_ns() + 31 * DAY_NS)['verifyJobs'], 1)
         counts_after = worker.reload_unreviewed_cards(self.root, self.config)
-        self.assertEqual((counts_after['halted'], counts_after['reviewed'], counts_after['queued']), (1, 0, 0))
+        self.assertEqual((counts_after['halted'], counts_after['reviewed'], counts_after['queued']), (0, 1, 0))
         idx = verify.verify_outcome_index(self.root)
         matched = verify.match_verify_outcome(
             idx, '.memvane/wiki/concepts/exhausted.md', self.card_sha('concepts/exhausted.md'),
             [self.project.revision(self.root / 'docs/exhausted.md')],
         )
         self.assertEqual((matched['jobState'], matched['jobReason'], matched['result']),
-                         ('dropped', 'requeue_exhausted', 'requeue_exhausted'))
+                         ('done', 'review_no_unreturned_entry', 'review_no_unreturned_entry'))
+        self.assertEqual(unused.calls, [])
         self.assertTrue(card.exists())
 
         # 2. Non-verdict skip (source_folder_excluded) recovers automatically once skipPaths opens.
@@ -205,7 +209,7 @@ class AutoWikiMaintenanceTests(FixtureCase):
             self.assertEqual(len(open_jobs), 1)
             store.drop_jobs('verify', [open_jobs[0]['jobId']], 'transient_non_verdict')
         c_other = worker.reload_unreviewed_cards(self.root, self.config)
-        self.assertEqual((c_other['queued'], c_other['halted'], c_other['reviewed']), (1, 1, 0))
+        self.assertEqual((c_other['queued'], c_other['halted'], c_other['reviewed']), (1, 0, 1))
         self.assertTrue(other_card.exists())
 
     def test_selected_execution_revives_staged_dedup_pairs_without_lifecycle_request(self):
