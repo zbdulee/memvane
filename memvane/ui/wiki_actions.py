@@ -58,6 +58,11 @@ def _live_reverify_outcome(root, rel, parsed, card_sha):
     return _revision_outcome(index, rel, parsed, card_sha)
 
 
+def _history_gap(outcome):
+    return bool(outcome and outcome.get('result') == 'current_history_missing'
+                and outcome.get('jobState') not in _OPEN_JOB_STATES)
+
+
 def _single_preview(target_id, rel, action, home):
     target = _target(target_id, action, home)
     root = target['targetRoot']
@@ -80,6 +85,8 @@ def _single_preview(target_id, rel, action, home):
             raise TargetError('wiki_action_preview_changed', 409)
         seal['legacyReverify'] = True
         warning = _LEGACY_REVERIFY_WARNING
+    if action == 'reverify' and _history_gap(outcome):
+        seal['currentHistoryMissing'] = True
     preview = {
         'status': 'preview',
         'action': action,
@@ -128,14 +135,17 @@ def apply_wiki_action(target_id, rel, preview_sha256, action, *, home=None):
     if preview['previewSha256'] != preview_sha256:
         return rejected
 
-    def check_legacy_approval():
+    gap = action == 'reverify' and _history_gap(preview['verifyOutcome'])
+
+    def check_history_approval():
         # The writer checks the approved card and source bytes in this transaction.
         # Recheck the ledger in case another worker settled a review after the preview.
         outcome = _live_reverify_outcome(root, preview['rel'], parsed, approval[0])
-        if not wiki_adapters.legacy_reverify_unqueued(outcome):
+        valid = _history_gap(outcome) if gap else wiki_adapters.legacy_reverify_unqueued(outcome)
+        if not valid:
             raise TargetError('wiki_action_preview_changed', 409)
 
-    options = {'before_insert': check_legacy_approval} if preview['warning'] else {}
+    options = {'before_insert': check_history_approval} if gap or preview['warning'] else {}
     try:
         result = _enqueue(action, root, settings.load_project_config(str(root)),
                           preview['targetPath'], approval, **options)

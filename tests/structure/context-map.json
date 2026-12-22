@@ -48,6 +48,7 @@
     "memvane/learning/context_learning/teacher_stream.py": {"context": "learning", "layer": "adapter", "pinned": false},
     "memvane/learning/wiki_card_budget_rules.py": {"context": "learning", "layer": "domain", "pinned": false},
     "memvane/sync/view_ingest.py": {"context": "sync", "layer": "adapter", "pinned": false},
+    "memvane/wiki/compile/ledger_upgrade.py": {"context": "wiki/compile", "layer": "adapter", "pinned": false},
     "memvane/wiki/compile/job_extraction.py": {"context": "wiki/compile", "layer": "adapter", "pinned": false},
     "memvane/wiki/compile/job_source.py": {"context": "wiki/compile", "layer": "adapter", "pinned": false},
     "memvane/ui/__init__.py": {"context": "ui", "layer": "adapter", "pinned": false},
@@ -2259,6 +2260,16 @@
       "pinned": false
     },
     "memvane/wiki/pipeline/review_reload.py": {
+      "context": "wiki/pipeline",
+      "layer": "adapter",
+      "pinned": false
+    },
+    "memvane/wiki/pipeline/image_history.py": {
+      "context": "wiki/pipeline",
+      "layer": "adapter",
+      "pinned": false
+    },
+    "memvane/wiki/pipeline/review_recovery.py": {
       "context": "wiki/pipeline",
       "layer": "adapter",
       "pinned": false

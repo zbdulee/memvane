@@ -78,6 +78,57 @@ values = json.loads(VALUES)
 pipeline.queue_dedup_pairs(Path(values['root']), values['pairs'])
 print(json.dumps({'source': pipeline.__file__, 'queued': len(pipeline.dedup_queue(Path(values['root'])))}))
 """
+_RELEASED_PUBLISH = """
+import json
+from pathlib import Path
+from memvane.wiki.pipeline import api as pipeline
+values = json.loads(VALUES)
+root = Path(values['root'])
+result = pipeline.publish_card(root, root / '.memvane/wiki', values['rel'], values['text'],
+                               generation={'targetPath': '.memvane/wiki/' + values['rel'],
+                                           'action': 'created', 'status': 'generated'})
+print(json.dumps({'source': pipeline.__file__, 'state': result.state}))
+"""
+_RELEASED_MERGE_BOUNDARY = """
+import json
+from unittest import mock
+from memvane.wiki.dedup import wiki_dedup_resolve as resolver, wiki_dedup_review as review
+from memvane.wiki.engines import api as engines
+from memvane.wiki.pipeline import api as pipeline
+values = json.loads(VALUES)
+calls = []
+
+class Stop(BaseException):
+    pass
+
+def paid(*args):
+    calls.append('dedup')
+    return values['answer'], None, 0
+
+save = resolver.save_review_checkpoint
+def checkpoint(root, key, base, proof):
+    if proof['stage'] == values['phase']:
+        raise Stop()
+    return save(root, key, base, proof)
+
+def finish(*args, **kwargs):
+    raise Stop()
+
+with mock.patch.object(engines, 'run_extractor', side_effect=paid), \\
+        mock.patch.object(resolver, 'save_review_checkpoint', side_effect=checkpoint), \\
+        mock.patch('memvane.runtime.api.request', return_value={'status': 'queued'}):
+    try:
+        if values['phase'] == 'finish':
+            with mock.patch.object(pipeline, 'finish_dedup_pair', side_effect=finish):
+                review.run(values['root'])
+        else:
+            review.run(values['root'])
+    except Stop:
+        pass
+    else:
+        raise AssertionError('dedup did not reach the requested boundary')
+print(json.dumps({'source': review.__file__, 'calls': calls}))
+"""
 
 
 @lru_cache(maxsize=1)
@@ -112,14 +163,14 @@ class DedupVerdictRecovery(FixtureCase):
         engines.set_extractor_cli('claude', phase='semanticDedup', home=self.home)
         self.seq = 0
 
-    def _setup_project(self, *, install_char='a', alpha_body=None, beta_body=None, queue=True):
+    def _setup_project(self, *, install_char='a', alpha_body=None, beta_body=None, queue=True, released=False):
         self.seq += 1
         self.project = make_project(self.home, name=f'dedup-{self.seq}', dirname=f'dedup-{self.seq}', git=True)
         self.root = self.project.root.resolve()
         self.wiki = self.root / '.memvane/wiki'
         self.wiki.mkdir(parents=True, exist_ok=True)
-        self.alpha = self._publish_generated_card('alpha', alpha_body or 'Alpha primary source text.')
-        self.beta = self._publish_generated_card('beta', beta_body or 'Beta secondary source text.')
+        self.alpha = self._publish_generated_card('alpha', alpha_body or 'Alpha primary source text.', released=released)
+        self.beta = self._publish_generated_card('beta', beta_body or 'Beta secondary source text.', released=released)
         self.project.commit('initial sources and generated cards')
         build_install(self, self.project, install_id=install_char * 32)
         self.bound = workspace.selected(self.root)
@@ -130,7 +181,7 @@ class DedupVerdictRecovery(FixtureCase):
         if queue:
             pipeline.queue_dedup_pairs(self.root, [{'pageA': self.pair_a, 'pageB': self.pair_b, 'score': 0.95}])
 
-    def _publish_generated_card(self, name: str, source_text: str):
+    def _publish_generated_card(self, name: str, source_text: str, *, released=False):
         note = self.project.write_note(f'docs/{name}.md', source_text)
         revision = self.project.revision(note)
         rev_line = card.dump_source_revisions([revision])[0]
@@ -143,7 +194,43 @@ class DedupVerdictRecovery(FixtureCase):
             + AUTO_START_TEMPLATE.format(source_hash=source_hash)
             + f'\n{name.title()} unique fact: {name}-token.\n<!-- qmd:auto:end -->\n'
         )
-        return self.project.publish_card_text(f'concepts/{name}.md', text)
+        rel = f'concepts/{name}.md'
+        if released:
+            out = _run_release({'root': str(self.root), 'rel': rel, 'text': text}, _RELEASED_PUBLISH)
+            self.assertEqual(out['state'], 'published')
+            return self.wiki / rel
+        return self.project.publish_card_text(rel, text)
+
+    def test_h09_p09_tagged_merge_resumes_each_saved_boundary_without_rejudging(self):
+        import time
+        from memvane.wiki.pipeline.types import DAY_NS
+
+        for index, phase in enumerate(('keeper_publishing', 'keeper_published', 'loser_archived', 'finish')):
+            with self.subTest(phase=phase):
+                self._setup_project(install_char='5678'[index], queue=False, released=True)
+                args = {'root': str(self.root), 'pairs': [{'pageA': self.pair_a, 'pageB': self.pair_b, 'score': 0.95}]}
+                self.assertEqual(_run_release(args, _RELEASED_QUEUE)['queued'], 1)
+                original = self.alpha.read_bytes()
+                out = _run_release({'root': str(self.root), 'phase': phase, 'answer': DUPLICATE},
+                                   _RELEASED_MERGE_BOUNDARY)
+                self.assertEqual(out['calls'], ['dedup'])
+                landed = self.alpha.read_bytes()
+                self.assertEqual(landed == original, phase == 'keeper_publishing')
+                self.assertEqual(self.beta.exists(), phase in ('keeper_publishing', 'keeper_published'))
+                fake = FakeEngines({'dedup': DUPLICATE}).install(self)
+                self._service_once()
+                self.assertIn(b'beta-token', self.alpha.read_bytes())
+                if landed != original:
+                    self.assertEqual(self.alpha.read_bytes(), landed)
+                self.assertFalse(self.beta.exists())
+                self.assertEqual(pipeline.dedup_queue(self.root), [])
+                with pipeline.open_pipeline(self.root) as store:
+                    store.prune_terminal(time.time_ns() + 31 * DAY_NS)
+                    store.prune_audit(time.time_ns() + 31 * DAY_NS)
+                self._service_once()
+                self.assertEqual(self._dedup_calls(fake), 0)
+                self.assertEqual(len(list((self.root / '.memvane/compile/dedup-recovery').glob('*.md'))), 1)
+                self.assertEqual(pipeline.dedup_queue(self.root), [])
 
     def _service_once(self):
         """Drive the real external automatic entry point (``compile.api.run``) in process."""

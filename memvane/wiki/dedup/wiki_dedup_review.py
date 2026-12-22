@@ -177,6 +177,22 @@ def _pair_entry(row: dict) -> dict:
     }
 
 
+def recover_published_merges(cwd):
+    """Resume stored keeper work before opening any fresh comparison."""
+    context = review_context(cwd)
+    if context is None:
+        return
+    root, wiki, folder, bound, compile_cfg = context
+    for row in pipeline.dedup_queue(root):
+        entry = _pair_entry(row)
+        checkpoint = entry['_review']
+        if isinstance(checkpoint, dict) and checkpoint.get('stage') in ('keeper_publishing', 'keeper_published'):
+            _, _, result = review_pair(root, wiki, folder, bound, compile_cfg, entry, [], time.monotonic() + 6)
+            if result is not None and finishable(wiki, entry, result):
+                # Rule 3: the checkpoint is durable, so a lost pair close only repeats settlement.
+                _finish_pair(root, entry['pairKey'])
+
+
 def _finish_pair(root: Path, pair_key: str) -> bool:
     try:
         return bool(pipeline.finish_dedup_pair(root, pair_key))

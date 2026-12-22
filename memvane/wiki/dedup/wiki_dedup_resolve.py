@@ -117,6 +117,7 @@ def _publish_keeper(root: Path, wiki_root: Path, keeper: Path, raw: bytes, rewri
             root, wiki_root, keeper.relative_to(wiki_root), rewritten,
             expected_target_sha=hashlib.sha256(raw).hexdigest(),
             tx_id=tx_id, lock_context=nullcontext,
+            transition={'role': 'dedup_keeper', 'sourceRevisions': cards.card_revisions(rewritten)},
         )
     except (OSError, ValueError, sqlite3.Error):
         # 1번 기준: 이름표를 옮기지 못하면 loser를 지우지 않는다(원장 busy 포함).

@@ -347,6 +347,10 @@ class VerifyQueueMixin:
             if updated and automated:
                 # Rule 1: receipt and audit must follow only a successful queue CAS.
                 settle_followup(cur, row['target_path'], job_id, payload, state, reason, now)
+            elif updated and payload.get('_reviewRecovery') and state in TERMINAL_STATES:
+                from memvane.wiki.pipeline.review_recovery import finish_recovery_review
+                # Rule 1: the consumed recovery and the original claim close together.
+                finish_recovery_review(cur, row['target_path'], job_id, payload, state, reason, now)
             elif updated and reason == 'regeneration_first_review_exhausted':
                 # Rule 1: keep the spent single-entry proof and reason with the terminal row.
                 stop_regeneration_first_review(cur, row['target_path'], job_id, payload, now)

@@ -1484,6 +1484,9 @@ def _run_verify_pass(
     """
     try:
         report = wiki_verify.run(root, config, compile_cfg, produced_targets=produced_targets or [])
+        if isinstance(report, dict) and report.get('reviewRecoveryPending'):
+            from memvane.wiki.compile.ledger_upgrade import queue_recovered_reviews
+            queue_recovered_reviews(root, config, report)
         # After the reviews: superseded cards retire once their source's rewritten cards passed.
         supersession.settle(root)
         return report if isinstance(report, dict) else {}
@@ -1576,9 +1579,13 @@ def main():
 
 
 def _print_busy_report(root):
+    from memvane.wiki.compile.ledger_upgrade import upgrade_needed
     queue = qmd_config.ledger(root, ct.SOURCE_QUEUE)
     if queue is not None:
-        print(json.dumps(_busy_report(root, queue), ensure_ascii=False))
+        report = _busy_report(root, queue)
+        if upgrade_needed(root):
+            report.update(reason='upgrade_owner_active', wakeAfterSeconds=RUN_LOCK_BUSY_RETRY_SECS)
+        print(json.dumps(report, ensure_ascii=False))
 
 
 def _main():
@@ -1636,19 +1643,24 @@ def _main():
         if selected_route is not None:
             from memvane.diagnostics import api as event_log
             event_log.bind(decision=selected_route[0], host='worker')
-        migrated = migrate_v1_state(root, config)
+        migrated = _upgrade_wiki_ledger(root, config, selected_route)
         if migrated is not True:
             # 1.x state stays until a pass can import it; nothing is claimed before. The
             # selected wake reads the backlog and keeps the project pending while 1.x files remain.
-            if args.json:
-                print(json.dumps({'processed': 0, 'remaining': 0, 'migration': migrated}, ensure_ascii=False))
-            return 0
+            from memvane.wiki.compile.ledger_upgrade import print_upgrade_result
+            return print_upgrade_result(args, migrated)
         reload = reload_unreviewed_cards(root, config, selected_route=selected_route)
         if reload is not None and reload.get('recoveryPending'):
             return _unrecovered_pass(args)
         return _main_locked(args, root, config, compile_cfg, queue, selected_route, recovered=True)
     finally:
         os.close(run_lock)
+
+
+def _upgrade_wiki_ledger(root, config, selected_route):
+    from memvane.wiki.compile.ledger_upgrade import complete_upgrade
+
+    return complete_upgrade(root, config, selected_route, migrate_v1_state, _recover_discard_intents_pass)
 
 
 def migrate_v1_state(root: Path, config: dict):

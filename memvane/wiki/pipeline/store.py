@@ -14,8 +14,9 @@ import time
 import uuid
 
 from memvane.kernel.errors import _query_only_uri
-from memvane.wiki.pipeline.decisions import DecisionLedgerMixin, insert_generation, remember_card_image
+from memvane.wiki.pipeline.decisions import DecisionLedgerMixin, insert_generation
 from memvane.wiki.pipeline.discard_exchange import DiscardExchangeMixin
+from memvane.wiki.pipeline.image_history import ImageHistoryMixin, finish_publish_image
 from memvane.wiki.pipeline.source_results import SourceResultsMixin
 from memvane.wiki.pipeline.retention import RetentionMixin
 from memvane.wiki.pipeline.queues import JobQueueMixin
@@ -99,7 +100,7 @@ def _loads(raw: str | None, default: object = None) -> object:
     return json.loads(raw)
 
 
-class PipelineStore(SourceResultsMixin, DecisionLedgerMixin, DiscardExchangeMixin, JobQueueMixin, VerifyQueueMixin, RetentionMixin):
+class PipelineStore(ImageHistoryMixin, SourceResultsMixin, DecisionLedgerMixin, DiscardExchangeMixin, JobQueueMixin, VerifyQueueMixin, RetentionMixin):
     """Transactional handle over ``wiki-pipeline.sqlite3``."""
 
     def __init__(self, db_path: Path, *, readonly: bool = False,
@@ -607,25 +608,27 @@ class PipelineStore(SourceResultsMixin, DecisionLedgerMixin, DiscardExchangeMixi
 
     def begin_publish_txn(self, target_path: str, temp_name: str, temp_ino: int, temp_sha: str, *,
                           expected_target_sha: str | None = None,
-                          tx_id: str | None = None, generation: dict | None = None) -> str:
+                          tx_id: str | None = None, generation: dict | None = None,
+                          transition: dict | None = None) -> str:
         """Record an intended publish; ``generation`` is appended to ``card_generations``
         only when the card actually lands (``published`` or ``published_user_edited``)."""
         resolved_id = tx_id or uuid.uuid4().hex
         now = time.time_ns()
+        intent = generation if transition is None else {'generation': generation, 'transition': transition}
         with self._write_tx() as cur:
             cur.execute(
                 'INSERT INTO publish_txns(tx_id, target_path, temp_name, temp_ino, temp_sha, '
                 'expected_target_sha, generation_json, state, created_ns, updated_ns) '
                 'VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                 (resolved_id, target_path, temp_name, int(temp_ino), temp_sha,
-                 expected_target_sha, _dumps(generation) if generation is not None else None,
+                 expected_target_sha, _dumps(intent) if intent is not None else None,
                  'publishing', now, now),
             )
         return resolved_id
 
     def finish_publish_txn(self, tx_id: str, state: str, *, audit_kind: str | None = None,
                            audit_payload: dict | None = None,
-                           card_image: tuple[str, int | None] | None = None) -> bool:
+                           card_image: tuple[str, int | None] | None = None, no_op=False) -> bool:
         now = time.time_ns()
         with self._write_tx() as cur:
             cur.execute(
@@ -634,16 +637,7 @@ class PipelineStore(SourceResultsMixin, DecisionLedgerMixin, DiscardExchangeMixi
             )
             changed = cur.rowcount > 0
             if changed and state in ('published', 'published_user_edited'):
-                row = cur.execute(
-                    'SELECT tx_id, generation_json, target_path, temp_sha, temp_ino, expected_target_sha '
-                    'FROM publish_txns WHERE tx_id = ?',
-                    (tx_id,),
-                ).fetchone()
-                generation = _loads(row['generation_json'], None) if row else None
-                if isinstance(generation, dict):
-                    insert_generation(cur, generation, 'publish:' + tx_id, now)
-                if state == 'published' and row is not None and card_image is not None:
-                    remember_card_image(cur, card_image, row, now)
+                finish_publish_image(self, cur, tx_id, state, card_image, no_op, now)
             if changed and audit_kind is not None:
                 if audit_kind not in AUDIT_KINDS:
                     raise PipelineError(f'invalid_audit_kind:{audit_kind}')

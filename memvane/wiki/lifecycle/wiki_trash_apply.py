@@ -516,10 +516,12 @@ def settle_permanent_deletions(root, wiki_root, *, now=None):
                     or item.get('targetPath') in restore_targets or time.monotonic() >= deadline):
                 return False, None
             try:
-                candidate = store.permanent_deletion_candidate(root, wiki_root, receipts[key], item['revisions'])
-                revisions = item['revisions'] if item['retirement']['reason'] == 'source_deleted' else ()
-                if candidate != {k: v for k, v in item.items() if k not in ('gitIdentity', 'absenceBlocked')}:
+                # Trash binds the exact generation and image at removal. A subsequent
+                # life at this path cannot replace that receipt's generation.
+                observed = store.card_recovery_state(root, wiki_root, item['targetPath'])
+                if observed['currentSha256'] is not None or any(observed['openIntents'].values()):
                     return False, None
+                revisions = item['revisions'] if item['retirement']['reason'] == 'source_deleted' else ()
                 return _absence_sweep(root, item['targetPath'], revisions, item['gitIdentity'], deadline,
                                       blocked=item.get('absenceBlocked'))
             except (KeyError, OSError, ValueError, GitUnavailable):
