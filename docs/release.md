@@ -56,73 +56,51 @@ User-visible changes:
 - The wiki extraction prompt asks the model not to follow instructions
   written inside a source document and to put the conclusion or current
   value in the first sentence of the summary. It allows an absence statement
-  only as "this document does not state it", to mark the scope of a summary
-  of a complete source, and asks for none when the source is truncated. The
-  review and duplicate-check prompts ask the model to treat their input as
-  data, not as instructions.
+  only as "this document does not state it" for a complete source, and asks
+  for none when the source is truncated. The review and duplicate-check
+  prompts ask the model to treat their input as data, not as instructions.
 - The account-wide Selector takes over new project labels on its own
   schedule and trains to completion. A project whose learning namespace has
-  an unsettled renewal sits out that pass while the other projects train, and
-  the next scan is still scheduled.
+  an unsettled renewal sits out that pass while the other projects train.
 - When no model is configured for Hermes wiki generation, MemVane passes the
-  provider and model of the active Hermes profile when it can read a valid
-  pair that it can use. When the profile is missing or unreadable, names no
-  model, or names a route MemVane cannot pass, Hermes uses its default model
-  and the reason is logged. The activation question names the generation
-  model when its name is known, and otherwise says "Hermes 프로필 모델" or
-  "Hermes 기본 모델".
+  provider and model of the active Hermes profile. When it cannot get a valid
+  provider and model pair from the profile, Hermes uses its default model and
+  the reason is logged. The activation question names the generation model
+  when its name is known. See [settings](settings.md).
 - The dashboard's hidden-checkout toggle states when a missing main checkout
   is unregistered (24 hours after it first disappears, after two observations
   at least 60 seconds apart) and when its index is cleaned up.
-- The wiki ledger records each card's life. A publish of a new generation
-  starts a life. A review publish, a replacement whose previous image matches
-  the life, and an inode repin are transitions inside the same life, and a
-  replacement whose previous image does not match records nothing. Deletion
-  and duplicate merge end a life. Where a life is proved, a new life at the
-  same path does not reuse an earlier life's review verdict. A life with too
-  little history to prove is marked ambiguous, and its review evidence is
-  matched by card bytes and source revision instead of by life.
-- A review whose job ended without a returned answer gets one correction
-  review, or closes with a recorded reason: `review_no_unreturned_entry` when
-  its receipts show no unreturned entry, and `review_unreturned_entry_unproved`
-  when a remaining receipt can neither prove nor rule one out. It does not
-  stay deferred with the same input on the next pass.
-- A review whose CLI is missing waits with no paid call and resumes when the
-  engine environment changes.
+- The wiki ledger records each card's life and the image transitions inside
+  it. A new life at a path whose earlier life is proved does not reuse that
+  life's review verdict. A review whose job ended without a returned answer
+  gets one correction review or closes with a recorded reason, and does not
+  stay deferred with the same input on the next pass. A review whose CLI is
+  missing waits with no paid call until the engine environment changes. The
+  ledger rules are in the [wiki pipeline README](../memvane/wiki/pipeline/README.md).
 
 Upgrade notes:
 
 - The prompt change queues no new extraction, review or duplicate check. A
-  waiting automatic re-review that stored its input runs once with the new
-  prompt when the earlier release's template renders the stored prompt from
-  the current card and sources and every other stored field matches.
-  Otherwise it stops before any paid call.
+  waiting automatic re-review whose stored input differs only by the prompt
+  template runs once with the new prompt; otherwise it stops before any paid
+  call.
 - A learning namespace that recorded an earlier install or plugin cache is
-  rebound to the current selection and returns to account-wide training when
-  the renewal proves the approval source and the current official selection.
-  The renewal updates only the code, install and adapter paths and the derived
-  digests of the official default learning profile, and keeps its permissions
-  byte for byte. A renewal that needs the owner's approval again (a binding,
-  permission or policy change, previous bundle bytes outside the official
-  cache exception, or learning turned off) keeps the previous pair, records
-  `renewal_reapproval_required` and leaves the namespace out of training.
-  Setting the configuration back does not renew it in the same version; the
-  owner's setup or the next plugin version does. Manual, custom,
-  explicit-teacher, opted-out and expired approvals are not renewed
-  automatically.
-- On the first pass after the update the wiki compile owner first recovers
-  interrupted publishes, discards, deletions and duplicate merges. When a
-  publish or deletion cannot be recovered yet, it closes the pass with
-  `card_recovery_pending` and retries on the next pass. While a 1.1.17 owner,
-  adapter or CLI still holds the provider fence, the upgrade waits
-  (`upgrade_owner_active`) and converts, prunes and queues nothing.
-- The compile owner then reads the card images in batches of 128 under the
-  exclusive fence and adds a card-life record for each card that has a 1.1.17
-  publish record, chaining its published transactions to the current image.
-  A card whose transactions do not chain gets an ambiguous retained life with
-  no review history. Queues and earlier verdicts are not rewritten. Until the
-  completion marker commits, reads do not use converted evidence and retention
-  skips the converted range. No manual step is needed.
+  renewed to the current official default learning profile with its existing
+  permissions, when the renewal can prove it. A renewal that needs the
+  owner's approval is recorded as `renewal_reapproval_required` and that
+  namespace stays out of training until the owner's setup or the next plugin
+  version. A renewal stopped while learning is turned off gets its previous
+  pair back, and turning learning on again in the same version renews it.
+  The conditions are in the [learning README](../memvane/learning/README.md).
+- On the first pass after the update the wiki compile owner recovers
+  interrupted card work and then converts the 1.1.17 card images that have
+  publish evidence and no card-life record yet, in batches under an exclusive
+  fence.
+  The pass reports `upgrade_owner_active` while a 1.1.17 owner or provider
+  still holds the fence, and `card_recovery_pending` while a publish or
+  deletion cannot be recovered yet; both retry on the next pass. The image
+  conversion does not rewrite queues or earlier verdicts. No manual step is
+  needed.
 - Installations with older hooks or workers still running after the update are unsupported.
 
 Known limitations:
@@ -136,27 +114,23 @@ Known limitations:
 - A process stopped after a paid review response and before the verdict is
   saved can make one more call. A rerun after the CLI rejects the effort
   option can discard one paid response.
-- While a newer version owns a renewal, the account-wide Selector repeats an
-  empty pass every three hours, with no paid call and no trainer.
-- A sweep target namespace with no renewal verdict pulls the account-wide
-  Selector's next check to the current time on every timer tick.
-- An open job of a namespace with an unsettled renewal that holds the
-  account-wide due time can delay another namespace's next scan by up to a
-  day.
-- A batch that finishes training for other projects waits as
-  `apply_deferred`, without changing the active model, while an open apply
-  journal belongs to a namespace with an unsettled renewal. It applies after
-  that renewal settles.
+- The account-wide Selector's schedule has open edges: while a newer version
+  owns a renewal it repeats an empty pass every three hours (no paid call, no
+  trainer); a sweep target with no renewal verdict can pull the next check
+  to the current time on timer ticks; an open job of an unsettled namespace
+  can delay another namespace's next scan by up to a day. A batch trained
+  for other projects waits as `apply_deferred` while an apply journal of an
+  unsettled namespace is open, and checks its contributors again before it
+  applies. See [ROADMAP](ROADMAP.md#전역-selector-일정의-남은-경계).
 - A Hermes profile `config.yaml` that is a symbolic link is refused, and
   generation uses the Hermes default model.
 - A review job resumed after an engine environment change has no cap on
   paid re-entries when its claim keeps dying.
-- A review receipt removed by terminal retention (`TERMINAL_RETENTION_NS`)
-  is settled as `review_no_unreturned_entry`, and a transport-ended review of a
-  1.1.17 job is recorded with the same reason. An `unpaid_close` has no reason
-  of its own: a remaining receipt that leaves an entry unproved settles it as
-  `review_unreturned_entry_unproved`, and with no such receipt it goes on to
-  the ordinary unsettled classification.
+- Some closed reviews share a settlement reason across different causes. A
+  review whose receipts terminal retention (`TERMINAL_RETENTION_NS`) removed
+  and a transport-ended review of a 1.1.17 job can both close as
+  `review_no_unreturned_entry`, which means no unreturned entry was found,
+  not that none happened.
 - Retained card-life transition and lineage rows accumulate with no pruning,
   and an old life's receipts stay unsettled while a new life at the same path
   is alive.
