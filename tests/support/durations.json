@@ -398,7 +398,7 @@
  "memvane/wiki/compile/tests/integration/test_published_retrieval.py": 21.1,
  "memvane/wiki/compile/tests/integration/test_retention_pass.py": 0.5,
  "memvane/wiki/compile/tests/integration/test_retrieval_overlay.py": 1.1,
- "memvane/wiki/compile/tests/integration/test_review_paid_rights.py": 32.7,
+ "memvane/wiki/compile/tests/integration/test_review_paid_rights.py": 54.9,
  "memvane/wiki/compile/tests/integration/test_review_reload.py": 14.8,
  "memvane/wiki/compile/tests/integration/test_review_settlement_causes.py": 10.7,
  "memvane/wiki/compile/tests/integration/test_selected_execution_queue.py": 0.7,

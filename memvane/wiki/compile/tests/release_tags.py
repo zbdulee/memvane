@@ -8,8 +8,10 @@ from __future__ import annotations
 from pathlib import Path
 import subprocess
 
-# The 1.1.6 tag can move. These fixtures exercise its original published writer.
-ARCHIVE_REVISIONS = {'v1.1.6': '6ee85d2bfb9241daa62644ae9343b4f9eb0e86b1'}
+# A tag can move, and a checkout can lack one. These fixtures exercise the original published writers.
+ARCHIVE_REVISIONS = {'v1.1.6': '6ee85d2bfb9241daa62644ae9343b4f9eb0e86b1',
+                     'v1.1.17': '037b2200b3e5545566695227d04b1f52f2dbf7a8',
+                     'v1.1.18': 'a097ef1d85f0bc0496ff5febd4d43a8ce4f60bae'}
 
 
 def archived_tag(repo, directory, tag):

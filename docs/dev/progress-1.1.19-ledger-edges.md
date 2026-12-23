@@ -259,7 +259,7 @@
 ## 시험 계획
 
 - 모든 칸은 job 수, 진입 기록 수, 사유, 남은 행 수로 단정하고 같은 입력의 pass를 두 번 더 돌린다.
-- E와 R 행은 `compile/tests/integration/test_review_paid_rights.py`에, 종결 사유와 C05·C06·X02는 `test_review_settlement_causes.py`에, P08 무효 출력은 `compile/tests/cells/test_wiki_ledger_history.py`에 둔다. 공통 fixture는 `compile/tests/ledger_fixture.py`다. 상태는 실제 T·R·N writer 자식 프로세스가 쓴다. R writer는 `archived_tag`에 `v1.1.18`을 넘긴다.
+- E와 R 행은 `compile/tests/integration/test_review_paid_rights.py`에, 종결 사유와 C05·C06·X02는 `test_review_settlement_causes.py`에, P08 무효 출력은 `compile/tests/cells/test_wiki_ledger_history.py`에 둔다. 공통 fixture는 `compile/tests/ledger_fixture.py`다. 상태는 실제 T·R·N writer 자식 프로세스가 쓴다. R writer는 `archived_tag`에 `v1.1.18`을 넘기고, 이 함수는 태그 대신 고정한 커밋을 풀어 태그가 없는 checkout에서도 돈다.
 - `tagged_image_history.py`의 `transport` mode는 `extractor_timeout`을 돌려주고, `returned-error-stop`은 영수증 커밋 직후, `unavailable-before-close`와 `unavailable-after-close`는 종결 커밋 전후에 종료한다. 답이나 오류를 돌려주는 mode도 진입을 기록해 유료 합계를 직접 단정한다.
 - X01~X04의 단계 격리는 `compile/tests/integration/test_owner_busy.py`에 둔다. C01~C04는 동작을 바꾸지 않아 기존 시험을 쓴다.
 - **임의 순서 시험.** 고정 seed로 환경 변경, CLI 부재, 진입 뒤 중단, 예약 전 중단, 반환 오류, 무과금 환급을 섞어 진입 4회 이하와 소진 뒤 새 재개 job 0건을 단정한다. transport 실패를 더한 순서는 16회 이하를 따로 단정하고, 두 상한에 닿는 고정 순서를 하나씩 둔다. 카드 부재, 수동 재검수, 보존 정리를 더한 순서에서는 환경을 세 번 바꾼 뒤 열린 job이 없고 판정이나 사유가 있음을 단정한다.
@@ -291,10 +291,10 @@
 | `_run_verify_pass` | `_main_locked` 3곳 | `test_wiki_ledger_history.py`, `test_superseded_revision.py`, `test_owner_busy.py`, `test_review_settlement_causes.py` |
 | `_print_busy_report` | `_main` | `test_wiki_ledger_history.py`, `test_owner_busy.py` |
 | `isolated_step`, `STEP_FAILED`, `_verify_diagnostic`(신규 모듈 `compile/verify_steps.py`) | `_run_verify_pass` 3곳. `_verify_diagnostic`은 `isolated_step` | 0. `_run_verify_pass` 경유 |
-| `consume_environment_wait`(신규) | `_insert_job` | 0. 삽입 지점 경유 |
+| `consume_environment_wait`(신규) | `_insert_job` → `_bind_review` | 0. 삽입 지점 경유 |
 | `close_retry`, `held_recovery`(신규) | `finish_verify_job` | 0. 실제 worker 경유 |
 | `settle_superseded_recoveries`(신규) | `resume_environment_reviews`, `claim_verify_batch` | 0. 실제 worker 경유 |
-| `wait_superseded`(신규) | `_promote_pruned_verify_verdicts` | 0. `prune_terminal` 경유 |
+| `wait_superseded`(신규) | `_promote_pruned_verify_verdicts` → `_is_spent_wait` | 0. `prune_terminal` 경유 |
 | `_is_halted_outcome` | `_generated_bucket`, `_closed_detail_key` | 0 |
 
 `verify` 큐에 행을 넣는 지점은 모두 `_insert_job`을 지난다. CGC의 호출부 5곳과 `rg "_insert_job\("`로 찾은 나머지를 합쳤다.
