@@ -38,17 +38,20 @@
 
 ## 1. 환경 재개의 유료 재진입 상한
 
-**재개.** `_queue_unsettled`가 대기 영수증 때문에 일반 검수 job을 넣는 트랜잭션에서 두 가지를 한다.
+**대기 영수증의 소비.** 일반 검수 job을 넣는 모든 트랜잭션이 같은 생애·입력의 대기 영수증을 소비한다. 자동 재개, 무과금 재등록, 수동 재검수를 가리지 않는다.
 
-- 대기 영수증을 소비한다. 같은 생애·proof의 `verify_verdict`와 `verify_proof` 중 `engineEnvironment`가 있는 행을 지우고, `verify_recheck`의 `initial_unpaid`는 `initial_resumed`로 바꾼다. `bind_first_review`의 결속 성공 여부와 무관하다.
-- 새 job payload에 `_environmentResume: true`를 쓴다. 영수증에는 표지를 두지 않는다.
+- 같은 생애·proof의 `verify_verdict`와 `verify_proof` 중 `engineEnvironment`가 있고 판정이 없는 행을 지운다. 저장된 통과 판정도 같은 필드를 가질 수 있어 판정이 있는 행은 남긴다.
+- `verify_recheck`의 `initial_unpaid`는 `initial_resumed`로 바꾼다. `bind_first_review`의 결속 성공 여부와 무관하다. 결속이 두 영수증을 읽으므로 소비는 결속 뒤에 한다.
+- 소비는 `_insert_job` 한 곳에서 한다. 모든 삽입 지점이 이 함수를 지난다(「CGC 영향」의 삽입 지점 표).
+- 새 job이 CLI 부재로 닫히면 새 대기 영수증을 쓴다. 그래서 소비가 대기를 잃게 하지 않는다.
 
-**재개권 소진.** 같은 생애·입력의 일반 검수 job 중 `_environmentResume`가 있는 job이 하나 이상이고, 진입 증거가 있는 job이 하나 이상이면 소진이다. 두 job은 달라도 된다. 자동 등록과 수동 재검수를 모두 세고 보정·자동 재검수 job은 뺀다. 이 판정은 두 곳에서 쓴다.
+**재개.** `_queue_unsettled`가 대기 영수증 때문에 넣는 job에만 `_environmentResume: true`를 쓴다. 수동 재검수와 무과금 재등록에는 표지가 없다. 영수증에는 표지를 두지 않는다.
 
-- `finish_verify_job`이 CLI 부재로 일반 검수를 닫을 때. 소진이면 `engineEnvironment` 없는 `requeue_exhausted`를 쓰고, 아니면 대기 영수증을 쓴다.
-- `_classify_payload`가 대기 영수증을 보고 `queue`를 내기 직전. 소진이면 `halted`로 바꿔 증거 규칙(2절)을 적용한다.
+**보존 정리의 승격.** `_promote_pruned_verify_verdicts`는 종결 job을 지우기 전에 판정과 대기를 영수증으로 옮긴다. 같은 target·proof·생애에 더 새로운 검수 job이 하나라도 있으면 대기 영수증은 옮기지 않는다. 새 job의 상태는 따지지 않으며, 같은 정리에서 함께 지워지는 job도 센다. 새 job이 그 대기를 이미 소비했기 때문이다. 판정의 승격 조건은 그대로다.
 
-종결 때 확정하는 이유는 대기가 보존 기한보다 길어질 수 있어서다. 그동안 job 행이 사라지면 진입 여부를 다시 판정할 수 없다.
+**재개권 소진.** 같은 생애·입력의 일반 검수 job 중 `_environmentResume`가 있는 job이 하나 이상이고, 진입 증거가 있는 job이 하나 이상이면 소진이다. 두 job은 달라도 된다. 자동 등록과 수동 재검수를 모두 세고 보정·자동 재검수 job은 뺀다.
+
+판정은 `finish_verify_job`이 CLI 부재로 일반 검수를 닫을 때 한 번 한다. 소진이면 `engineEnvironment` 없는 `requeue_exhausted`를 쓰고, 아니면 대기 영수증을 쓴다. 대기 영수증이 있다는 것은 재개권이 남았다는 뜻이고, 재개 직전에 다시 판정하지 않는다. 열린 job이 있는 동안에는 대기 영수증이 없으므로 대기 중에 소진되는 경우가 없다. 종결 때 확정하는 다른 이유는 대기가 보존 기한보다 길어질 수 있어서다. 그동안 job 행이 사라지면 진입 여부를 다시 판정할 수 없다.
 
 | 일반 검수 job의 종결 | 소진 아님 | 소진 |
 |---|---|---|
@@ -66,11 +69,21 @@
 
 **반복하지 않는 이유.** 자동으로 일반 검수를 여는 길은 셋이다.
 
-1. 환경 재개는 대기 영수증을 하나 소비하고 표지를 남긴다. 그 뒤 생애·입력에 진입이 생기면 소진이라 대기 영수증이 재개를 열지 못한다. 진입이 없는 재개는 매번 환경 변경 하나를 쓰고 호출은 0이다.
+1. 환경 재개는 대기 영수증을 하나 소비하고 표지를 남긴다. 그 뒤 생애·입력에 진입이 생기면 소진이라 새 대기 영수증이 생기지 않는다. 소비한 영수증은 보존 정리도 되살리지 않는다. 진입이 없는 재개는 매번 환경 변경 하나를 쓰고 호출은 0이다.
 2. 무과금 재등록은 카드나 원문이 사라졌다 돌아오는 외부 변화 하나를 쓴다. 입력이 그대로면 무과금 사유로 닫히지 않는다.
 3. 보정은 생애·입력마다 진입 1회다.
 
-환경 변경과 중단만 반복될 때 한 생애·입력의 진입은 첫 검수 2회, 재개 2회, 보정 1회로 최대 5회다. transport 실패는 job마다 기존 한도 4회를 따로 쓴다. 보존 정리가 옛 대기 job을 지우면서 `_promote_pruned_verify_verdicts`가 대기 영수증을 되살려도, 열려 있던 재개 job에 진입이 있으면 소진으로 판정한다(E19).
+**유료 상한.** 카드 부재, 수동 재검수, 보존 정리 없이 환경 변경과 실패만 반복될 때 한 생애·입력의 진입 수다. 엔진 하나 기준이며 가짜 provider로 실제 worker를 돌려 쟀다.
+
+| | 대기로 닫히는 첫 검수 | 재개 | 보정 | 합계 |
+|---|---|---|---|---|
+| transport 실패 없음 | 1 | 2 | 1 | 4 |
+| transport 실패 있음 | 7 | 8 | 1 | 16 |
+
+- 일반 job 하나의 상한은 transport가 없으면 2회, 있으면 8회다. transport 실패는 슬롯 계수를 0으로 되돌리고 네 번째에 job을 닫는다. 그래서 오류 1회와 transport 1회를 네 번 번갈아 8회가 된다.
+- 첫 검수가 슬롯이나 transport 한도를 다 쓰면 대기하지 않고 증거 규칙으로 닫힌다. 대기로 닫히는 job의 진입은 한도보다 1 적다.
+- 보정은 `single_entry`라 transport 실패도 1회로 닫힌다.
+- transport 재시도는 30초, 2분, 10분을 기다린다. 이 한도와 간격은 바꾸지 않는다.
 
 ### 보정이 진입 없이 닫힐 때
 
@@ -79,12 +92,13 @@
 | 보정 job의 종결 | 결과 |
 |---|---|
 | 진입 없이 CLI 부재 | 같은 job을 `deferred/requeue_exhausted`로 두고 관측 환경을 `_settlementRetry`에 남긴다. 환경이 바뀌면 `resume_environment_reviews`가 같은 job ID를 다시 큐에 넣는다. 보정 행과 키는 그대로다 |
-| 진입 없이 무과금 사유 또는 새 job에 대체됨 | 보정 행을 지운다. 카드가 돌아오면 남은 증거로 다시 판정한다 |
+| 진입 없이 무과금 사유 또는 새 job에 대체됨 | 보정 행을 지운다. 카드가 돌아오면 남은 증거로 다시 판정한다. 대체는 `resume_environment_reviews`와 `claim_verify_batch`가 각각 닫으므로 두 곳에서 같은 정산을 한다 |
 | 진입 뒤 판정 없이 무과금 사유 | `review_recovery_interrupted` |
 | claim 한도 | 현재대로 `requeue_exhausted`로 닫고 보정권을 쓴 것으로 본다 |
 
 기다림을 고른 이유는 교체 검수(`replace`)가 이미 같은 상태와 재개 경로를 쓰기 때문이다. 새 상태, 새 영수증, 새 wake 조건이 필요 없다. 사유로 닫으면 CLI를 잠시 못 찾은 카드가 유료 호출 없이 보정을 잃는다. 대기 중인 보정은 열린 job이라 자동 적재가 새 보정이나 일반 검수를 겹쳐 넣지 않는다. 새 생애의 job이 생기면 기존 규칙이 대기 중인 보정을 `superseded`로 닫는다.
 
+- **한계.** 돌아온 보정권은 남은 증거로 다시 판정한다. 미반환을 증명하던 job 행이 그 사이 정리되면 규칙 1대로 돌아온 권리를 쓸 수 없고 `review_evidence_missing`으로 닫힌다(R05). 호출은 0이고 수동 재검수가 가능하다. 권리를 따로 남기려면 증거를 새로 저장해야 해서 두지 않는다.
 - 재개해도 claim 횟수는 이어서 센다. 환경이 여러 번 바뀐 뒤의 보정은 한 번 죽어도 claim 한도에 닿아 호출 없이 닫힐 수 있다. 사유는 `requeue_exhausted`다.
 - R이 이미 닫은 보정 행은 되살리지 않는다. 진입 뒤 닫힌 행과 구분할 증거가 보존 정리로 사라질 수 있고, 수동 재검수가 가능하다. 추가 호출은 0이다.
 
@@ -123,7 +137,7 @@
 
 ## 3. 보존 행과 옛 생애 영수증의 회수
 
-이 레인은 회수를 추가하지 않는다. 행마다 지울 수 있는 조건을 아래에 확정하고, 교체에 따른 회수는 1.1.18 설계 커밋 2가 view 증거를 정한 뒤로 미룬다.
+회수는 1.1.19의 범위가 아니다. 1.1.18 설계 커밋 2의 브랜치별 카드 확인을 선행 조건으로 [ROADMAP의 열린 항목](../ROADMAP.md#11x-열린-항목-110-이월)에 둔다. 행마다 지울 수 있는 조건은 다음과 같다.
 
 | 행 | 유료 경로와의 관계 | 회수 조건 |
 |---|---|---|
@@ -176,9 +190,12 @@
 | E16 | R · 재개 job이 열린 채 업그레이드 | 표지가 없어 남은 슬롯을 쓰고 종결. 남은 대기 영수증으로 재개 1건 뒤 E03 | 남은 슬롯(≤2)+2+1 | 0, 종결 |
 | E17 | N · 재개 job 소진 뒤 검수를 끄고 보존 기한 경과, 다시 켬 | 소진 job이 환경 없는 영수증으로 승격 → `review_evidence_missing` | 0 | 0, 종결 |
 | E18 | N · 같은 초에 같은 바이트로 태어난 새 생애 | 새 origin의 첫 검수. 옛 영수증은 적용되지 않음 | 1 | 0, 종결 |
-| E19 | N · 재개 job이 열린 동안 옛 대기 job이 보존 정리됨, 재개 job 소진 | 되살아난 대기 영수증은 재개를 열지 않음. 보정 1건 | 2+1 | 0, 종결 |
+| E19 | N · 재개 job이 열린 동안 옛 대기 job이 보존 정리됨, 재개 job 소진 | 대기 영수증이 되살아나지 않음. 보정 1건 | 2+1 | 0, 종결 |
+| E19b | N · 재개 job이 반환 오류 1회 뒤 `card_missing`으로 닫히고, 두 job이 같은 정리에서 지워짐, 카드 복귀 | 대기 영수증 0. 이력을 잃은 카드로 일반 검수 1건 | 1 → 2 | 0, 종결 |
 | E20 | N · 첫 검수 연결이 있는 카드에서 진입 없는 재개가 두 번 이상 이어진 뒤 E03 | `initial_unpaid`가 매번 소비됨. E03과 같음 | 2+1 | 0, 종결 |
 | E21 | T/N · 첫 검수가 1회 미반환 뒤 CLI 부재로 종결, 환경 변경 | 재개 1건, 보정 0(P08과 같음) | 1+1 | 0, 종결 |
+| E22 | N · 대기 중 수동 재검수가 유료로 소진 | 삽입 때 대기 영수증 소비. 환경이 바뀌어도 일반 재개 0, 증거 규칙으로 종결 | 2 + 미반환이면 1 | 0, 종결 |
+| E22b | N · 대기 중 수동 재검수가 진입 없이 CLI 부재로 종결 | 새 대기 영수증 1. 환경이 바뀌면 재개 1건 | 0 → 1 | 0, 종결 |
 
 ### 보정의 진입 없는 종결
 
@@ -190,9 +207,9 @@
 | R02 | N · R01에서 환경 변경 | 같은 job ID로 재개, 판정 저장. 보정 행 1 | 1 | 0, 종결 |
 | R03 | N · R02에서 다시 CLI 부재 | R01로 돌아감 | 0 | 0, 대기 |
 | R04 | N · 보정이 진입 없이 `card_missing`으로 종결, 카드 복귀 | 보정 행 삭제 뒤 보정 1건 | 1 | 0, 종결 |
-| R05 | N · R04에서 job 행이 정리된 뒤 카드 복귀 | 이력을 잃은 카드는 보정 1건. 소진 영수증이 승격된 카드는 `review_evidence_missing` | 1 / 0 | 0, 종결 |
+| R05 | N · R04에서 job 행이 정리된 뒤 카드 복귀 | 이력을 잃은 카드는 보정 1건. 소진 영수증이 승격된 카드는 `review_evidence_missing`(위 한계) | 1 / 0 | 0, 종결 |
 | R06 | N · 보정이 진입한 뒤 카드 부재로 종결 | `review_recovery_interrupted` | 1 | 0, 종결 |
-| R07 | N · 재개된 적 없는 생애의 R01에서 수동 재검수, 그 job도 CLI 부재 | 보정은 `superseded`, 보정 행 삭제. 수동 job의 대기 영수증으로 재개 1건 | 0 → 1 | 0, 종결 |
+| R07 | N · 재개된 적 없는 생애의 R01에서 수동 재검수, 그 job도 CLI 부재. 대기 중인 보정을 닫는 곳은 `resume_environment_reviews` | 보정은 `superseded`, 보정 행 삭제. 수동 job의 대기 영수증으로 재개 1건 | 0 → 1 | 0, 종결 |
 | R08 | N · R01을 여러 번 거친 보정이 예약 전에 중단 | claim 한도에서 `requeue_exhausted` | 0 | 0, 종결 |
 | R09 | R · 진입 없이 닫힌 보정 행 | 바꾸지 않음. 수동 재검수 가능 | 0 | 0, 종결 |
 | R10 | N · 종결과 보정 행 변경의 커밋 전 / 후 중단 | 전: job은 claim된 채 남아 회수됨. 후: 둘 다 반영 | 0 | R01 또는 R04 |
@@ -245,7 +262,7 @@
 - `tagged_image_history.py`에 두 mode를 더한다. `transport`는 `extractor_timeout`을 돌려주고, `returned-error-stop`은 영수증 커밋 직후 종료한다. 지금은 두 H21 행을 만들 mode가 없다.
 - `same-engine-invalid`는 진입 기록이 1이고 유료 합계는 2다. 무효 출력 mode도 진입을 기록하게 해 합계를 직접 단정한다.
 - C05·C06은 `lifecycle/tests/integration/test_wiki_ledger_lifecycle.py`에, X 행은 `compile/tests/integration/test_owner_busy.py`에 둔다. C01~C04는 동작을 바꾸지 않아 기존 시험을 쓴다.
-- **임의 순서 시험.** 고정 seed로 환경 변경, CLI 부재, 진입 뒤 중단, 예약 전 중단, 반환 오류, 무과금 환급을 섞어 진입 5회 이하와 소진 뒤 새 재개 job 0건을 단정한다. 카드 부재, 수동 재검수, 보존 정리를 더한 순서에서는 환경을 세 번 바꾼 뒤 열린 job이 없고 판정이나 사유가 있음을 단정한다.
+- **임의 순서 시험.** 고정 seed로 환경 변경, CLI 부재, 진입 뒤 중단, 예약 전 중단, 반환 오류, 무과금 환급을 섞어 진입 4회 이하와 소진 뒤 새 재개 job 0건을 단정한다. transport 실패를 더한 순서는 16회 이하를 따로 단정하고, 두 상한에 닿는 고정 순서를 하나씩 둔다. 카드 부재, 수동 재검수, 보존 정리를 더한 순서에서는 환경을 세 번 바꾼 뒤 열린 job이 없고 판정이나 사유가 있음을 단정한다.
 - **시계.** `tests/support`에 지정한 모듈의 `time` 이름만 바꾸는 clock을 둔다. 시각은 실제 시계에 오프셋을 더해 흐르게 한다. 원장 시험(`test_wiki_ledger_lifecycle.py`의 `time.time_ns` 2곳, `time.time` 1곳)과 새 시험에 적용한다. 같은 초 충돌을 일부러 만드는 `test_automatic_recheck.py`의 고정 시각과 다른 도메인의 patch는 그대로 둔다.
 - **v1.1.17 시험 지원 코드.** `test_wiki_ledger_lifecycle.py`는 `ReleasedWriter` 대신 `archived_tag`를 쓴다. 이 함수는 `memvane/`와 `package.json`만 풀어 `tests.support`가 저장소 쪽에서 온다. `ReleasedWriter`는 학습·runtime 시험이 태그 전체의 import를 쓰므로 바꾸지 않는다.
 
@@ -264,6 +281,9 @@
 | `_process_claimed_review` | `wiki_verify_worker.run` | 0. `run` 경유 |
 | `finish_recovery_review` | `finish_verify_job` | 0 |
 | `resume_environment_reviews` | `wiki_verify_worker.run` | `test_automatic_recheck.py` |
+| `_insert_job`(소비 추가) | `plan_jobs`, `append_jobs`, `append_first_review`, `finish_claim`, `_queue_unsettled`, `_append_manual`, `queue_recovery`, `import_v1_ledgers`, `reserve_followup`, `consume_plan_entry` | 0 |
+| `_promote_pruned_verify_verdicts` | `prune_terminal` | 0. `prune_terminal` 경유 |
+| `_append_manual` | `append_compile_unless_open`, `append_verify_unless_open` | 0 |
 | `claim_verify_batch`(대체된 보정 행 삭제) | `wiki_verify_worker.run` | CGC 4. `rg`로 시험 파일 17개 |
 | `bind_first_review`(바꾸지 않음, 소비는 그 뒤) | `_queue_unsettled`, `_append_manual` | 0 |
 | `finish_verify_job` | `_finish_claim_report` | CGC 0. 실제 큐 시험이 간접 실행 |
@@ -271,6 +291,20 @@
 | `_run_verify_pass` | `_main_locked` 3곳 | `test_wiki_ledger_history.py`, `test_superseded_revision.py` |
 | `_print_busy_report` | `_main` | `test_wiki_ledger_history.py` |
 | `_is_halted_outcome` | `_generated_bucket`, `_closed_detail_key` | 0 |
+
+`verify` 큐에 행을 넣는 지점은 모두 `_insert_job`을 지난다. CGC의 호출부 5곳과 `rg "_insert_job\("`로 찾은 나머지를 합쳤다.
+
+| 삽입 지점 | 넣는 job | 대기 영수증 |
+|---|---|---|
+| `review_reload._queue_unsettled` | 재개, 무과금 재등록, 이력을 잃은 카드의 검수 | 소비 |
+| `review_reload._queue_unsettled`(`resume_pass`) | 저장된 통과 판정의 게시 재시도 | 소비. 대기와 판정은 같은 키를 쓰므로 함께 있지 않음 |
+| `store._append_manual` ← `append_verify_unless_open` ← `manual_requeue` | 수동 재검수 | 소비 |
+| `queues.append_jobs` ← `review_queue.enqueue_review`, `ledger_queue` | 새 카드 바이트의 검수, 교체 | 일반 검수면 소비 |
+| `queues.append_first_review` ← `review_queue.publish_first_card` | 첫 검수 | 새 생애라 지울 행 없음 |
+| `queues.plan_jobs`, `queues.finish_claim` | 호출자가 넘긴 행 | 일반 검수면 소비 |
+| `decisions.import_v1_ledgers` | v1 원장의 미종결 검수 | 일반 검수면 소비 |
+| `review_recovery.queue_recovery` | 보정 | 건드리지 않음. 대기 중에는 보정을 넣지 않음 |
+| `verify_queue.reserve_followup`, `verify_queue.consume_plan_entry` | 자동 재검수 | 건드리지 않음 |
 
 `review_recovery`의 importer는 `decisions`, `queues`, `retention`, `review_reload`, `verify_queue`다.
 
@@ -281,7 +315,7 @@
 | `verify_verdict`, `verify_proof` | `write_review_suppression`과 그 호출자 13곳, `record_terminal_verdict`, `migrate`. R도 같음 | `_suppression_status`, `match_verify_outcome`, 보존 정리, UI |
 | `paid_attempt` (`verify:`) | `track_paid_attempt`, `note_transport_failure`. T·R 같은 함수, T에는 `unreturnedEntries`가 없음 | `_unreturned_job_evidence`, `verify_never_entered`, `_released_unavailable_first`, `_obsolete_progress` |
 | `verify_jobs`의 `deferred/requeue_exhausted` | `_process_claimed_review`(`replace`, N은 보정 포함) | `resume_environment_reviews`, `_environment_review_rows`, `has_waiting_work`, `work_availability`, `_open_review_blocks`, UI 열린 job 집계. 종류를 가리지 않음 |
-| job payload `_environmentResume`(신규) | `_queue_unsettled` | 재개권 소진 판정(`finish_verify_job`, `_classify_payload`). T·R 행에는 없음 |
+| job payload `_environmentResume`(신규) | `_queue_unsettled` | 재개권 소진 판정(`finish_verify_job`). T·R 행에는 없음 |
 | `verify_recheck` | `write_receipt` 호출자 | `_current_recheck_status`, `bind_first_review` |
 | `review_recovery` | `queue_recovery`, `finish_recovery`. N은 진입 없는 종결에서 삭제 | `recovery_admission`, `paid_review_allowed` |
 | `card_image_transition` | `published_image`, `_convert_card`, `repin_image` | `repin_image`, 정산 삭제, 종류별 개수 요약 |
@@ -297,11 +331,7 @@
 1. **두 번째 환경 변경.** 이미 유료 진입이 있던 생애·입력에는 보정 1건만 연다.
 2. **정산 사유의 화면 의미.** 정산된 카드를 사유와 함께 「자동 중단」으로 집계한다. 수동 재검수는 계속 가능하다.
 3. **증거 없는 `unpaid_close`.** 정산 사유를 두지 않고 일반 검수로 돌려보낸다.
-4. **살아 있는 생애의 TRANSITION.** 지금은 줄이지 않는다.
-
-답을 기다리는 항목은 하나다.
-
-- **교체된 옛 생애의 회수 시점.** 추천은 옛 생애의 TRANSITION·RECOVERY와 `permanent_deletion` 정산을 커밋 2까지 미루는 것이다. ROADMAP의 합격 조건 「보존 행과 옛 영수증이 정산 뒤 회수된다」는 1.1.19에서 충족되지 않으므로 그 조건도 커밋 2로 옮겨야 한다. 결정 4는 살아 있는 생애만 다루므로 이 항목을 포함하지 않는다.
+4. **보존 행과 옛 영수증의 회수.** 1.1.19에서 하지 않고 다음 버전으로 미룬다. 살아 있는 생애의 TRANSITION도 줄이지 않는다.
 
 새 설정 키, 새 저장소, 새 `suppressions` kind는 없다.
 

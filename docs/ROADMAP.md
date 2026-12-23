@@ -255,12 +255,11 @@ L2 후속 ── L3
 - **현재 동작.** 위키 원장은 카드 생애마다 이미지 전이를 기록하고, 답이 돌아오지 않은 채 끝난 일반 검수 중 환경 대기가 아닌 것에 정산 증거로 보정 1회를 주거나 사유를 남겨 닫는다. 환경 대기 검수는 보정 자격을 대조하기 전에 대기한다(`memvane/wiki/pipeline/review_recovery.py`). 남은 경계는 다음과 같다.
   - 환경이 바뀌어 재개된 검수 job이 dead-claim으로 반복 종료되면 유료 재진입 상한이 없다.
   - 보존 정리(`TERMINAL_RETENTION_NS`)로 지워진 영수증은 `review_no_unreturned_entry`로 정산되고, 1.1.17 job의 T transport 종결도 같은 사유로 기록된다. `review_no_unreturned_entry`는 미반환 진입을 찾지 못했다는 뜻이지 없었다는 증명이 아니다. 같은 생애·입력의 일반 검수 job에서 `unpaid_close`는 남은 영수증이 미반환 진입을 증명하면 보정 검수를 받고, 미입증으로 남기면 `review_unreturned_entry_unproved`로 정산되며, 둘 다 아니면 고유 사유 없이 일반 미정산 분류로 넘어간다.
-  - 보존된 `retained:` TRANSITION·LINEAGE 행은 정리되지 않고 쌓인다. 같은 경로의 새 생애가 사는 동안 옛 생애의 영수증은 미정산으로 남아 저장 공간을 쓴다.
   - busy 보고 중의 sqlite 예외를 처리하지 않는다. `queue_recovered_reviews`가 예외로 끝나면 그 pass의 supersession 정산을 건너뛴다.
   - 상태표의 「H21 T transport 소진」「H21 T 무과금 종결과 증명 불가」 행에 회귀 시험이 없고, P08 행에 무효 출력 분기(유료 합계 2)가 적혀 있지 않다. 시험이 전역 `time.time_ns`를 patch하고, `ReleasedWriter`가 v1.1.17의 `tests.support`를 import한다.
-- **범위.** 재개 job의 재진입을 같은 트랜잭션의 `offeredEnvironment` 표지로 막는다. T transport 종결에 별도 사유를 두고, 증거 없는 `unpaid_close`는 정산 사유 없이 일반 검수로 돌려보내며, 보존 정리가 지운 영수증의 정산을 구분한다. 보존 행과 옛 생애 영수증의 회수 조건, busy 보고와 `queue_recovered_reviews`의 예외 처리를 정한다. 빠진 상태표 행을 실제 writer 시험으로 채운다. [위키 원장 상태표](dev/progress-1.1.18-wiki-ledger.md)
+- **범위.** 일반 검수를 넣는 트랜잭션이 환경 대기 영수증을 소비하고, 재개된 생애·입력에 유료 진입이 있으면 다시 대기시키지 않는다. transport 종결과 대조할 job 행이 없는 종결에 각각 사유를 둔다. 미반환을 증명하지도 의심하지도 않는 `unpaid_close`는 정산 사유 없이 일반 검수로 돌아간다. busy 보고와 `queue_recovered_reviews`의 예외를 처리한다. 빠진 상태표 행을 실제 writer 시험으로 채운다. [설계와 상태표](dev/progress-1.1.19-ledger-edges.md), [위키 원장 상태표](dev/progress-1.1.18-wiki-ledger.md)
 - **의존.** 없음. **크기.** M. **불변.** 확인.
-- **합격.** 환경 재개 job이 반복 종료돼도 유료 재진입이 상한 안에 있고, 각 종결 사유가 원인별로 구분되며, 보존 행과 옛 영수증이 정산 뒤 회수된다. 추가한 칸이 개수·상태 회귀 시험으로 남는다.
+- **합격.** 환경 재개 job이 반복 종료돼도 유료 재진입이 상한 안에 있고, 각 종결 사유가 원인별로 구분된다. 추가한 칸이 개수·상태 회귀 시험으로 남는다.
 
 ### 프로젝트 폴더 이동
 
@@ -293,6 +292,7 @@ L2 후속 ── L3
 - **학습 teacher 재발송 제어.** 저장된 편집 사례를 teacher로 보내기 전에 `skipPaths`의 현재 원문 자격을 증명하고, 증명할 수 없는 사례의 처리 정책을 정한다.
 - **학습 검사.** 여러 조각에 걸친 cursor 재개의 실제 모델 시험, 학습 점검의 일관성 읽기, 쌍 예산의 정확 비교와 12→20 복귀 기준.
 - **wiki.** 편집 뒤 원문이 root 안 symlink로 바뀌면 refresh pending이 해결·종결되지 않는다.
+- **위키 원장 보존 행의 회수.** `retained:` TRANSITION·LINEAGE 행은 정리되지 않고 쌓이고, 같은 경로의 새 생애가 사는 동안 옛 생애의 `permanent_deletion`은 미정산으로 남는다. 유료 호출과 카드 처리에는 영향이 없고 저장 공간만 쓴다. 선행 조건은 브랜치별 카드 확인([1.1.18 위키 원장 설계](dev/progress-1.1.18-wiki-ledger.md)의 커밋 2)이며, 행별 회수 조건은 [보존 행과 옛 생애 영수증의 회수](dev/progress-1.1.19-ledger-edges.md#3-보존-행과-옛-생애-영수증의-회수)를 따른다. 합격은 다른 checkout·브랜치가 쓰는 카드의 이력이 남고 정산이 끝난 행만 회수되는 것을 행 개수로 확인하는 것이다.
 - **recall resident/API 방식.** 1.2 후보다.
 - **recall 순위.** 선택 reader 경로의 일반어 선택(`memvane/recall/keywords.py`)은 코퍼스 필터 없이 위치로만 자른다. 긴 질의에서 일반어 선택, lexical 일치의 비중과 fusion 가중을 조사한다.
 - **세션 밖 변경의 즉시 반영.** 세션 밖 변경(에디터 편집, 터미널의 `git pull`·checkout)은 다음 SessionStart, 프로젝트 안 편집(`index`), Claude의 성공한 Bash(`file-change-event`) 때 full-scan sync로 반영된다. 프롬프트(UserPromptSubmit)는 sync를 깨우지 않아서, 열린 세션에서 에이전트가 편집·Bash를 하기 전까지 색인이 옛 상태로 남는다. 후보는 셋이다. (A) resident가 선택된 프로젝트를 OS 파일 이벤트(macOS FSEvents)로 감시해 sync를 깨운다. (B) recall hook이 sync 요청을 함께 남기고 짧은 간격의 중복은 합친다. (C) resident의 주기 점검. A를 기본, B를 보조로 검토한다.
