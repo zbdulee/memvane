@@ -10,7 +10,7 @@
 - 커밋 지점은 설치 폴더의 이동 기록 `project-move.json` 한 번의 원자적 쓰기다. 그 뒤의 단계는 같은 입력에서 같은 값을 계산하므로 어디서 끊겨도 다시 실행하면 끝난다. 폴더를 되돌리고 적용하면 이전 상태로 돌아간다.
 - 이동 중인 설치에는 해제·복구·활성화·첫 색인 준비를 `project_move_pending`으로 거절한다. 거절하지 않으면 늦은 단계에서 해제가 반쯤 실행돼 설치가 풀린다(실행으로 확인).
 - 첫 색인 포인터가 옛 경로를 붙잡고 있는 동안에는 새 프로젝트가 옛 경로에 온보딩되지 않는다. 그래서 포인터를 지우는 단계를 경로 해시 기록을 모두 옮긴 뒤에 둔다.
-- 유료 호출이 나간 순간 폴더를 옮기면 지금의 worker가 옛 경로에 빈 원장을 다시 만든다. 폴더를 만드는 공통 함수 하나가 프로젝트 폴더를 만들지 않게 해서 막는다.
+- 유료 호출이 나간 순간 폴더를 옮겨도 worker는 옛 경로에 빈 원장을 만들지 않는다. 폴더를 만드는 공통 함수가 프로젝트 폴더 자체는 만들지 않는다(커밋 1).
 
 ## 2. 확인 방법과 결과
 
@@ -286,7 +286,7 @@ route 분류(`_classify_v4`)는 journal을 읽지 않는다. 그래서 단계마
 
 ### 4.5 사라진 프로젝트의 정리
 
-지금 정리는 옛 부모 폴더만 살펴 같은 부모 안의 이름 변경만 찾는다. 두 가지를 더한다.
+정리는 옛 부모 폴더를 살펴 같은 부모 안의 이름 변경을 찾고, macOS에서는 inode도 조회한다. 이동 기록 확인은 커밋 2~6의 설계다.
 
 - **inode 관측(macOS, 커밋 1).** `project_absence`가 옛 이름의 부재와 부모의 장치 번호를 확인한 뒤 `/.vol/<dev>/<기록된 inode>`를 `stat`으로 본다. 디렉터리가 있으면 `project_relocated`로 보존하고, 이미 파일을 옆으로 옮긴 단계였다면 기존 `_restore`가 되돌린다. `ENOENT`만 폴더가 없다는 증거다. `EPERM`·`EACCES`·`EIO` 같은 다른 오류는 `project_unobservable`로 보존한다. 관측이 `project_absence` 안에 있으므로 정리 회차의 첫 확인, 파일을 지울 때마다 하는 `_final_proof`, 연결 worktree의 확인이 모두 거친다. 상위 폴더를 통째로 옮겨 옛 부모를 열 수 없으면 inode를 보지 않고 `project_unobservable`로 보류한다. 볼륨이 빠진 것과 구분할 수 없기 때문이고, 어느 쪽이든 지우지 않는다.
 - **보호 범위.** 설치 상태 폴더와 같은 볼륨에 있는 프로젝트다. 정리의 증명은 저장된 프로젝트 dev와 상태 dev가 같을 때만 현재 dev로 바꿔 계산한다. 다른 볼륨의 프로젝트는 재부팅으로 dev가 바뀌면 `project_parent_changed`로 보류되고, 그 볼륨이 inode 조회를 지원하는지는 확인하지 않는다.
@@ -361,7 +361,7 @@ I4의 journal 트랜잭션은 쓰기 도중 끊으면 SQLite가 되돌린다. st
 | W1 | sync가 owner를 가짐 | `deferred`, 변경 없음 | 0 |
 | W2 | compile이 lock을 가짐 | `deferred`, 변경 없음 | 0 |
 | W3 | `mv` 순간 이미 나간 추출 또는 검수 호출 | 답을 저장하지 못하고 끝난다. 적용 뒤 원래 행이 회수돼 카드가 만들어졌다 | 적용 0. 잃은 호출 1건이 1회 다시 나갔다(실행) |
-| W4 | W3의 worker가 옛 경로 A에 쓰려 함 | 지금 코드는 A에 `.memvane/compile/wiki-pipeline.sqlite3`(빈 원장)을 다시 만든다. 아래의 확인을 두면 A가 생기지 않는다 | 0(실행) |
+| W4 | W3의 worker가 옛 경로 A에 쓰려 함 | A에 빈 원장이나 폴더를 만들지 않고 실패한다(커밋 1, 아래 표) | 0(실행) |
 | W4b | A 경로를 기억한 worker나 hook이 이동 뒤 또는 적용 뒤에 새로 시작 | compile worker, lifecycle, dedup, sync, 학습 worker, compile·posttool·SessionStart hook 모두 A를 만들지 않음 | 0(실행) |
 | W5 | 적용 중 B의 hook | 거절 또는 빈 출력. 기록을 쓰지 않음 | 0 |
 | W6 | 적용 중 학습 worker | A가 없고 route가 닫혀 끝난다. 학습 기록은 적용이 쓰지 않는다 | 0 |
@@ -478,6 +478,8 @@ L7의 판정은 폴더의 존재가 아니라 내용으로 한다. 같은 이름
 | W4: 없는 프로젝트에 쓰기 | 폴더를 만들지 않음(9개 writer) | `test_moved_project_writers.py`의 `test_a_missing_project_is_not_created` |
 | W4: `.memvane`과 `compile` 생성 사이의 `mv` | 옛 경로가 다시 생기지 않음(9개 writer) | `test_moved_project_writers.py`의 `test_a_move_after_the_first_level_is_not_undone` |
 | 있는 프로젝트의 첫 생성과 권한 | 그대로 만듦, 원장 폴더는 0700 | `test_moved_project_writers.py`의 `test_an_existing_project_still_gets_its_folders`, `test_make_folder.py` |
+| 보류로 남는 칸: `project_relocated` 뒤 옛 부모 폴더가 지워짐 | 휴지통을 비워도 `project_unobservable`로 남음. v1.1.18이 24시간 뒤 지우던 경우다 | 없음(코드 추론) |
+| 보류로 남는 칸: 삭제가 시작된 설치(`purged > 0`)의 폴더가 다른 위치에 있음 | 폴더를 지울 때까지 `purge_irreversible`로 남음 | 없음(코드 추론) |
 
 `test_moved_project_writers.py`는 `memvane/wiki/compile/tests/integration/`에, `test_make_folder.py`는 `memvane/kernel/tests/unit/`에 있다.
 
@@ -550,8 +552,6 @@ L7의 판정은 폴더의 존재가 아니라 내용으로 한다. 같은 이름
 | `record_pending_refresh` | `enqueue_payload` | 약 12개 파일 |
 | `_append_jsonl`, `source_queue.enqueue` | `enqueue_payload`, `_append_unqueued` | `test_source_enqueue.py`, `tests/support/queue_files.py`, `tests/support/wiki_handoff.py` |
 
-`make_folder`가 들어갈 자리는 kernel의 줄 상한(1,500줄) 안에서 `paths.read_jsonl`을 지워 만들었다. 이 함수는 그래프와 `rg`에서 제품·시험 호출부가 모두 0개다.
-
 정리 기록 `project-cleanup/<installId>.json`의 writer는 `project_cleanup._candidate`와 거래 단계의 `save`뿐이고, reader는 같은 모듈의 `_load`·`_retired_predecessor`, `project_cleanup_status`(ui·setup이 읽는다)다. v1.1.18의 writer도 같은 함수다. 새 사유 `project_relocated`가 적힌 기록은 v1.1.18이 읽지 못해 거절한다. 하위 호환은 두지 않는다.
 
 영속 기록의 writer와 reader는 3절 표에 있다.
@@ -605,7 +605,11 @@ L7의 판정은 폴더의 존재가 아니라 내용으로 한다. 같은 이름
 | P2-3 | 중단된 이동 하나가 전역 Selector의 회차 전체를 멈추지 않게 한다 |
 | P2-4 | `rotation_membership`이 `identity`를 거치지 않으면 이동한 프로젝트의 사례를 지운다 |
 | P3 | `_renewal_status`와 `prequential._scope`의 경로 비교를 4.4의 목록에 넣는다 |
-| 빠진 칸 | 리뷰가 꼽은 상태표의 빠진 칸 4종을 5절에 더한다 |
+| 빠진 칸 1 | 되돌리기 도중에 다시 중단된 경우 |
+| 빠진 칸 2 | 이동이 `done`이 된 뒤 해제하고 B에서 다시 온보딩하는 경우 |
+| 빠진 칸 3 | `moving` 상태에서 전역 Selector 회차가 도는 경우 |
+| 빠진 칸 4 | 손상·삭제 칸: `move_record_damaged`에서 나가는 길(P1-2), 첫 색인 포인터가 지워지고 A가 새 프로젝트에 점유된 경우(P2-1). X1은 코드로만 확인한 상태다 |
+| 끝나지 않는 보류 | 5.7의 보류로 남는 칸 2개를 끝낼 방법을 정한다: `project_relocated` 뒤 옛 부모 폴더가 지워진 설치, 삭제가 시작된 뒤 폴더가 다른 위치에서 발견된 설치 |
 
 ## 10. 결정
 
