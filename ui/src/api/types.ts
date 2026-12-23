@@ -112,6 +112,9 @@ interface CheckoutNodeBase {
   slo: SloVerdict;
 }
 
+/** The lint of a main checkout; null when the lint is off, `unavailable` when its state could not be read. */
+export type WikiLintState = WikiLint | {unavailable: true; checkedAt?: never} | null;
+
 /** The last deterministic wiki lint; the counts are null before the first finished one. */
 export interface WikiLint {
   missingRelated: number | null;
@@ -125,7 +128,7 @@ export interface WikiLint {
 export interface MainCheckoutNode extends CheckoutNodeBase {
   kind: 'main';
   /** Absent when the install is unproved; null when the lint is off. */
-  wikiLint?: WikiLint | null;
+  wikiLint?: WikiLintState;
   /** Registry observation, with the UTC grace threshold when the first sighting is known. */
   pathLoss?: {status: 'pending'; recheckAt: IsoTime | null} | {status: 'detached'};
   indexCleanup?:

@@ -64,7 +64,7 @@ SSH·headless 환경에서는 브라우저 재기동 요청에 `ui_upgrade_manua
 | `GET /api/health` | 없음 | `{"status": "ok"}`만 |
 | `POST /api/auth/exchange` | code | 세션 쿠키 발급 |
 | `GET /api/session` | 세션 | 번들 버전, SSE 수, 설치 캐시 여부, 읽기 전용(`readOnlyReason`), preferences |
-| `GET /api/overview`, `POST /api/overview/reconcile` | 세션 | 레지스트리 스냅샷(GET은 `reconcile=False`, POST는 재스캔과 view 확인 뒤), 설치별 24시간 요약, 경고 배너, 카드 수(`verified`·`generated`·`discarded`·`pending`, `discarded > 0`일 때 KPI `휴지통 N`). POST는 hot journal이나 진행 중인 재스캔이 있으면 `409`다. 아래 「Overview 경고」를 따른다. 증명된 main 노드의 `wikiLint`는 마지막 [위키 lint](../wiki/lifecycle/README.md) 결과(네 개수·`checkedAt`·`interrupted`)이고 lint가 꺼진 프로젝트는 `null`이다 |
+| `GET /api/overview`, `POST /api/overview/reconcile` | 세션 | 레지스트리 스냅샷(GET은 `reconcile=False`, POST는 재스캔과 view 확인 뒤), 설치별 24시간 요약, 경고 배너, 카드 수(`verified`·`generated`·`discarded`·`pending`, `discarded > 0`일 때 KPI `휴지통 N`). POST는 hot journal이나 진행 중인 재스캔이 있으면 `409`다. 아래 「Overview 경고」를 따른다. 증명된 main 노드의 `wikiLint`는 마지막 [위키 lint](../wiki/lifecycle/README.md) 결과(네 개수·`checkedAt`·`interrupted`)이고 lint가 꺼진 프로젝트는 `null`, 결과를 읽다 실패한 프로젝트는 `{unavailable: true}`(「위키 점검 확인 불가」)이며 다른 프로젝트와 나머지 값은 그대로 나온다 |
 | `GET /api/installs/<id>/summary` | 세션 | SLO 줄, summary 줄, 위키 원장 대기 수 |
 | `GET /api/installs/<id>/recalls` | 세션 | `recall`·`recall.edit` 타임라인(`hours`·`limit`·`outcome`·`host`·`target`). 프롬프트 검색 게이트 판정(`needMode`·`needDecision`·`needRule`)과 `search_not_needed` 사유를 함께 표시 |
 | `GET /api/installs/<id>/recalls/edit?request=…` | 세션 | 연결이 활성 상태임을 확인하고 그 설치에 기록된 편집 Recall의 사례 ID로 비공개 학습 DB에서 캡처된 텍스트를 읽는다. 학습 실행 잠금을 사용하지 않는다. |

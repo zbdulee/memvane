@@ -660,7 +660,10 @@ def overview(*, home=None, reconcile=False, now=None, max_installs=64, observe=N
                 digest['_storePath'] = decision.get('storePath')
                 pending_info = pending_cards(main['displayPath'])
                 pending = pending_info['pending'] if isinstance(pending_info, dict) else 0
-                linted['wikiLint'] = lifecycle.lint_summary(main['displayPath'])
+                try:
+                    linted['wikiLint'] = lifecycle.lint_summary(main['displayPath'])
+                except Exception:  # noqa: BLE001 - one project's lint value is unknown, the Overview still loads
+                    linted['wikiLint'] = {'unavailable': True}
                 alerts.extend(install_alerts(group['installId'], digest))
                 for err in digest['_errors']:
                     recent_errors.append(_error_item(group['installId'], err))

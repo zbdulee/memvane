@@ -12,6 +12,7 @@ const COUNTS = '대상 없는 related 1 · 대상이 여럿인 related 2 · 식�
 
 test('each state of the lint has its line', () => {
   assert.equal(wikiLintText(null), '위키 점검 꺼짐');
+  assert.equal(wikiLintText({ unavailable: true }), '위키 점검 확인 불가');
   assert.equal(wikiLintText(EMPTY), '위키 점검 전');
   assert.equal(wikiLintText({ ...EMPTY, interrupted: true }), '점검 중단, 다음 작업 때 이어감');
   assert.equal(wikiLintText(RESULT), COUNTS);

@@ -163,11 +163,12 @@ git 작업 중인 run은 `route`를 내지 않아 lint를 부르지 않는다. �
 
 ### Overview
 
-`overview`의 `decision is not None` 블록 안에서만 `main_node['wikiLint']`를 채운다. 증명되지 않은 노드에는 필드가 없다. `lint_summary`는 읽을 때마다 「꺼짐」 조건을 확인한다.
+`overview`의 `decision is not None` 블록 안에서만 `main_node['wikiLint']`를 채운다. 증명되지 않은 노드에는 필드가 없다. `lint_summary`는 읽을 때마다 「꺼짐」 조건을 확인한다. `lint_summary`가 예외를 내면 `overview`가 그 프로젝트의 값만 `{unavailable: true}`로 바꾼다. 잡는 범위는 `pending_cards`와 같은 `Exception`이다.
 
 | 상태 | DTO | 화면 |
 |---|---|---|
 | 꺼짐 | `null` | 「위키 점검 꺼짐」 |
+| `lint_summary` 예외 | `{unavailable: true}` | 「위키 점검 확인 불가」 |
 | 기록 없음·손상 | 개수·`checkedAt` `null`, `interrupted: false` | 「위키 점검 전」 |
 | `reason` 있고 `result` 없음 | 개수 `null`, `interrupted: true` | 「점검 중단, 다음 작업 때 이어감」 |
 | `result` | 개수, `checkedAt`, `interrupted: false` | 「대상 없는 related N · 대상이 여럿인 related N · 식별자 중복 쌍 N · 읽을 수 없는 카드 N」과 점검 시각 |

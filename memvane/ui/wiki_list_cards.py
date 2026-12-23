@@ -34,8 +34,7 @@ from memvane.ui.wiki_generated_summary import (
 
 
 def _identity(raw, info):
-    identity = card_identity(wa._parse_card(raw[:wa.CARD_LIMIT])['meta'])
-    return {'quick': head_is_generated(raw), 'identity': identity}
+    return {'quick': head_is_generated(raw), 'identity': card_identity(wa._parse_card(raw[:wa.CARD_LIMIT])['meta'])}
 
 
 def live_keys(entries, root):
