@@ -1,6 +1,6 @@
 # 1.1.19 첫 색인 대기 시간 설계
 
-범위는 ROADMAP 「첫 색인의 대기 시간」이다. 기준 코드는 `8d444069`다. 이 문서는 구현 전 설계이며 제품 코드는 바꾸지 않았다. 소유자 결정이 필요한 항목은 「소유자 결정」에 모았다.
+범위는 ROADMAP 「첫 색인의 대기 시간」이다. 기준 코드는 `8d444069`다. 이 문서는 독립 리뷰와 확정된 결정을 반영한 구현 전 설계다. 답을 기다리는 항목은 「열린 결정」에 있다.
 
 ## 현재 동작
 
@@ -43,6 +43,7 @@
 
 - `next_row(due, first=frozenset())`의 키는 (`id in first`이면 0, 아니면 1), 종류 등급, 기한, id다. 인자 하나로 부르는 호출은 결과가 같다.
 - `first`는 판정이 참이고 `attempts < INITIAL_BUILD_FAILURE_CAP`인 행이다.
+- 첫 색인 행은 다른 프로젝트의 compile뿐 아니라 선택된 프로젝트의 `laya-sync`보다도 앞선다. 선택된 프로젝트는 직전 색인으로 recall을 제공하지만 첫 색인 전에는 recall이 비어 있기 때문이다.
 - 첫 색인이 여러 개면 기한이 이른 것부터다. 회차 직후 기한이 현재 시각이 되므로 서로 한 회차씩 번갈아 돈다.
 - `learning`·`global-selector`·`auto` 행은 첫 색인과 compile 뒤에 온다.
 - 선택은 자식 프로세스가 끝난 뒤에만 일어난다. 실행 중인 compile과 sync는 중단하지 않는다.
@@ -59,8 +60,12 @@
 
 ### 4. 재대기와 실패 수
 
-- `settle(..., initial=False)`에 판정 결과를 넘긴다. `initial`이고 `deferred:pending:schema3_progress_ingest`면 `due=now`, `count=0`, `reset=True`를 돌려준다. `_settle_row`는 `reset`이면 `attempts`를 0으로 쓴다. 새 진행 코드는 만들지 않는다.
-- 이 결과는 prepare가 끝난 회차만 낸다. 다음 회차가 그 카드들을 이어받으므로 즉시 재대기는 카드 수로 유한하다.
+- 진척은 남은 카드 수가 지금까지의 최저치보다 줄어든 회차다. 넣은 카드 수만으로는 진척으로 보지 않는다.
+- `_run_cold_build`는 카드가 남은 결과에 `backlog`(남은 카드 수)를 싣는다. `_run_target`은 이미 `backlog`를 `DispatchFailure`에 옮긴다. `drain`은 첫 색인의 `deferred:pending:schema3_progress_ingest`도 `_observe_progress`에 넘기고, 그 값을 `settle(progress=)`로 전달한다. compile이 쓰는 최저치 기록(`PROGRESS_FILE`)을 그대로 쓰며 새 저장소는 없다.
+- `settle(..., initial=False)`에 판정 결과를 넘긴다. `initial`이고 `progress == 0`(최저치를 낮춤)이면 `due=now`, `count=0`, `reset=True`다. `_settle_row`는 `reset`이면 `attempts`를 0으로 쓴다.
+- `initial`인데 최저치를 낮추지 못했거나 `backlog`가 없으면 일반 실패처럼 세고 미룬다. 따라서 세 번 이어지면 일반 순서로 돌아가고 144회에서 지워진다.
+- 첫 색인 행의 최저치 기록은 ACK와 삭제에서만 지운다. 중간의 실패가 기록을 지우면 다음 회차가 새 최저치로 인정되어 실패 수가 0으로 돌아가기 때문이다.
+- 즉시 재대기는 남은 수가 줄어드는 동안만 이어지므로 처음 남은 카드 수로 유한하다.
 - 실패 수는 기존 `attempts` 열이다. `INITIAL_BUILD_FAILURE_CAP = 3`을 제안한다. 세 번째 실패 뒤 일반 순서로 돌아간다. 기존 지연(5·10·20…300초)과 144회 삭제는 그대로다.
 - 상한 뒤에도 진척이 있으면 `attempts`가 0이 되고 우선순위가 돌아온다.
 - `owner_busy`는 기존대로 센다. 프로젝트 폴더 부재와 `target_preparing`은 기존대로 세지 않는다.
@@ -78,6 +83,7 @@
 | `retryInSeconds` | 기한까지 남은 시간, 기한이 지났으면 0 |
 | `ahead` | `{running: 종류 또는 null, waiting: {종류: 수}}`. 프로젝트 이름과 경로는 싣지 않는다 |
 
+- `ahead`와 `retryInSeconds`는 `drain`처럼 행을 `_own_view`에 통과시킨 뒤 계산한다. 다른 호스트에 남긴 행은 재확인 시각까지 기한이 되지 않는다.
 - `ahead.waiting`은 `drain`과 같은 정렬 키로 이 행보다 먼저 뽑힐 기한 도달 행을 센다. 계산은 `runtime_wake_policy`의 순수 함수다.
 - 읽기는 기존 `wake_cancel_status`의 읽기 전용 연결을 쓴다. `initial` 키워드를 받을 때만 `ahead`를 더하므로 `build-wake-status` 출력은 같다.
 - 용량 초과 보관 행은 `waiting`이고, 큐의 모든 행이 앞에 있는 것으로 센다.
@@ -90,6 +96,43 @@
 - `_diagnostic_route`는 `update` 경로가 `legacy`일 때만 `select_route(project, action='recall')`을 한 번 더 부르고, state가 `preview`인 경우만 쓴다. 설치 ID·journal 경로·state root 대조는 두 경로에 똑같이 적용한다.
 - 동의 판정, 4 KB stderr 보관, 진단 ID 발급, `memvane:logs` 조회는 기존 코드가 그대로 맡는다. 이벤트에는 `trace_unavailable`과 `diagnostic_id`만 남는다.
 - 동의가 꺼져 있으면 진단을 만들지 않는다. 진단 실패는 wake 결과를 바꾸지 않는다.
+- `drop_event`도 같은 경로 조회를 쓴다. 선택 전 설치의 `retry_cap` 삭제가 설치 로그에 `wake.drop`으로 남는다.
+
+### 7. sync owner 경합
+
+`owner.lock`은 사용자(UID)마다 하나다. 첫 색인 회차는 자식 프로세스가 도는 시간 대부분 이 잠금을 쥔다. 다른 wake(sync·compile·학습)는 worker lease 때문에 첫 색인과 동시에 돌지 않는다. 경합은 lease 밖의 프로세스에서만 생긴다.
+
+측정(합성 카드 400장, 상한 64, 실제 `wake laya-sync` 자식을 쉬지 않고 이어 실행, 10 ms 간격 관측, 1회): 보유 구간은 1.5~3.9초, 회차 사이 빈 구간은 0.12~0.22초다.
+
+| 호출부 | 실행 위치 | `owner_busy` 뒤 | 유료 작업 |
+|---|---|---|---|
+| `onboarding_activation.finalize_initial_build`, `activate_origin_selection` | setup | `owner_busy`로 거절, 쓴 것 없음. 사용자가 다시 실행 | 없음 |
+| `onboarding_restore` | setup | 같음 | 없음 |
+| `wiki_selected_laya._compile_proof` | compile wake | lease로 직렬이라 첫 색인과 겹치지 않음 | 없음 |
+| 같은 함수 | 수동 `wiki-compile`의 시작 확인 | `ResourceDeferred`로 종료, 카드 없음 | 유료 판정 전이라 0 |
+| 같은 함수 | 수동 `wiki-compile`의 게시 직전 `recheck` | `ResourceDeferred`로 종료, stdout 없음, 카드 없음 | **유실**. 끝난 중복 판정이 남지 않아 다시 실행하면 다시 호출한다 |
+| 같은 함수 | UI 위키 휴지통·게시 용량 조회 | 다음 호출이 이어서 처리하거나 용량을 비워 표시 | 없음 |
+| `wiki_compile_retrieval._schema3_search` | compile wake, 수동 `wiki-compile` | wake는 직렬. 수동은 유료 판정 전에 종료 | 0 |
+| `selector_maintenance.request` | SessionStart·sync 뒤 | `deferred` 이벤트. 다음 SessionStart나 sync가 다시 요청 | 없음 |
+| `selector_maintenance.due_request` | 학습 wake | lease로 직렬 | 없음 |
+| `selector_maintenance._publish_running` | 분리된 maintenance 프로세스 | `publish_owner_busy`. 요청 행의 지연(60초부터 두 배씩, 최대 1시간) 뒤 다시 실행. 로컬 준비 단계를 다시 확인 | 없음(로컬 모델) |
+| `selector_maintenance._record_request_result` | 같은 프로세스, `wait=True` 3초 | 요청 행을 미정산으로 두고 학습 wake가 다시 확인 | 없음 |
+| `project_cleanup`, `state_cleanup` | resident 유지보수, setup | `busy`로 두고 다음 회차에 다시 시도 | 없음 |
+| `dispatch_target` | worker | lease로 직렬. 실패로 세고 다시 시도 | 없음 |
+
+유실 칸은 실제 `wiki_compile.main`과 `sync_owner`로 재현했다. 판정이 끝난 뒤 owner가 바쁘면 카드 없이 끝나고, 두 번째 실행에서 판정이 2회째 호출된 뒤 카드가 생긴다. 모델 호출은 가짜로 바꿨다. 이 칸은 선택된 sync가 owner를 쥐는 지금도 있다.
+
+- 첫 색인 회차가 이미 돌고 있으면 수동 실행은 시작 확인에서 비용 없이 끝난다. 유실은 판정 중에 새 owner가 잡을 때만 생긴다.
+- 장수 상한을 빼면 751장의 회차가 12번에서 1번으로 줄어 owner를 쥐는 총시간도 줄어든다. 대신 큰 색인에서는 보유 구간이 수십 초로 이어진다.
+
+회차 사이에 별도의 틈을 넣지 않는다. 한 번만 시도하는 호출의 성공 비율은 틈 g초, 회차 P초일 때 g/(P+g)다. P가 35초일 때 2초를 쉬어도 약 5%이고, 3,000장 색인은 회차마다 2초씩 늦어진다. 빈 구간을 보장하려면 대기자를 알리는 새 장치가 필요하다. setup skill은 큰 첫 색인 중에는 다른 프로젝트의 finalize·활성화가 `owner_busy`일 수 있고, 잠시 뒤 다시 하면 된다고 안내한다.
+
+### 8. handoff 180초
+
+- 새 요청이 바쁜 worker를 만나면 handoff 프로세스 하나가 worker lease를 최대 180초(`HANDOFF_SECONDS`) 기다린다. 목적은 새 번들이 옛 worker의 자리를 넘겨받는 것이다.
+- `drain`은 자식을 시작하기 전에만 60초 한도를 본다. 첫 색인이 이어질 때 lease 보유 시간은 최대 60초 + 회차 상한 120초(스캔 45 + 넣기 30 + prepare·publish 45)로 180초와 같다. 자식 시작과 마지막 카드 시간이 더해지면 넘을 수 있다. 측정한 3,000장 회차는 32초 이하라 약 92초다.
+- 대기가 끝나면 handoff 프로세스는 아무것도 바꾸지 않고 끝난다. wake 행은 이미 큐에 있고, 옛 worker가 끝날 때 다음 worker를 띄운다. 다음 요청은 새 handoff를 만든다. 유실은 없고 번들 교체가 한 drain만큼 늦어질 수 있다.
+- 지금도 몇 분짜리 compile에서 같은 일이 생긴다. `HANDOFF_SECONDS`는 바꾸지 않는다.
 
 ## 상태표
 
@@ -109,13 +152,16 @@
 | P8 | restore로 포인터가 치워짐 | 일반 | 기존 처리 | `test_retired_pointer_is_ordinary` |
 | P9 | 프로젝트 폴더 없음 | 우선, 부재 간격만큼 지연 | 24시간·3회 관측 뒤 `target_missing` 삭제 | `test_missing_project_backs_off_and_lets_others_run` |
 | P10 | callback 없음 또는 예외 | 일반 | 보류 없음 | `test_failing_predicate_never_stops_the_drain` |
+| P11 | 큐가 255행이라 wake가 `wake_overflow`로 감 | 자리가 날 때까지 후보가 아님 | 자리가 나면 기한이 지난 행으로 승격되고 우선. 상태는 `waiting` | `test_overflowed_build_is_first_once_promoted` |
+| P12 | 보관도 1,024행으로 가득 참 | 행 없음 | 상태 `none`, rescan 안내 | `test_status_none_when_the_wake_was_not_kept` |
+| P13 | 기한이 이른 선택된 프로젝트의 `laya-sync`가 있음 | 우선 | 첫 색인 먼저, 그다음 sync | `test_build_runs_before_a_selected_sync` |
 
 ### 회차 결과
 
 | 칸 | 결과 | `attempts` | 다음 기한 | 시험 |
 |---|---|---|---|---|
-| R1 | 카드가 남고 진척 있음, 실패 수 < 3 | 0 | 즉시, 우선 | `test_partial_pass_is_due_at_once_and_picked_again` |
-| R2 | 카드가 남고 진척 있음, 실패 수 ≥ 3 | 0 | 즉시, 우선 복귀 | `test_progress_after_the_cap_restores_priority` |
+| R1 | 남은 수가 최저치보다 줄어듦, 실패 수 < 3 | 0 | 즉시, 우선 | `test_partial_pass_is_due_at_once_and_picked_again` |
+| R2 | 남은 수가 최저치보다 줄어듦, 실패 수 ≥ 3 | 0 | 즉시, 우선 복귀 | `test_progress_after_the_cap_restores_priority` |
 | R3 | 자식 실패, 누적 1·2 | +1 | 5·10초 뒤, 우선 | `test_failure_backs_off_and_others_run_meanwhile` |
 | R4 | 자식 실패, 누적 3 이상 | +1 | 기존 지연, 일반 순서 | `test_failure_cap_returns_to_ordinary_order` |
 | R5 | 누적 144 | 삭제 | 없음, 상태는 `none` | `test_status_none_after_retry_cap` |
@@ -126,6 +172,10 @@
 | R10 | 스캔이 30초를 넘음 | 0 | 최소 1장을 넣고 R1 | `test_slow_scan_still_ingests` |
 | R11 | prepare가 45초를 넘음 | +1 | R3 → R4 → R5 | `test_prepare_deadline_counts_as_failure` |
 | R12 | 선택된 sync의 진척 | 유지 | 30초 뒤(기존) | `test_runtime_wake_policy`(기존) |
+| R13 | 카드를 넣었지만 남은 수가 최저치 이상 | +1 | 기존 지연, 누적 3에서 일반 순서 | `test_ingest_without_a_lower_backlog_counts` |
+| R14 | R13과 자식 실패가 번갈아 나옴 | +1씩 | 최저치 기록이 남아 R4로 감 | `test_failure_between_passes_keeps_the_floor` |
+| R15 | 빌드 중 브랜치 전환 | 남은 수가 최저치보다 작아질 때까지 +1 | 새 view를 처음부터 넣는다. 최저치 아래로 내려가면 R1, 전부 넣으면 `ready` | `test_branch_switch_during_a_build_reaches_ready` |
+| R16 | 빌드 중 카드 편집·추가 | 남은 수가 줄면 0, 아니면 +1 | 바뀐 카드만 다시 넣는다 | `test_card_edit_during_a_build_is_reingested_once` |
 
 ### 중단과 업그레이드
 
@@ -145,6 +195,8 @@
 
 `git diff --stat v1.1.18 HEAD`는 `.memvane/settings.json`과 `docs/ROADMAP.md`만 보인다. 따라서 v1.1.18의 writer는 기준 코드의 writer와 같다. U1~U3의 시험 입력은 기준 코드의 `WakeQueue`·`settle`·cold build가 쓴다.
 
+R10과 R11의 시험은 시계와 상수를 patch해 결정적으로 만든다.
+
 같은 입력으로 끝없이 보류되는 칸은 없다. 반복 실패는 144회, 폴더 부재는 24시간에서 끝난다. R7은 기존 계약대로 새 호스트를 기다리며 다른 행을 막지 않는다.
 
 ## 합격 기준과 시험
@@ -155,14 +207,16 @@
 | 반복 실패는 상한 뒤 일반 순서, 다른 행 실행 | R3, R4 |
 | 751장은 예산이 남은 회차를 64장에서 끝내지 않음 | `test_751_card_build_ignores_the_card_cap`: 회차마다 `ingested > 64` 또는 `pending == 0`. 시간은 단정하지 않는다 |
 | 동의한 프로젝트에서 진단 ID로 오류를 읽음, 이벤트에 stderr 없음 | `test_unselected_build_failure_is_readable_by_id`, 동의가 꺼진 짝 시험 `test_unselected_build_without_consent_keeps_no_trace` |
-| 메모리 | `test_filesystem_probe_defines_no_type_per_call`: 반복 호출 뒤 `ctypes.Structure` 하위 클래스 수가 늘지 않음 |
+| 메모리 | `test_filesystem_probe_defines_no_type_per_call`: darwin에서만 실행한다. 반복 호출과 `gc.collect()` 뒤 `ctypes.Structure` 하위 클래스 수가 늘지 않음. 다른 OS에서는 함수가 바로 `None`을 돌려주므로 건너뛴다 |
 
 바뀌는 기존 시험:
 
 - `memvane/sync/tests/integration/test_initial_build_priority.py`의 `test_build_status_reports_bounded_ingest_and_vector_progress`: 첫 색인이 `SCHEMA3_MAX_INGEST`를 쓰지 않으므로 넣기 시간을 줄여 2/3장 상태를 만든다.
 - `memvane/install/tests/integration/test_initial_build.py`의 `test_phase_moves_registered_to_ready_and_status_only_reads_it`와 `test_rescan_moves_a_ready_unselected_build_back_to_building_with_one_wake`: 상태 전체를 비교하므로 `wake`를 더한다.
 - `memvane/runtime/tests/unit/test_runtime_wake_policy.py`: 기존 단정은 유지하고 `first`·`initial` 경우를 더한다.
-- 양보 코드를 지우면 `test_initial_build_priority.py`의 `Waiting` 클래스와 `test_initial_builds_never_probe_for_other_builds`, `test_schema3_vectors.py`의 양보 시험 2개를 지우고, `pull_first` 시험은 runtime으로 옮긴다. `pull_first`는 `test_lifecycle_restart_recovery.py`가 쓰므로 남긴다.
+- 양보 코드와 함께 `test_initial_build_priority.py`의 `Waiting` 클래스와 `test_initial_builds_never_probe_for_other_builds`, `test_schema3_vectors.py`의 양보 시험 2개를 지운다.
+- `pull_first`의 제품 호출부는 양보 코드뿐이다. 메서드와 `runtime/types.py`의 Protocol 선언을 지우고, `test_lifecycle_restart_recovery.py`는 `offer(pull_due=True)`로 행을 당긴다.
+- `test_runtime_dispatch.py`는 `laya_sync_yield_priority`를 임의의 지연 사유로 쓰므로 남아 있는 사유로 바꾼다.
 
 `test_schema3_sync_publish.py`와 `test_skip_freshness.py`에서 `SCHEMA3_MAX_INGEST`를 바꾸는 시험은 선택된 설치를 다루므로 바뀌지 않는다.
 
@@ -173,6 +227,7 @@
 | `runtime-wakes.sqlite3`의 `wakes` | `runtime_work`의 `offer`·`_upsert`·`pull_first`·`_promote_overflow`·`_drop_retired`·`_leave_for_other_host`·`_settle_row`·`drain` | `drain`, `pending`, `snapshot_readonly`, `wake_cancel.status`, `resource_coordination`의 sync/compile 조회, `ui/runtime_adapters.py`, `project_cleanup_evidence.py`, `product_sync_worker._initial_build_waiting` | 열 추가 없음. `attempts`를 0으로 되돌리는 경우가 하나 늘어난다 |
 | `build.json` | `create_v1`; `advance_v1`(cold build, rescan, `onboarding_activation`의 재빌드) | `lookup`, `read_v1`, `route_selection._preview_route`, `initial_build_status`, `onboarding_notice` | 없음. 판정 reader가 늘어난다 |
 | `initial-builds/<sha>.json` | `register_project`, `retire_project_pointer`(`onboarding_restore`, `project_cleanup`) | `lookup` | 없음 |
+| `runtime-wake-progress.json`(`PROGRESS_FILE`) | `_observe_progress`, `_clear_missing` | `_observe_progress` | 첫 색인 행의 최저치도 기록. 형식은 같다 |
 | `runtime-wake-failures.json` | `_record_failure_detail` | `snapshot_readonly` | 없음 |
 | 설치의 `events.jsonl`과 비공개 진단 | `runtime_dispatch._event`, `_record_build_progress`, `diagnostics.capture` | `memvane:logs`, `build_progress_events` | 선택 전 설치의 `wake.sync` 줄에 `diagnostic_id`가 붙을 수 있다 |
 
@@ -195,6 +250,11 @@ CodeGraphContext의 이 worktree 색인에서 호출부를 조회했다. `drain`
 | `_run_cold_build` | `product_sync_worker.run` | 없음 | 첫 색인 예산 |
 | `_cache_filesystem` | `checkout_view` 안 2곳 | `test_checkout_view`, `test_checkout_cache` | 서명·반환값 유지 |
 | `_diagnostic_route` | `_diagnostic_fields` | 없음 | `preview` 경로 추가 |
+| `drop_event` | `app/wiring.py` → `on_drop` | `test_runtime_dispatch` | `preview` 경로 추가 |
+| `_observe_progress` | `drain` | 없음 | 첫 색인 진행도 받음 |
+| `_own_view` | `drain`, `_wake` | 없음 | 상태 조회가 추가로 부름 |
+| `_initial_build_waiting`, `_owner_blocked` | 벡터 채우기의 `call` | `test_initial_build_priority`, `test_schema3_vectors`(patch) | 삭제, `yield_to_builds` 인자도 삭제 |
+| `WakeQueue.pull_first` | `_initial_build_waiting` | `test_initial_build_priority`, `test_lifecycle_restart_recovery` | 삭제 |
 | `initial_build_status` | `app/setup_entry.py`, `onboarding_workflow.index_origin_status` | `test_initial_build`, `test_initial_build_priority` | `wake` 필드 추가 |
 
 `index-origin-status`도 `initial_build_status`를 포함하므로 같은 `wake`를 보인다.
@@ -208,22 +268,29 @@ CodeGraphContext의 이 worktree 색인에서 호출부를 조회했다. `drain`
 3. 첫 색인 회차 예산.
 4. 상태와 setup skill.
 5. 선택 전 설치의 진단.
-6. 양보 코드 정리(결정에 따름)와 문서.
+6. 양보 코드와 `pull_first` 삭제, 문서.
 
-## 소유자 결정
+## 확정된 결정
+
+| 번호 | 결정 |
+|---|---|
+| D1 | 연속 실패 상한은 3이다 |
+| D2 | 동작하지 않는 양보 코드와 `pull_first`를 삭제한다 |
+| D3 | `index-build-status`에 `wake`를 더한다 |
+| D4 | 넣기 30초, prepare·publish 45초를 준다 |
+| D5 | rescan과 finalize의 재빌드도 우선한다 |
+| D6 | `_cache_filesystem`의 메모리 수정을 이 항목에 넣고 커밋을 나눈다 |
+
+## 열린 결정
 
 | 번호 | 결정할 것 | 추천 |
 |---|---|---|
-| D1 | 연속 실패 상한 | 3. 실패 사이 지연이 5·10초라 일시 오류를 넘기고, 다른 작업은 그 사이에도 돈다 |
-| D2 | 동작하지 않는 양보 코드 | 삭제. 실행 중인 sync의 벡터 채우기 구간(`SCHEMA3_VECTOR_SECONDS`, 240초)만큼 첫 색인이 기다릴 수 있지만, 실행 중인 compile을 기다리는 것과 같은 계약이다. 살리려면 새 판정 함수를 조건으로 쓰면 된다. 결정 전에는 그대로 둔다 |
-| D3 | `index-build-status`의 새 `wake` 필드와 의미 | 위 표대로 추가 |
-| D4 | 첫 색인 회차의 시간: 스캔 뒤 넣기 30초, prepare·publish 45초 | 채택. 45초 예산을 전체로 묶으면 큰 위키에서 prepare 여유가 지금보다 줄어든다 |
-| D5 | rescan과 finalize의 재빌드(P5)도 우선할지 | 우선. ROADMAP 문구는 게시된 색인이 없는 설치지만, 선택 전에는 recall이 비어 있고 `ready`에서 끝난다 |
-| D6 | `_cache_filesystem` 수정을 이 항목에 넣을지 | 포함. ROADMAP 범위 문구에는 없지만 장수 상한 제거의 선행 조건이다 |
+| D7 | 수동 `wiki-compile`이 유료 중복 판정 뒤 `owner_busy`로 끝나면 판정이 유실되는 칸 | 이 항목에서는 유지하고 별도 항목으로 고친다. 지금도 있는 칸이고, 이 변경은 owner 보유 총시간을 줄인다. 판정 전에 잡은 증명을 게시까지 이어 쓰거나 판정을 저장하는 방법은 위키 쓰기 계약을 바꾸므로 따로 설계해야 한다 |
 
 ## 미확인과 한계
 
 - 측정은 호스트 1대에서 구성마다 1회다. 큰 카드, 느린 디스크, 다른 OS, 시스템 Python 3.9의 메모리는 재지 않았다.
 - 20,000장의 prepare 시간은 외삽값이다.
-- `target_child_failed` 외의 `wake.drop`·`target_preparing_stalled` 이벤트는 선택 전 설치에서 `update` 경로로 찾으므로 설치 로그에 남지 않을 수 있다. 이 항목의 범위에 넣지 않았다.
+- 수동 `wiki-compile`이 `owner_busy`로 끝나면 stdout이 비어 있어 skill이 사유를 보여 주지 못한다. 이 항목의 범위에 넣지 않았다.
+- owner 빈 구간은 자식을 직접 이어 실행해 쟀다. `drain`의 정산과 디스패처 시간은 포함하지 않는다.
 - `SYNC_SECONDS`는 86,400초다. 응답하지 않는 첫 색인 자식은 그동안 큐를 막는다. 기존 동작이며 이 설계는 바꾸지 않는다.
