@@ -177,7 +177,8 @@
 | R14 | R13과 자식 실패가 번갈아 나옴 | +1씩 | 최저치 기록이 남아 R4로 감 | `test_failure_between_passes_keeps_the_floor` |
 | R15 | 빌드 중 브랜치 전환 | 0 | 새 view를 자기 최저치로 처음부터 넣는다. R1을 거쳐 `ready` | `test_branch_switch_during_a_build_reaches_ready`, `test_other_work_does_not_inherit_the_floor` |
 | R16 | 빌드 중 카드 편집·추가 | 남은 수가 줄면 0, 아니면 +1 | 바뀐 카드만 다시 넣는다. 같은 브랜치에 카드가 한꺼번에 늘면 남은 수가 최저치 아래로 내려갈 때까지 세고, 그 뒤 R2로 돌아온다 | `test_card_edit_during_a_build_is_reingested_once` |
-| R17 | `ready` 뒤 ACK 전에 worker가 죽고 재스캔이 이어짐 | 0 | 재빌드는 끝난 빌드의 최저치를 물려받지 않는다 | `test_rescan_of_a_published_build_is_first_until_ready` |
+| R17 | 첫 빌드의 `ready` 뒤 ACK 전에 worker가 죽고 재스캔이 이어짐(`first_`→`rescan_`) | 0 | `of`가 달라 끝난 첫 빌드의 최저치를 물려받지 않는다 | `test_rescan_of_a_published_build_is_first_until_ready` |
+| R19 | 카드를 남긴 회차가 있던 재빌드의 `ready` 뒤, ACK 전에 worker가 죽거나 ACK의 `_clear_missing` 쓰기가 실패하고, 최저치가 남은 채 같은 브랜치의 재스캔이 이어짐(`rescan_`→`rescan_`) | 남은 수가 옛 최저치 이상이면 +1 | `of`가 같아 옛 최저치를 물려받는다. 회차마다 기존 지연을 따르고 3회 뒤 우선순위를 잃는다. 넣은 카드는 남으므로 일반 순서로 이어 가고, 남은 수가 옛 최저치 아래로 내려가면 R2로 돌아오며, 전부 넣으면 `ready`다 | 없음(코드 대조) |
 | R18 | 최저치 파일을 쓰지 못함 | +1 | 기존 지연, 누적 3에서 일반 순서 | `test_progress_that_cannot_be_recorded_counts` |
 
 ### 중단과 업그레이드
