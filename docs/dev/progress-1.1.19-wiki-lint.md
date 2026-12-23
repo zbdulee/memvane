@@ -203,7 +203,7 @@ lifecycle run이 예외로 끝나도 lint는 돌므로 개수가 갱신되고, l
 | 15 | 같은 바이트를 같은 초에 원자 교체 | `ino`·`ctime`이 달라 다시 읽음, 개수 동일 | L `test_same_bytes_replace_rereads` |
 | 16 | 재부팅으로 `st_dev` 변화 | stamp와 지문에 dev가 없어 재사용·건너뜀 | L `test_device_change_reuses_facts` |
 | 17 | 순회 중 중단(쓰기 전) | 이전 기록 그대로, 다음 실행이 다시 순회 | L `test_kill_before_write_keeps_record` |
-| 18 | 이벤트 뒤 첫 상태 쓰기만 실패 / 두 쓰기 모두 실패 | 이전 결과 + `lint_failed` / 기록 불변. 다음 실행이 다시 세고 이벤트를 남김, dedup 실행 | L `test_write_failure_recounts_next_run` |
+| 18 | 이벤트 뒤 첫 상태 쓰기만 실패 / 두 쓰기 모두 실패 | 이전 결과 + `lint_failed` / 기록 불변. 다음 실행이 다시 세고 이벤트를 남김, dedup 실행 | L `test_write_failure_recounts_next_run`, `test_failed_writes_still_run_dedup` |
 | 19 | 이벤트 쓰기 실패 | 상태는 저장, 재시도 없음 | L `test_lost_event_does_not_block` |
 | 20 | 나열 오류(읽을 수 없는 하위 디렉터리) | 개수를 내지 않고 이전 결과 유지, `wiki_listing_failed`. 권한이 그대로면 매 실행 같은 보고, 복구되면 완주 | L `test_listing_error_keeps_result` |
 | 21 | 두 자식이 겹쳐 씀 | lint 파일만 뒤의 쓰기가 남음. 옛 지문이 남으면 다음 실행이 다시 셈. lifecycle 기록은 영향 없음 | 시험 없음(원자 쓰기, 무과금 재계산) |
@@ -218,7 +218,7 @@ lifecycle run이 예외로 끝나도 lint는 돌므로 개수가 갱신되고, l
 | 30 | `related`·alias에 `"\ud800"` | 쓰기 성공, 개수 정상 | L `test_lone_surrogate_is_stored` |
 | 31 | 손상·틀린 모양의 lint 파일 | 버리고 처음부터 | L `test_invalid_record_restarts` |
 
-R은 해석 칸마다 단정한다: rel, `.md` 생략, `canonicalKey`, 키와 stem이 다른 카드를 가리킴(키가 이긴다), 산 카드와 `discarded` 카드가 같은 키, `discarded` 카드만 그 키(대상 없음), `C#`만 있을 때의 `C++`(대상 없음), slug만 겹치는 카드가 있는 정확한 키(열림), 산 카드 둘이 같은 키이고 stem은 유일(여럿), stem 중복(여럿), 대상 없음, `[[x|label]]`, `.memvane/wiki/` 접두, collection 접두, 폴더가 틀린 경로, surrogate.
+R은 해석 칸마다 단정한다: rel, `.md` 생략, `canonicalKey`, 키와 stem이 다른 카드를 가리킴(키가 이긴다), `C#`만 있을 때의 `C++`(대상 없음), slug만 겹치는 카드가 있는 정확한 키(열림), 산 카드 둘이 같은 키이고 stem은 유일(여럿), stem 중복(여럿), 대상 없음, `[[x|label]]`, `.memvane/wiki/` 접두, collection 접두, 폴더가 틀린 경로, surrogate. `discarded` 카드만 그 키인 칸(대상 없음)은 L `test_only_live_cards_give_keys`와 U `test_wiki_api.py`가 본다. 산 카드와 `discarded` 카드가 같은 키를 가진 칸은 직접 단정하는 시험이 없다.
 
 U:
 
@@ -266,6 +266,7 @@ U:
 | `memvane/wiki/card/README.md`, `memvane/wiki/lifecycle/README.md`, `memvane/ui/README.md` | 현재 동작 |
 | `docs/dev/contexts/release.md` | `-wiki-lint.json` 형식 |
 | `skills/logs/SKILL.md` | `wiki.lint` 이벤트 |
+| `.gitignore` | wiki의 숨김 파일(`.memvane/wiki/**/.*`) 제외 |
 | `scripts/code-quality-baseline.json` | 없어진 `relatedRel`의 항목 제거 |
 
 `ui/dist` 재빌드에는 main checkout의 `ui/node_modules`를 symlink로 쓴다. `.gitignore`의 `ui/node_modules/`는 symlink에 걸리지 않으므로 링크를 stage하지 않고 빌드 뒤 지운다.
