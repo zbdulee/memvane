@@ -47,6 +47,10 @@ def recovery_key(target, generation, proof):
     return verify_proof_key(target, generation['originKey'], proof)
 
 
+def _recovery_used(cur, key):
+    return cur.execute('SELECT 1 FROM suppressions WHERE kind=? AND key=?', (RECOVERY, key)).fetchone() is not None
+
+
 def _closed_unreturned_job(cur, review, generation):
     rows = cur.execute("SELECT job_id,payload_json FROM verify_jobs WHERE target_path=? "
                        "AND state IN ('done','dropped') AND claim_token IS NULL AND claim_pid IS NULL "
@@ -63,6 +67,11 @@ def _closed_unreturned_job(cur, review, generation):
     return None, next((cause for cause in _CAUSES if cause in found), EVIDENCE_MISSING)
 
 
+def _same_life(recorded, origin, ambiguous):
+    """A converted card without its publication cannot tell lives apart, so every recorded origin is its own."""
+    return bool(ambiguous) or recorded in (None, origin)
+
+
 def _is_ordinary(job):
     return job.get('kind', 'review') == 'review' and not any(job.get(key) for key in _SPECIAL_REVIEWS)
 
@@ -70,7 +79,7 @@ def _is_ordinary(job):
 def _same_ordinary_review(job, review, origin, ambiguous):
     from memvane.wiki.pipeline.review_reload import proof_digest_of
     return (_is_ordinary(job) and not job.get('_verdict')
-            and (ambiguous or job.get('_publishOrigin') in (None, origin))
+            and _same_life(job.get('_publishOrigin'), origin, ambiguous)
             and proof_digest_of(job.get('expectedTargetHash'), job.get('sourceRevisions')) == review['proofDigest'])
 
 
@@ -114,7 +123,10 @@ def _review_life(cur, job):
     sha, revisions = job.get('expectedTargetHash'), job.get('sourceRevisions')
     image, generations, _ = _target_ledger_evidence(cur, job['targetPath'], include_audit=False)
     current = current_publish_generation(sha, revisions_digest_of(revisions), image, generations) or {}
-    return proof_digest_of(sha, revisions), current.get('originKey', job.get('_publishOrigin')), current.get('ambiguous')
+    ambiguous, origin = current.get('ambiguous'), current.get('originKey')
+    # The first review of a new life is stored while the ledger still shows the previous one.
+    origin = origin if ambiguous else job.get('_publishOrigin') or origin
+    return proof_digest_of(sha, revisions), origin, ambiguous
 
 
 def consume_environment_wait(cur, job, now):
@@ -124,24 +136,29 @@ def consume_environment_wait(cur, job, now):
     if not _is_ordinary(job) or not job.get('targetPath'):
         return
     target = job['targetPath']
-    proof, origin, _ = _review_life(cur, job)
+    proof, origin, ambiguous = _review_life(cur, job)
     if proof is None:
         return
-    # A stored pass can carry the same environment; it is an answer, not a wait.
-    cur.execute("DELETE FROM suppressions WHERE ((kind=? AND key=?) OR (kind=? AND key=?)) AND body_hash=? "
-                "AND json_extract(payload_json,'$.engineEnvironment') IS NOT NULL "
-                "AND json_extract(payload_json,'$.verdict') IS NULL "
-                "AND COALESCE(json_extract(payload_json,'$.publishOrigin'),?) IS ?",
-                (VERIFY_VERDICT_KIND, target, VERIFY_PROOF_KIND, verify_proof_key(target, origin, proof), proof,
-                 origin, origin))
+    copies = json.dumps([target], ensure_ascii=False)[:-1] + ','
+    rows = cur.execute('SELECT kind,key,payload_json FROM suppressions WHERE body_hash=? AND '
+                       '((kind=? AND key=?) OR (kind=? AND key>=? AND key<?))',
+                       (proof, VERIFY_VERDICT_KIND, target, VERIFY_PROOF_KIND, copies, copies + '\uffff')).fetchall()
+    for row in rows:
+        saved = json.loads(row['payload_json'])
+        # A stored pass can carry the same environment; it is an answer, not a wait.
+        if (saved.get('engineEnvironment') and saved.get('verdict') is None
+                and _same_life(saved.get('publishOrigin'), origin, ambiguous)):
+            cur.execute('DELETE FROM suppressions WHERE kind=? AND key=?', (row['kind'], row['key']))
     held, saved = receipt(cur, target)
-    if held == proof and saved.get('origin') == origin and saved.get('state') == 'initial_unpaid':
+    if held == proof and saved.get('state') == 'initial_unpaid' and _same_life(saved.get('origin'), origin, ambiguous):
         write_receipt(cur, target, proof, {**saved, 'state': 'initial_resumed'}, now)
 
 
 def _resume_spent(cur, job):
-    """An environment change already resumed this life and input, and one of its reviews paid."""
+    """The life and input used its correction, or a review that an environment change resumed, for a paid entry."""
     proof, origin, ambiguous = _review_life(cur, job)
+    if _recovery_used(cur, recovery_key(job['targetPath'], {'originKey': origin}, proof)):
+        return True
     rows = cur.execute('SELECT job_id,payload_json FROM verify_jobs WHERE target_path=?', (job['targetPath'],)).fetchall()
     peers = {row['job_id']: json.loads(row['payload_json']) for row in rows}
     peers = {job_id: peer for job_id, peer in peers.items()
@@ -163,24 +180,21 @@ def close_retry(cur, job, state, reason, retry):
     return retry
 
 
-def wait_superseded(cur, row, proof, origin):
+def wait_superseded(cur, row, proof):
     """A newer review of the same life and input already spent this closed job's wait."""
-    from memvane.wiki.pipeline.review_reload import proof_digest_of
-
-    newer = cur.execute('SELECT payload_json FROM verify_jobs WHERE target_path=? AND (created_ns>? OR '
-                        '(created_ns=? AND job_id>?))',
-                        (row['target_path'], row['created_ns'], row['created_ns'], row['job_id'])).fetchall()
-    return any(job.get('kind', 'review') == 'review'
-               and (origin is None or job.get('_publishOrigin') in (None, origin))
-               and proof_digest_of(job.get('expectedTargetHash'), job.get('sourceRevisions')) == proof
-               for job in (json.loads(item['payload_json']) for item in newer))
+    recorded, target = json.loads(row['payload_json']).get('_publishOrigin'), row['target_path']
+    newer = [json.loads(item['payload_json']) for item in cur.execute(
+        'SELECT payload_json FROM verify_jobs WHERE target_path=? AND (created_ns>? OR (created_ns=? AND job_id>?))',
+        (target, row['created_ns'], row['created_ns'], row['job_id'])).fetchall()]
+    lives = [_review_life(cur, {**job, 'targetPath': target}) for job in newer if job.get('kind', 'review') == 'review']
+    return any(spent == proof and _same_life(recorded, origin, ambiguous) for spent, origin, ambiguous in lives)
 
 
 def recovery_admission(cur, review, generation, status):
     if not generation or not review.get('proofDigest'):
         return None
     key = recovery_key(review['targetPath'], generation, review['proofDigest'])
-    if cur.execute('SELECT 1 FROM suppressions WHERE kind=? AND key=?', (RECOVERY, key)).fetchone():
+    if _recovery_used(cur, key):
         return 'used'
     if not review.get('engine'):
         return None
@@ -215,7 +229,7 @@ def _resolve_review_status(cur, payload, current, status, evidence, now):
             return 'engineUnknown', [], None
         settled = {'cardSha256': sha, 'sourceRevisionsDigest': revision, 'jobKind': 'review',
                    'publishOrigin': current['originKey']}
-        # Rule 2: the suppression is the only settlement effect and write failures raise.
+        # Rule 2: the reason and its audit row are the whole effect, so a failed write raises.
         write_review_suppression(cur, target, proof, {**settled, 'result': repair, 'reasons': [repair]}, now)
         cur.execute("INSERT INTO audit_events(kind,target_path,body_hash,payload_json,created_ns) "
                     "VALUES('verify_log',?,?,?,?)",
@@ -315,7 +329,7 @@ def _verify_jobs_status(cur, target: str, sha: str, revisions: list | None, *,
             continue
         if not (isinstance(payload, dict) and payload.get('kind', 'review') == 'review'
                 and payload.get('expectedTargetHash') == sha
-                and (ambiguous or payload.get('_publishOrigin') in (None, origin))):
+                and _same_life(payload.get('_publishOrigin'), origin, ambiguous)):
             continue
         if wanted is not None:
             recorded_revs = _canonical_revisions(payload.get('sourceRevisions'))

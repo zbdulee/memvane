@@ -6,7 +6,7 @@ archive (R); the provider is a fake and each entry it receives is counted.
 import random
 from unittest.mock import patch
 
-from memvane.wiki.compile.tests.ledger_fixture import ReviewLifeFixture
+from memvane.wiki.compile.tests.ledger_fixture import ReviewLifeFixture, ReviewRightsFixture
 from memvane.wiki.pipeline import api as pipeline
 
 
@@ -14,32 +14,8 @@ NO_ENTRY = 'review_no_unreturned_entry'
 CORRECTED = ('pass:1', 'settle')
 
 
-class ReviewPaidRights(ReviewLifeFixture):
-    def wait(self, name, *before, released=False):
-        """An ordinary review that closed without a verifier CLI."""
-        self.start_life(name)
-        self.play('review', *before, 'absent', released=released)
-        self.assertTrue(self.convert_history())
-        self.assert_waiting()
-
-    def resume(self, name, *before, released=False):
-        self.wait(name, *before, released=released)
-        self.play('environment', 'pass:1')
-        jobs, waits, _, _ = self.ledger()
-        self.assertEqual((jobs[-1]['state'], jobs[-1]['payload'].get('_environmentResume'), waits),
-                         ('queued', True, []))
-
-    def correction(self, name, purpose):
-        """A queued correction, from a closed unreturned review or for a card without history."""
-        self.start_life(name)
-        if purpose == 'missing':
-            self.play('prune', released=True)
-        else:
-            self.play('review', 'interrupt', 'interrupt', 'stall')
-        self.assertTrue(self.convert_history())
-        self.play('pass:1')
-        self.assertEqual(len(self.ledger()[2]), 1)
-        return self.paid()
+class ReviewPaidRights(ReviewRightsFixture):
+    purposes = ('unreturned', 'missing', 'forgotten')
 
     def test_a_resumed_review_pays_at_most_one_job_and_one_correction(self):
         interrupted = 'review_recovery_interrupted'
@@ -53,6 +29,7 @@ class ReviewPaidRights(ReviewLifeFixture):
             ('e08', ('invalid',), 'invalid_extractor_json', 1, 0),
             ('e09', ('interrupt', 'absent', *CORRECTED), 'inconclusive', 2, 1),
             ('e09b', ('returned-error', 'absent', 'pass:0'), NO_ENTRY, 1, 0),
+            ('e09c', ('transport', 'absent', 'pass:0'), NO_ENTRY, 1, 0),
             ('e12', ('environment', 'pass:0', 'settle'), 'inconclusive', 1, 0),
             ('e17', ('interrupt', 'interrupt', 'stall', 'expire', 'pass:0'), 'review_evidence_missing', 2, 0),
             ('e19', ('expire', 'interrupt', 'interrupt', 'stall', *CORRECTED), 'inconclusive', 3, 1),
@@ -165,6 +142,36 @@ class ReviewPaidRights(ReviewLifeFixture):
         self.assertEqual(self.ledger()[3]['result'], 'inconclusive')
         self.play('environment', 'pass:0', 'settle', 'paid:1')
 
+    def test_a_review_of_another_life_or_input_leaves_the_wait(self):
+        self.wait('other-life')
+        waits = self.ledger()[1]
+        self.play('rebirth-review')
+        self.assertEqual(self.ledger()[1], waits)
+
+        # The writer stopped after storing the first review of a life that was never published.
+        self.wait('unborn-life')
+        waits = self.ledger()[1]
+        self.play('p02')
+        self.assertEqual((self.ledger()[0][-1]['state'], self.ledger()[1]), ('queued', waits))
+        self.play('settle', 'paid:0')
+        self.assert_waiting()
+        self.play('environment', 'pass:1', 'settle')
+        self.assert_closed('inconclusive', 1)
+
+        for life in ('known-N', 'forgotten-before-N'):
+            with self.subTest(life=life):
+                self.wait('other-input', life=life)
+                waits = self.ledger()[1]
+                self.play('edited', 'manual-review')
+                self.assertEqual(self.ledger()[1], waits)
+
+    def test_a_spent_correction_leaves_nothing_to_wait_for(self):
+        for life in ('known-N', 'forgotten-before-N'):
+            with self.subTest(life=life):
+                self.resume('e22c', life=life)
+                self.play('interrupt', 'interrupt', 'stall', *CORRECTED, 'manual-review', 'absent')
+                self.assert_closed('requeue_exhausted', 3, corrections=1)
+
     def test_e14_the_wait_and_its_resume_commit_together(self):
         self.wait('e14')
         self.play('environment')
@@ -186,7 +193,22 @@ class ReviewPaidRights(ReviewLifeFixture):
         self.play('settle')
         self.assert_closed('inconclusive', 1)
 
-    def test_released_waits_are_read_once_and_then_follow_the_new_rule(self):
+    def test_a_released_wait_is_resumed_once(self):
+        for life in ('known-R', 'known-T'):
+            with self.subTest(life=life):
+                self.resume('e02', life=life)
+                self.play('settle')
+                self.assert_closed('inconclusive', 1)
+
+                self.resume('e21', 'interrupt', life=life)
+                self.play('settle')
+                self.assert_closed('inconclusive', 2)
+
+                self.resume('e03', life=life)
+                self.play('interrupt', 'interrupt', 'stall', *CORRECTED)
+                self.assert_closed('inconclusive', 3, corrections=1)
+
+    def test_released_loops_end_after_one_more_resume(self):
         release = 'v1.1.18'
         self.start_life('e15')
         self.play('review', 'absent', 'environment', released=release)
@@ -215,7 +237,7 @@ class ReviewPaidRights(ReviewLifeFixture):
         self.play('manual-review', 'settle', 'environment', 'pass:0', 'paid:3')
 
     def test_a_correction_keeps_its_right_until_it_enters(self):
-        for purpose in ('unreturned', 'missing'):
+        for purpose in self.purposes:
             with self.subTest(purpose=purpose):
                 before = self.correction(f'r01-{purpose}', purpose)
                 job = self.ledger()[0][-1]['jobId']
@@ -251,43 +273,54 @@ class ReviewPaidRights(ReviewLifeFixture):
                 self.play('interrupt', 'gone', 'pass:0')
                 self.assert_closed('review_recovery_interrupted', before + 1, corrections=1)
 
+                # Without an engine no slot is checked, so only the receipt shows that the right is spent.
+                before = self.correction(f'r06b-{purpose}', purpose)
+                self.play('interrupt', 'unlisted')
+                job = self.ledger()[0][-1]
+                self.assertEqual((job['state'], job['reason']), ('dropped', 'review_recovery_interrupted'))
+                self.assert_closed('review_recovery_interrupted', before + 1, corrections=1)
+
                 before = self.correction(f'r08-{purpose}', purpose)
                 self.play(*('absent', 'environment') * 2, 'before-reservation', 'settle', 'pass:0')
                 self.assert_closed('requeue_exhausted', before, corrections=1)
 
     def test_r07_a_manual_review_replaces_a_waiting_correction(self):
-        self.correction('r07', 'unreturned')
-        self.play('absent', 'manual-review', 'absent')
-        jobs, _, recoveries, _ = self.ledger()
-        self.assertEqual([(job['state'], job['reason']) for job in jobs[1:]],
-                         [('done', 'superseded'), ('dropped', 'requeue_exhausted')])
-        self.assertEqual(recoveries, {})
-        self.assert_waiting()
-        self.play('environment', 'pass:1', 'settle')
-        self.assert_closed('inconclusive', 3)
+        for purpose in self.purposes:
+            with self.subTest(purpose=purpose):
+                before = self.correction(f'r07-{purpose}', purpose)
+                self.play('absent', 'manual-review', 'absent')
+                jobs, _, recoveries, _ = self.ledger()
+                self.assertEqual([(job['state'], job['reason']) for job in jobs[-2:]],
+                                 [('done', 'superseded'), ('dropped', 'requeue_exhausted')])
+                self.assertEqual(recoveries, {})
+                self.assert_waiting()
+                self.play('environment', 'pass:1', 'settle')
+                self.assert_closed('inconclusive', before + 1)
 
     def test_r07_a_new_life_releases_a_queued_correction(self):
-        for held in ((), ('absent',)):
-            with self.subTest(held=held):
-                self.correction(f'r07-life-{len(held)}', 'unreturned')
-                self.play(*held, 'rebirth-review', 'settle')
-                jobs, _, recoveries, _ = self.ledger()
-                self.assertEqual([(job['state'], job['reason']) for job in jobs[1:]],
-                                 [('done', 'superseded'), ('done', 'kept')])
-                self.assertEqual(recoveries, {})
-                self.assert_closed('inconclusive', 3)
+        for purpose in self.purposes:
+            for held in ((), ('absent',)):
+                with self.subTest(purpose=purpose, held=held):
+                    before = self.correction(f'r07-life-{purpose}-{len(held)}', purpose)
+                    self.play(*held, 'rebirth-review', 'settle')
+                    jobs, _, recoveries, _ = self.ledger()
+                    self.assertEqual([(job['state'], job['reason']) for job in jobs[-2:]],
+                                     [('done', 'superseded'), ('done', 'kept')])
+                    self.assertEqual(recoveries, {})
+                    self.assert_closed('inconclusive', before + 1)
 
     def test_r10_the_close_and_the_correction_right_commit_together(self):
-        for stop, state in (('unavailable-before-close', 'claimed'), ('unavailable-after-close', 'deferred')):
-            with self.subTest(stop=stop):
-                before = self.correction(f'r10-{state}', 'unreturned')
-                self.play('unavailable', stop)
-                jobs, _, recoveries, _ = self.ledger()
-                self.assertEqual((jobs[-1]['state'], len(recoveries)), (state, 1))
-                self.play('absent')
-                self.assertEqual(self.ledger()[0][-1]['state'], 'deferred')
-                self.play('pass:0', 'environment', 'settle')
-                self.assert_closed('inconclusive', before + 1, corrections=1)
+        for purpose in self.purposes:
+            for stop, state in (('unavailable-before-close', 'claimed'), ('unavailable-after-close', 'deferred')):
+                with self.subTest(purpose=purpose, stop=stop):
+                    before = self.correction(f'r10-{purpose}-{state}', purpose)
+                    self.play('unavailable', stop)
+                    jobs, _, recoveries, _ = self.ledger()
+                    self.assertEqual((jobs[-1]['state'], len(recoveries)), (state, 1))
+                    self.play('absent')
+                    self.assertEqual(self.ledger()[0][-1]['state'], 'deferred')
+                    self.play('pass:0', 'environment', 'settle')
+                    self.assert_closed('inconclusive', before + 1, corrections=1)
 
 
 class ReviewPaidBounds(ReviewLifeFixture):
@@ -295,51 +328,74 @@ class ReviewPaidBounds(ReviewLifeFixture):
 
     exits = (0, 41)
 
-    def begin(self, name):
+    def begin(self, name, *, forgotten=False):
         self.start_life(name)
-        self.play('review')
+        self.play('review', released=forgotten)
+        if forgotten:
+            self.forget_publication()
         self.assertTrue(self.convert_history())
 
     def test_the_bounds_are_reached_exactly(self):
-        self.begin('bound')
-        self.play('interrupt', 'absent', 'environment', 'pass:1', 'interrupt', 'interrupt', 'stall', 'paid:3', *CORRECTED)
-        self.assert_closed('inconclusive', 4, corrections=1)
+        for forgotten in (False, True):
+            with self.subTest(forgotten=forgotten):
+                self.begin(f'bound-{forgotten}', forgotten=forgotten)
+                self.play('interrupt', 'absent', 'environment', 'pass:1', 'interrupt', 'interrupt', 'stall', 'paid:3',
+                          *CORRECTED)
+                self.assert_closed('inconclusive', 4, corrections=1)
 
-        self.begin('transport-bound')
-        self.play(*('returned-error', 'transport') * 3, 'returned-error', 'absent', 'paid:7', 'environment', 'pass:1',
-                  'interrupt', 'transport', *('returned-error', 'transport') * 3, 'paid:15', *CORRECTED)
-        self.assert_closed('inconclusive', 16, corrections=1)
-
-    def random_life(self, rng, events, steps):
-        """Play random events; a resume after a paid resumed life would raise."""
-        for _ in range(steps):
-            before = {job['jobId'] for job in self.ledger()[0] if job['payload'].get('_environmentResume')}
-            resumed_and_paid = bool(before) and self.paid() > 0
-            self.reconcile()
-            after = {job['jobId'] for job in self.ledger()[0] if job['payload'].get('_environmentResume')}
-            if resumed_and_paid:
-                self.assertEqual(after, before)
-            self.play(rng.choice(events))
-        for _ in range(3):
-            self.play('environment')
-            self.reconcile()
-            self.play('settle')
-        jobs, waits, _, verdict = self.ledger()
-        self.assertEqual([job for job in jobs if job['state'] in ('queued', 'claimed', 'deferred')], [])
-        self.assertEqual(waits, [])
-        self.assertTrue(verdict['result'])
+                self.begin(f'transport-bound-{forgotten}', forgotten=forgotten)
+                self.play(*('returned-error', 'transport') * 3, 'returned-error', 'absent', 'paid:7', 'environment',
+                          'pass:1', 'interrupt', 'transport', *('returned-error', 'transport') * 3, 'paid:15', *CORRECTED)
+                self.assert_closed('inconclusive', 16, corrections=1)
 
     def reconcile(self):
         from memvane.wiki.verify import api as verify
 
         verify.reconcile_unreviewed(self.root, self.config)
 
+    def resumed(self):
+        return {job['jobId'] for job in self.ledger()[0] if job['payload'].get('_environmentResume')}
+
+    def random_life(self, rng, events, steps, *, bounded):
+        """Play random events; in a bounded order, a resume after a paid resumed life would raise."""
+        played = []
+        for _ in range(steps):
+            before = self.resumed()
+            spent = bounded and before and self.paid() > 0
+            self.reconcile()
+            if spent:
+                self.assertEqual(self.resumed(), before, played)
+            played.append(rng.choice(events))
+            self.play(played[-1])
+        for _ in range(3):
+            self.play('environment')
+            self.reconcile()
+            self.play('settle')
+        jobs, waits, _, verdict = self.ledger()
+        self.assertEqual([job for job in jobs if job['state'] in ('queued', 'claimed', 'deferred')], [], played)
+        self.assertEqual(waits, [], played)
+        self.assertTrue(verdict['result'], played)
+        paid = self.paid()
+        self.play('environment', 'pass:0', 'settle', f'paid:{paid}')
+        return played
+
+    failures = ('environment', 'absent', 'absent', 'interrupt', 'returned-error', 'refund', 'before-reservation')
+
     def test_random_orders_stay_within_the_bounds(self):
         rng = random.Random(1119)
-        failures = ('environment', 'absent', 'absent', 'interrupt', 'returned-error', 'refund', 'before-reservation')
-        for bound, events in ((4, failures), (16, (*failures, 'transport', 'transport', 'transport'))):
+        for bound, events in ((4, self.failures), (16, (*self.failures, 'transport', 'transport', 'transport'))):
             for index in range(8):
                 with self.subTest(bound=bound, index=index):
-                    self.begin(f'random-{bound}-{index}')
-                    self.random_life(rng, events, 18)
+                    self.begin(f'random-{bound}-{index}', forgotten=index % 2 == 1)
+                    self.random_life(rng, events, 18, bounded=True)
                     self.assertLessEqual(self.paid(), bound)
+
+    def test_random_orders_with_outside_changes_end(self):
+        """Card absence, manual reviews and retention each open at most one more bounded round."""
+        rng = random.Random(2026)
+        outside = ('gone', 'manual-review', 'expire')
+        for index in range(10):
+            with self.subTest(index=index):
+                self.begin(f'outside-{index}', forgotten=index % 2 == 1)
+                played = self.random_life(rng, (*self.failures, *outside), 18, bounded=False)
+                self.assertLessEqual(self.paid(), 4 * (1 + sum(event in outside for event in played)), played)

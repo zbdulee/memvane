@@ -90,7 +90,7 @@ def _has_newer_settled_review(cur, target: str, created_ns: int, job_id: str,
 
 def _is_spent_wait(cur, row, proof, verdict):
     return bool(verdict.get('engineEnvironment') and verdict.get('verdict') is None
-                and wait_superseded(cur, row, proof, verdict.get('publishOrigin')))
+                and wait_superseded(cur, row, proof))
 
 
 def _promote_pruned_verify_verdicts(cur, job_ids: list[str], now_ns: int) -> None:

@@ -88,7 +88,7 @@ class LedgerFixture(FixtureCase):
 
 SETTLED = ('review_unreturned_entry_unproved', 'review_transport_exhausted', 'review_no_unreturned_entry',
            'review_evidence_missing')
-_EXITS = ('interrupt', 'before-reservation', 'returned-error-stop', 'unavailable-before-close',
+_EXITS = ('interrupt', 'p02', 'before-reservation', 'returned-error-stop', 'unavailable-before-close',
           'unavailable-after-close')
 
 
@@ -97,7 +97,8 @@ class ReviewLifeFixture(LedgerFixture):
 
     ``pass:N`` reconciles once and expects N queued reviews, ``paid:N`` expects N entries so far.
     ``environment`` changes the verifier CLI, ``absent`` uses up one job's attempts without a CLI,
-    ``gone`` runs the worker while the card is missing, ``expire`` applies both retention periods,
+    ``unlisted`` runs the worker while the project does not allow the engine, ``gone`` while the card is missing,
+    ``edited`` changes the card bytes, ``expire`` applies both retention periods,
     and any other event is a mode of ``tagged_image_history.py``.
     """
 
@@ -132,6 +133,13 @@ class ReviewLifeFixture(LedgerFixture):
             store.prune_terminal(time.time_ns() + 31 * DAY_NS)
             store.prune_audit(time.time_ns() + 400 * DAY_NS)
 
+    def forget_publication(self):
+        """Thirty-one days pass before the upgrade: the card keeps a life that names no publication."""
+        self.expire()
+        self.assertTrue(self.convert_history())
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertTrue(store.current_image_lineage(self.target(self.name))['ambiguous'])
+
     def while_gone(self, *events, released=False):
         hidden = self.path(self.name).with_suffix('.hidden')
         self.path(self.name).rename(hidden)
@@ -151,6 +159,13 @@ class ReviewLifeFixture(LedgerFixture):
                 self.expire()
             elif name == 'gone':
                 self.while_gone('verify', released=released)
+            elif name == 'unlisted':
+                settings = self.config['compile']['extractor']
+                with patch.dict(settings, builtins=['codex']):
+                    self.play('verify', 'verify', released=released)
+            elif name == 'edited':
+                card = self.path(self.name)
+                card.write_bytes(card.read_bytes() + b'\nAnother sentence.\n')
             elif name == 'absent':
                 for _ in range(3):
                     self.seed(self.name, 'unavailable', released=released)
@@ -192,3 +207,51 @@ class ReviewLifeFixture(LedgerFixture):
             self.assertEqual((verdict.get('verdict') or verdict['result'], waits, len(recoveries)),
                              (result, [], corrections))
             self.play('pass:0', 'settle', 'environment', 'pass:0', 'settle')
+
+
+class ReviewRightsFixture(ReviewLifeFixture):
+    """Starting points of the state tables: a wait, a resume and a queued correction."""
+
+    # name: (writer of the first review, publication forgotten before the wait closes, or after, writer of the wait)
+    lives = {
+        'known-N': (False, None, False), 'known-R': ('v1.1.18', None, 'v1.1.18'), 'known-T': (True, None, True),
+        'forgotten-after-T': (True, 'after', True), 'forgotten-before-R': (True, 'before', 'v1.1.18'),
+        'forgotten-before-N': (True, 'before', False),
+    }
+    forgotten = tuple(name for name in lives if name.startswith('forgotten'))
+
+    def wait(self, name, *before, life='known-N'):
+        """An ordinary review that closed without a verifier CLI."""
+        first, forget, last = self.lives[life]
+        self.start_life(f'{name}-{life}')
+        self.play('review', released=first)
+        if forget == 'before':
+            self.forget_publication()
+        self.play(*before, 'absent', released=last)
+        if forget == 'after':
+            self.forget_publication()
+        self.assertTrue(self.convert_history())
+        self.assert_waiting()
+
+    def resume(self, name, *before, life='known-N'):
+        self.wait(name, *before, life=life)
+        self.play('environment', 'pass:1')
+        jobs, waits, _, _ = self.ledger()
+        self.assertEqual((jobs[-1]['state'], jobs[-1]['payload'].get('_environmentResume'), waits),
+                         ('queued', True, []))
+
+    def correction(self, name, purpose):
+        """A queued correction, from a closed unreturned review or for a card without history."""
+        self.start_life(name)
+        if purpose == 'missing':
+            self.play('prune', released=True)
+        elif purpose == 'forgotten':
+            self.play('review', released=True)
+            self.forget_publication()
+            self.play('interrupt', 'interrupt', 'stall')
+        else:
+            self.play('review', 'interrupt', 'interrupt', 'stall')
+        self.assertTrue(self.convert_history())
+        self.play('pass:1')
+        self.assertEqual(len(self.ledger()[2]), 1)
+        return self.paid()
