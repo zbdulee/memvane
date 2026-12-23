@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from memvane.wiki.workspace.api import safe_queue_path as _safe_queue_path, queue_lock_path as _queue_lock_path
 from memvane.wiki.workspace import api as cp, types as ct
+from memvane.kernel.paths import make_compile_folder
 from memvane.settings import api as project_dir
 from memvane.settings import api as qmd_config
 from memvane.wiki.intake import posttool, source_queue
@@ -222,7 +223,7 @@ def _append_jsonl(path, records):
         return
     if not records:
         return
-    path.parent.mkdir(parents=True, exist_ok=True)
+    make_compile_folder(path.parent)
     lock_path = _queue_lock_path(path)
     with open(lock_path, "a", encoding="utf-8") as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)

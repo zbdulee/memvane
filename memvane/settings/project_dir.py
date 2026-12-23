@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+from memvane.kernel.paths import make_folder
 from memvane.settings.types import CURRENT, NAMES, SETTINGS, WIKI
 
 
@@ -54,7 +55,7 @@ def compile_rel(root=None) -> str:
 
 
 def compile_dir(root, create: bool = False):
-    """`<root>/<활성 폴더>/compile`. root 밖으로 나가면 None.
+    """`<root>/<활성 폴더>/compile`. root 밖으로 나가거나 만들 root가 없으면 None.
 
     판정은 `wiki_compile.safe_managed_dir(root, compile_rel(root))`과 같다
     (resolve 후 root 포함 + 디렉터리 여부). `create=False`면 존재하지 않아도 경로를
@@ -70,7 +71,10 @@ def compile_dir(root, create: bool = False):
         if path.is_symlink() or not path.is_dir():
             return None
     elif create:
-        path.mkdir(parents=True, exist_ok=True)
+        try:
+            make_folder(root, path)
+        except FileNotFoundError:
+            return None
     return path
 
 

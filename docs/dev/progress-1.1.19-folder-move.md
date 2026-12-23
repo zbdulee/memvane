@@ -1,6 +1,6 @@
 # 1.1.19 프로젝트 폴더 이동 설계
 
-상태: 설계. 제품 코드 변경은 없다. 구현은 5절 상태 조합표를 독립 리뷰로 확정한 뒤 시작한다.
+상태: 커밋 1(정리의 inode 관측, 색인이 지워진 설치의 재온보딩, 옛 경로 재생성 방지)은 구현돼 있다. 커밋 2~6은 설계이며, 「커밋 2~6 전에 풀 것」을 해결하고 5절 상태 조합표를 독립 리뷰로 확정한 뒤 구현한다. 4.5의 「커밋 1」과 5.7이 구현된 동작이고, 나머지 절의 이동 적용은 설계다.
 기준 커밋은 `8d444069`다. 제품 코드가 v1.1.18 태그와 같으므로 아래 writer는 모두 v1.1.18의 writer이기도 하다.
 
 ## 1. 결론
@@ -10,7 +10,7 @@
 - 커밋 지점은 설치 폴더의 이동 기록 `project-move.json` 한 번의 원자적 쓰기다. 그 뒤의 단계는 같은 입력에서 같은 값을 계산하므로 어디서 끊겨도 다시 실행하면 끝난다. 폴더를 되돌리고 적용하면 이전 상태로 돌아간다.
 - 이동 중인 설치에는 해제·복구·활성화·첫 색인 준비를 `project_move_pending`으로 거절한다. 거절하지 않으면 늦은 단계에서 해제가 반쯤 실행돼 설치가 풀린다(실행으로 확인).
 - 첫 색인 포인터가 옛 경로를 붙잡고 있는 동안에는 새 프로젝트가 옛 경로에 온보딩되지 않는다. 그래서 포인터를 지우는 단계를 경로 해시 기록을 모두 옮긴 뒤에 둔다.
-- 유료 호출이 나간 순간 폴더를 옮기면 지금의 worker가 옛 경로에 빈 원장을 다시 만든다. 쓰기 경로 세 곳의 확인으로 막는다.
+- 유료 호출이 나간 순간 폴더를 옮기면 지금의 worker가 옛 경로에 빈 원장을 다시 만든다. 폴더를 만드는 공통 함수 하나가 프로젝트 폴더를 만들지 않게 해서 막는다.
 
 ## 2. 확인 방법과 결과
 
@@ -288,10 +288,11 @@ route 분류(`_classify_v4`)는 journal을 읽지 않는다. 그래서 단계마
 
 지금 정리는 옛 부모 폴더만 살펴 같은 부모 안의 이름 변경만 찾는다. 두 가지를 더한다.
 
-- **inode 관측(macOS).** 옛 경로가 없을 때 `/.vol/<현재 dev>/<기록된 inode>`를 `O_DIRECTORY`로 연다. dev는 옛 부모가 아니라 지금 연 설치 상태 폴더에서 얻는다. 저장된 프로젝트 dev와 상태 dev가 같을 때(같은 볼륨)만 쓴다. 상위 폴더를 통째로 옮겨 옛 부모가 없어도 동작한다. 열리고 소유자가 사용자면 `project_moved`다. 이미 파일을 옆으로 옮긴 단계였다면 기존 `_restore`가 되돌린다. `ENOENT`여도 옛 부모를 열 수 없으면 지금처럼 `project_unobservable`로 보류한다. 볼륨이 빠진 것과 구분할 수 없기 때문이다.
-- **이동 기록 확인.** `moving`이고 폴더가 목적지나 다른 곳에 있으면 삭제하지 않는다. 폴더가 사라졌으면 C7을 따른다. 정리는 저장 직전에 이동 기록이 바뀌었는지 보고 바뀌었으면 자기 기록을 쓰지 않는다. 남는 틈의 결과는 보존이라 데이터를 잃지 않는다.
+- **inode 관측(macOS, 커밋 1).** `project_absence`가 옛 이름의 부재와 부모의 장치 번호를 확인한 뒤 `/.vol/<dev>/<기록된 inode>`를 `stat`으로 본다. 디렉터리가 있으면 `project_relocated`로 보존하고, 이미 파일을 옆으로 옮긴 단계였다면 기존 `_restore`가 되돌린다. `ENOENT`만 폴더가 없다는 증거다. `EPERM`·`EACCES`·`EIO` 같은 다른 오류는 `project_unobservable`로 보존한다. 관측이 `project_absence` 안에 있으므로 정리 회차의 첫 확인, 파일을 지울 때마다 하는 `_final_proof`, 연결 worktree의 확인이 모두 거친다. 상위 폴더를 통째로 옮겨 옛 부모를 열 수 없으면 inode를 보지 않고 `project_unobservable`로 보류한다. 볼륨이 빠진 것과 구분할 수 없기 때문이고, 어느 쪽이든 지우지 않는다.
+- **보호 범위.** 설치 상태 폴더와 같은 볼륨에 있는 프로젝트다. 정리의 증명은 저장된 프로젝트 dev와 상태 dev가 같을 때만 현재 dev로 바꿔 계산한다. 다른 볼륨의 프로젝트는 재부팅으로 dev가 바뀌면 `project_parent_changed`로 보류되고, 그 볼륨이 inode 조회를 지원하는지는 확인하지 않는다.
+- **이동 기록 확인(커밋 2~6).** `moving`이고 폴더가 목적지나 다른 곳에 있으면 삭제하지 않는다. 폴더가 사라졌으면 C7을 따른다. 정리는 저장 직전에 이동 기록이 바뀌었는지 보고 바뀌었으면 자기 기록을 쓰지 않는다. 남는 틈의 결과는 보존이라 데이터를 잃지 않는다.
 
-`project_moved`는 지금 한 번 기록되면 풀리지 않는다. inode 관측으로 얻은 `project_moved`는 다시 관측한다. 휴지통에 넣은 프로젝트는 비울 때까지 보존되고, 비운 뒤 24시간을 새로 센다.
+`project_relocated`는 매 회차 증명부터 다시 얻는다. 휴지통에 넣은 프로젝트는 비울 때까지 보존되고, 비운 뒤 24시간을 새로 센다. v1.1.18은 같은 부모 안의 이름 변경을 `project_moved`로 고정했다. macOS에서는 그 기록도 다시 관측한다. Linux의 `project_moved`는 고정된 채로 남는다. 부모 폴더 조회로는 폴더가 그 부모를 떠났는지 지워졌는지 구분할 수 없어서다.
 
 **한계(Linux).** Linux에는 권한 없이 inode로 폴더를 여는 방법이 없다. 다른 부모로 옮긴 폴더는 24시간 안에 이동을 적용해야 색인이 남는다. 사용자 문서에 적는다. 상위 폴더를 통째로 옮긴 경우는 옛 부모가 없어 보류되므로 지워지지 않는다.
 
@@ -366,7 +367,20 @@ I4의 journal 트랜잭션은 쓰기 도중 끊으면 SQLite가 되돌린다. st
 | W6 | 적용 중 학습 worker | A가 없고 route가 닫혀 끝난다. 학습 기록은 적용이 쓰지 않는다 | 0 |
 | W7 | apply 두 개 | 하나만 진행, 다른 하나는 `deferred` | 0 |
 
-W4를 막는 곳은 세 곳이다: `pipeline/store.py`의 `_ensure_compile_dir`, `workspace/ledger_queue.py`의 `_store`, `workspace/queue_paths.py`의 큐 경로 계산. 프로젝트 폴더가 없으면 `.memvane`을 만들지 않고 실패한다. 합쳐서 약 6줄이다. 빈 원장이 남으면 폴더를 되돌리는 `mv`가 A 안으로 들어가고, 정리는 A를 `project_replaced`로 본다. 카드 게시의 `publish.py`는 `_ensure_compile_dir`를 먼저 거친다.
+W4는 `memvane/kernel/paths.py`의 `make_folder(root, path)` 하나로 막는다. `root` 아래를 한 단계씩 재귀 없이 만들므로 `root`가 없으면 `FileNotFoundError`이고, 단계 사이에 `mv`가 끼어도 옛 경로가 생기지 않는다. 부르는 곳은 다음과 같다. 큐 경로만 아는 곳은 `make_compile_folder`를 쓴다.
+
+| 부르는 곳 | 프로젝트 폴더가 없을 때 |
+|---|---|
+| `kernel/paths.py`의 `safe_managed_dir` | `None`. 호출부 네 곳은 거절로 끝난다 |
+| `settings/project_dir.py`의 `compile_dir(create=True)` | `None`. dedup 세 곳은 거절로 끝난다 |
+| `wiki/pipeline/store.py`의 `_ensure_compile_dir`(`open_pipeline`, 카드 lock) | `FileNotFoundError` |
+| `wiki/pipeline/publish.py`의 `_write_temp`(게시, 폐기 전환) | `FileNotFoundError` |
+| `wiki/compile/wiki_compile.py`의 카드 폴더 생성 | `FileNotFoundError` |
+| `wiki/workspace/ledger_queue.py`의 `_store`, `wiki/intake/source_queue.py`의 `enqueue`, `wiki/intake/wiki_compile_enqueue.py`의 `_append_jsonl` | `FileNotFoundError` |
+| `wiki/workspace/queue_paths.py`의 `_safe_queue_path` | `None` |
+| `wiki/card/wiki_freshness.py`의 `record_pending_refresh` | `None`과 `failed` |
+
+사용자가 직접 실행하는 `wiki_init`의 폴더 생성은 대상이 아니다. 빈 원장이 남으면 폴더를 되돌리는 `mv`가 A 안으로 들어가고, 정리는 A를 `project_replaced`로 본다.
 
 ### 5.3 경로와 신원
 
@@ -401,7 +415,7 @@ W4를 막는 곳은 세 곳이다: `pipeline/store.py`의 `_ensure_compile_dir`,
 | C5 | `completed`, 또는 store가 지워진 `interrupted` | 없음 | `index_removed`. B의 새 온보딩 계획이 받아들여짐 | 이동 0. 새 온보딩은 별도 |
 | C6 | 이동 `done` 뒤 B가 정말 사라짐 | 있음 | 새 관측으로 24시간 뒤 정리 | 0 |
 | C7 | 이동 `moving` 중 폴더가 사라짐 | 있음 | 정리가 설치 쪽 단계만 끝낸 뒤 목적지 기준으로 24시간을 관측하고 정리. 그 전에 폴더가 다시 보이면 이동을 이어감 | 0 |
-| C8 | 상위 폴더를 옮겨 옛 부모가 없음 | 있음 | 이동. macOS 관측은 상태 폴더의 dev로 새 위치를 찾음. 적용 전에도 지워지지 않음 | 0 |
+| C8 | 상위 폴더를 옮겨 옛 부모가 없음 | 있음 | 이동. 정리는 옛 부모를 열 수 없어 `project_unobservable`로 보류하므로 적용 전에도 지워지지 않음(볼륨과 OS에 무관) | 0 |
 
 C7에서 설치 기록이 섞인 채로 있으면 정리의 증명이 영원히 맞지 않는다. store 단계까지 끝난 상태에서 폴더를 지우고 실행한 결과, 정리 증명(`prove`)은 `install_identity_changed`로 거절됐고, 폴더 없이 5와 6단계의 설치 쪽 쓰기를 끝낸 뒤에는 통과했다. 새 값을 저장된 행에서만 계산하므로 폴더를 다시 관측할 필요가 없다. 폴더 안에만 있는 위키 원장 행과 프로젝트의 두 파일은 건너뛴다. 이 처리는 inode가 `ENOENT`임을 확인한 뒤에만 시작한다. resident가 이동 단계를 실행하는 유일한 경우이고, 이미 승인된 이동이다. Linux는 `ENOENT`를 확인할 수 없으므로 옛 목적지의 부모가 있고 이름이 없는 상태가 24시간 이어진 뒤에 시작한다.
 
@@ -437,6 +451,36 @@ C7에서 설치 기록이 섞인 채로 있으면 정리의 증명이 영원히 
 
 L7의 판정은 폴더의 존재가 아니라 내용으로 한다. 같은 이름의 폴더는 기본 등록만 한 프로젝트에도 비공개 학습 폴더로 늘 있다. `learning-profile.json`, `learning-profile-install.json`, `project-learning-setup.json`, `default-learning-binding.json` 중 하나가 있을 때만 명시적 namespace로 본다. `learning.sqlite3`만 있으면 39다.
 
+### 5.7 커밋 1의 칸과 시험
+
+모든 칸의 유료 호출은 0이다. 정리 시험은 `memvane/install/tests/integration/test_moved_project_cleanup.py`에 있고 주입한 시계로 돈다.
+
+| 칸 | 기대 결과 | 시험 |
+|---|---|---|
+| 다른 부모로 옮기고 24시간 경과 | 보존(`project_relocated`). 되돌리면 같은 색인이 선택됨 | `test_a_folder_under_another_parent_keeps_the_index_until_it_returns` |
+| 같은 부모에서 이름 변경 | 보존, 매번 다시 관측. 지우면 24시간 뒤 정리 | `test_a_rename_in_the_same_parent_is_observed_again` |
+| 휴지통에 넣었다가 비움 | 비울 때까지 보존, 비운 뒤 새 24시간 뒤 정리 | `test_an_emptied_trash_starts_a_new_day` |
+| 24시간 관측 중 조회가 `EPERM`·`EACCES`·`EIO` | 보존(`project_unobservable`), 시계 초기화 | `test_a_running_observation_stops_when_the_lookup_fails_or_finds_the_folder` |
+| `staging` 중 폴더가 발견됨 | 옮긴 파일을 모두 복구하고 보존 | `test_a_folder_found_while_files_are_staged_restores_all_of_them` |
+| `purging` 첫 삭제 직전에 발견됨 | 삭제 0개, 다음 회차에 복구 | `test_the_last_check_before_the_first_unlink_sees_the_folder` |
+| 옮긴 상태에서 재부팅해 dev가 바뀜 | 보존, 지운 뒤 정리 | `test_a_reboot_while_moved_does_not_pin_the_old_device` |
+| 상위 폴더를 옮김 | 보류(`project_unobservable`) | `test_a_moved_parent_stays_unobservable` |
+| 연결 worktree를 옮김 | 살아 있는 참조로 세고, 지우면 풀림 | `test_a_moved_linked_checkout_counts_as_live` |
+| v1.1.18이 24시간 가까이 센 `tracking` | 삭제하지 않고 보존 | `test_an_elapsed_day_of_a_moved_folder_deletes_nothing` |
+| v1.1.18이 멈춘 `staging` | 복구하고 보존 | `test_a_staged_removal_of_a_moved_folder_is_restored` |
+| v1.1.18이 고정한 `project_moved` | 다시 관측. 지우면 정리 | `test_a_pinned_project_moved_record_is_observed_again` |
+| v1.1.18이 끝낸 `completed` | 새 경로의 계획이 두 포인터의 교체를 담음 | `test_a_finished_removal_is_replanned_at_the_new_place` |
+| Linux, 같은 부모의 이름 변경 | 보존(`project_moved` 고정) | `test_another_parent_is_not_seen_and_a_rename_beside_stays_pinned` |
+| Linux, 다른 부모로 이동 | 24시간 뒤 정리됨(한계). 새 경로에서 온보딩이 끝나고 포인터가 바뀜 | `test_a_removed_index_lets_the_moved_folder_onboard_again` |
+| 포인터 교체가 route만 지우고 멈춤 | 다시 받아들임 | `test_a_marker_left_by_an_interrupted_replacement_is_still_accepted` |
+| 색인이 살아 있음, 복사본(다른 inode), route SHA 불일치 | 거절(`project_selection_already_exists`) | `test_a_live_index_a_copy_and_changed_pointers_are_refused` |
+| 살아 있는 다른 설치의 포인터 | 거절, 그 색인 유지 | `test_pointers_of_another_live_install_are_refused` |
+| W4: 없는 프로젝트에 쓰기 | 폴더를 만들지 않음(9개 writer) | `test_moved_project_writers.py`의 `test_a_missing_project_is_not_created` |
+| W4: `.memvane`과 `compile` 생성 사이의 `mv` | 옛 경로가 다시 생기지 않음(9개 writer) | `test_moved_project_writers.py`의 `test_a_move_after_the_first_level_is_not_undone` |
+| 있는 프로젝트의 첫 생성과 권한 | 그대로 만듦, 원장 폴더는 0700 | `test_moved_project_writers.py`의 `test_an_existing_project_still_gets_its_folders`, `test_make_folder.py` |
+
+`test_moved_project_writers.py`는 `memvane/wiki/compile/tests/integration/`에, `test_make_folder.py`는 `memvane/kernel/tests/unit/`에 있다.
+
 ## 6. 바꿀 파일
 
 | 묶음 | 파일 |
@@ -447,7 +491,7 @@ L7의 판정은 폴더의 존재가 아니라 내용으로 한다. 같은 이름
 | hook | `hooks/run-hook`, `host/onboarding_notice.py`, `hermes_adapter/core_bridge.py` |
 | 학습 | 새 모듈 `memvane/settings/project_location.py`(`identity`, `location`, 이동 중 판정), `settings/config.py`, `learning/` 아래 30개 파일(시제품 diff 기준) |
 | 전환 거절 | `install/locks.py` 한 곳 |
-| 옛 경로 재생성 방지 | `wiki/pipeline/store.py`, `wiki/workspace/ledger_queue.py`, `wiki/workspace/queue_paths.py` |
+| 옛 경로 재생성 방지(커밋 1) | `kernel/paths.py`, `settings/project_dir.py`, `wiki/pipeline/{store,publish,discard_exchange}.py`, `wiki/workspace/{ledger_queue,queue_paths}.py`, `wiki/intake/{source_queue,wiki_compile_enqueue}.py`, `wiki/card/wiki_freshness.py`, `wiki/compile/wiki_compile.py` |
 | 문서 | `skills/setup/SKILL.md`, `docs/project-registry.md`, `install`·`journal`·`learning`의 README |
 
 각 도메인은 자기 기록을 옮기는 함수를 자기 `api.py`로 내고, `install/application/project_move.py`는 순서와 lock만 맡는다.
@@ -492,6 +536,24 @@ L7의 판정은 폴더의 존재가 아니라 내용으로 한다. 같은 이름
 
 이 조회는 100행 상한에 걸려 `selection_enabled`의 호출부가 잘렸다. 제품 호출부는 `rg`로 `global_selector_apply`, `global_selector_read`, `live_select`, `learning_profile`을 확인했다.
 
+커밋 1이 바꾼 기호다. 그래프는 편집 전 색인이고 별칭 호출은 `rg`로 보완했다.
+
+| 기호 | 제품 호출부 | 테스트 호출부 |
+|---|---|---|
+| `project_absence`(반환 사유 추가) | `_candidate`(2), `_final_proof`, `reference_targets` | `test_moved_project_cleanup.py` |
+| `retired_project_route`(인자 추가) | `foreign_pointers` | 직접 호출 없음 |
+| `_retired_predecessor`(변경 없음) | `retired_project_route`, `_candidate`와 `_reference_check`의 `partial` | 직접 호출 없음 |
+| `foreign_pointers` | `retire_foreign_pointers`, `plan_fresh_wiki_origin` | `test_fresh_wiki_origin.py`(2), `test_moved_project_cleanup.py` |
+| `safe_managed_dir` | `wiki_compile.main`, `wiki_dedup_resolve.main`, `wiki_dedup_review.review_context`, `wiki_dedup_scan.run` | `test_make_folder.py`, `test_moved_project_writers.py` |
+| `compile_dir(create=True)` | `wiki_dedup_scan.run`, `wiki_dedup_resolve.main`, `wiki_dedup_review.review_context` | `test_moved_project_writers.py` |
+| `_write_temp`(인자 추가) | `publish_card`, `discard_card_exchange` | 이름으로 바꿔치는 시험 3개 파일(인자를 읽지 않음) |
+| `record_pending_refresh` | `enqueue_payload` | 약 12개 파일 |
+| `_append_jsonl`, `source_queue.enqueue` | `enqueue_payload`, `_append_unqueued` | `test_source_enqueue.py`, `tests/support/queue_files.py`, `tests/support/wiki_handoff.py` |
+
+`make_folder`가 들어갈 자리는 kernel의 줄 상한(1,500줄) 안에서 `paths.read_jsonl`을 지워 만들었다. 이 함수는 그래프와 `rg`에서 제품·시험 호출부가 모두 0개다.
+
+정리 기록 `project-cleanup/<installId>.json`의 writer는 `project_cleanup._candidate`와 거래 단계의 `save`뿐이고, reader는 같은 모듈의 `_load`·`_retired_predecessor`, `project_cleanup_status`(ui·setup이 읽는다)다. v1.1.18의 writer도 같은 함수다. 새 사유 `project_relocated`가 적힌 기록은 v1.1.18이 읽지 못해 거절한다. 하위 호환은 두지 않는다.
+
 영속 기록의 writer와 reader는 3절 표에 있다.
 
 ## 8. 시험 계획
@@ -511,7 +573,7 @@ L7의 판정은 폴더의 존재가 아니라 내용으로 한다. 같은 이름
 
 | 커밋 | 내용 | 제품 코드 | 시험 |
 |---|---|---|---|
-| 1 | 정리의 inode 관측, 색인이 지워진 설치의 재온보딩, 옛 경로 재생성 방지 | 약 170줄 | 약 350줄 |
+| 1 | 정리의 inode 관측(`install/project_cleanup.py`, `install/project_cleanup_evidence.py`), 색인이 지워진 설치의 재온보딩(`install/application/onboarding_restore.py`의 projectRoot 비교, `retired_project_route`), 옛 경로 재생성 방지(5.2의 파일) | +105/-55줄 | 새 시험 486줄 |
 | 2 | 이동 기록, 증명, 읽기 전용 계획, 전환 거절 | 약 330줄 | 약 350줄 |
 | 3 | store·journal·설치 기록의 적용과 재실행 | 약 420줄 | 약 500줄 |
 | 4 | 위키·registry·wake, C7 | 약 330줄 | 약 400줄 |
@@ -522,12 +584,28 @@ L7의 판정은 폴더의 존재가 아니라 내용으로 한다. 같은 이름
 
 **제안.** 커밋 1을 1.1.19에 먼저 넣는다. 커밋 2~6은 한 묶음이다. 1.1.19의 다른 작업과 함께 리뷰를 마칠 수 있으면 같은 버전에, 아니면 1.1.20에 넣는다. 커밋 5를 빼고 내면 이동한 프로젝트의 유료 판정이 `historical`이 되므로 나누지 않는다.
 
-**커밋 1만 먼저 냈을 때.** macOS의 같은 볼륨에서는 이동 때문에 생기는 색인 삭제를 막는다. 정리가 지우는 것은 설치의 `store.sqlite`, `journal.sqlite`, 이벤트 로그뿐이다. 카드와 위키 원장은 프로젝트 폴더에, 학습 원본은 학습 상태 폴더에 남아 있어 이동만으로 지워지지 않는다. journal이 남아야 나중에 이동을 적용할 수 있으므로 학습과 설치를 잇는 길도 지켜진다. 다음은 막지 못한다.
+**커밋 1만 먼저 냈을 때.** macOS에서 프로젝트가 설치 상태 폴더와 같은 볼륨에 있고 그 볼륨 안에서 옮겨지면, 이동 때문에 생기는 색인 삭제를 막는다. 정리가 지우는 것은 설치의 `store.sqlite`, `journal.sqlite`, 이벤트 로그뿐이다. 카드와 위키 원장은 프로젝트 폴더에, 학습 원본은 학습 상태 폴더에 남아 있어 이동만으로 지워지지 않는다. journal이 남아야 나중에 이동을 적용할 수 있으므로 학습과 설치를 잇는 길도 지켜진다. 다음은 막지 못한다.
 
 - 이동한 폴더에서 recall·색인·학습이 멈춘 상태. 이동을 적용하거나 폴더를 되돌릴 때까지 이어진다.
 - Linux에서 다른 부모로 옮긴 뒤 24시간이 지난 색인.
+- 다른 볼륨으로 옮긴 폴더의 색인. 새 볼륨에서는 inode가 달라지고 옛 inode는 사라진다.
 - 이미 색인이 지워진 설치의 학습 연결. 원본 파일은 남지만 새 설치가 이어받지 못한다.
 - 사용자가 새 경로에서 옛 선택 파일을 직접 지우고 다시 온보딩하는 경우. 새 설치가 되고, 증명된 카드가 없는 원문은 유료로 다시 추출될 수 있다.
+
+## 커밋 2~6 전에 풀 것
+
+독립 리뷰가 전체 설계에 남긴 지적이다. 아래를 해결하기 전에는 커밋 2~6을 구현하지 않는다.
+
+| 지적 | 풀 내용 |
+|---|---|
+| P1-1 | 목적지의 비공개 학습 폴더는 옮길 원본이 있을 때만 `.superseded-<설치 ID>`로 옮긴다. 원본이 없는 재실행이 이미 옮긴 폴더를 밀어내면 안 된다. `fromRoots`가 여럿일 때의 처리 순서도 정한다 |
+| P1-2 | X1의 출구가 정리 영수증과 첫 색인 포인터 때문에 막힌다. 영수증과 포인터가 있어도 끝나는 출구를 정한다 |
+| P2-1 | 첫 색인 포인터가 지워지고 옛 경로를 다른 프로젝트가 차지한 경우의 결과를 정한다 |
+| P2-2 | `default_enrollment._earlier_install_selected`의 `collections` 비교가 이동한 경로에서도 맞아야 한다 |
+| P2-3 | 중단된 이동 하나가 전역 Selector의 회차 전체를 멈추지 않게 한다 |
+| P2-4 | `rotation_membership`이 `identity`를 거치지 않으면 이동한 프로젝트의 사례를 지운다 |
+| P3 | `_renewal_status`와 `prequential._scope`의 경로 비교를 4.4의 목록에 넣는다 |
+| 빠진 칸 | 리뷰가 꼽은 상태표의 빠진 칸 4종을 5절에 더한다 |
 
 ## 10. 결정
 

@@ -14,6 +14,7 @@ import time
 import uuid
 
 from memvane.kernel.errors import _query_only_uri
+from memvane.kernel.paths import make_folder
 from memvane.wiki.pipeline.decisions import DecisionLedgerMixin, insert_generation
 from memvane.wiki.pipeline.discard_exchange import DiscardExchangeMixin
 from memvane.wiki.pipeline.image_history import ImageHistoryMixin, finish_publish_image
@@ -60,11 +61,9 @@ def pipeline_db_path(project_root: Path | str) -> Path:
 
 def _ensure_compile_dir(project_root: Path | str) -> Path:
     db_path = pipeline_db_path(project_root)
-    root = Path(project_root)
-    for directory in (root / '.memvane', db_path.parent):
-        _check_no_symlink(directory)
+    for directory in (db_path.parent.parent, db_path.parent):  # Links are checked above and below.
         if not directory.exists():
-            os.makedirs(directory, mode=0o700, exist_ok=True)
+            make_folder(project_root, directory, mode=0o700)
         _check_no_symlink(directory)
         if not directory.is_dir():
             raise PipelineError('unsafe_pipeline_path')

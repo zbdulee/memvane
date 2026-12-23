@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from memvane.kernel.paths import make_folder
 from memvane.settings import types as project_types
 from memvane.wiki.workspace import compile_paths as cp
 
@@ -24,7 +25,7 @@ def _safe_queue_path(project_root, configured_path=None):
         if current.exists() and current.is_symlink():
             return None
     try:
-        target.parent.mkdir(parents=True, exist_ok=True)
+        make_folder(root, target.parent)
         resolved_parent = target.parent.resolve()
         resolved_parent.relative_to(root)
     except (OSError, ValueError):
