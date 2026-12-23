@@ -27,17 +27,20 @@ lifecycle 자식이 lifecycle run 뒤, dedup scan 앞에서 위키의 카드를 
 규칙은 `memvane/wiki/card/related.py` 하나이고 대시보드 위키 상세와 lint가 함께 쓴다.
 
 1. 정리: `strip`, `[[ ]]`와 `|label` 제거, `.memvane/wiki/` 접두 제거. 빈 값은 항목이 아니다.
-2. 해석 순서. 앞 단계에서 대상이 하나로 정해지면 끝난다.
+2. 해석 순서. 앞 단계에서 끝나면 뒤 단계를 보지 않는다.
    1. rel 일치
    2. `이름.md` 일치
-   3. 유일한 `canonicalKey`: 키가 겹치는 산 카드가 있으면 산 카드 안에서만 유일성을 본다. 산 카드가 없으면 나머지 카드에서 본다. 같은 키의 `discarded` 카드는 산 카드를 막지 않는다.
-   4. 유일한 stem: 마지막 경로 조각에서 `.md`를 뺀 값이다(폴더가 틀린 경로도 여기서 열린다).
+   3. `canonicalKey` 일치: `normalize_identity`가 같은 **산 카드**만 본다. 하나면 그 카드, 둘 이상이면 「대상이 여럿」으로 끝낸다. slug 비교는 쓰지 않는다(`C#` 카드만 있을 때 `C++`가 그 카드로 열리지 않고, slug만 겹치는 다른 카드가 정확한 키를 「여럿」으로 만들지 않는다). `discarded` 카드의 키는 보지 않는다.
+   4. stem 일치: 마지막 경로 조각에서 `.md`를 뺀 값이다. 모든 카드 파일을 본다. 하나면 그 카드, 둘 이상이면 「대상이 여럿」이다.
 3. rel 두 단계는 카드 endpoint(`read_card_below`)처럼 첫 경로 조각이 wiki collection 이름이면 그 조각을 뗀 값도 본다. 원래 값이 먼저다. collection 이름은 대시보드가 `target['wikiCollections']`, lint가 선택 route의 `collections`에서 얻는다.
-4. 대상이 정해지지 않으면, 3·4 단계 중 후보가 둘 이상인 단계가 있었던 항목은 **대상이 여럿**, 아니면 **대상 없음**이다. 두 개수는 따로 센다. 다음 항목은 대상 없는 링크만 지운다.
+4. 어느 단계도 후보가 없으면 **대상 없음**이다. 대상 없음과 대상이 여럿인 항목은 따로 센다. 다음 항목은 대상 없는 링크만 지운다.
 
-- 키 비교는 `identity_keys`(공백·대소문자 접기와 slug 두 형태)다.
+- 폴더가 틀린 경로와 경로 모양의 키(`auth/token` → `token.md`)는 stem 단계로 열린다. 화면이 여는 규칙 그대로다.
+- `canonicalKey`가 `discarded` 카드에만 있고 stem도 없으면 대상 없음이다.
 - 세는 단위는 (산 카드, 정리한 값)이다. 한 카드 안의 같은 값은 한 번 센다.
-- 자기 자신, `discarded` 카드, 읽을 수 없는 카드로 해석되는 항목은 대상이 있으므로 세지 않는다.
+- 자기 자신으로 해석되거나, stem·rel로 `discarded` 카드·읽을 수 없는 카드에 닿는 항목은 대상이 있으므로 세지 않는다.
+
+slug 형태로만 키가 맞는 항목은 설치된 위키 10곳의 산 카드 `related` 23,855건 중 1건(0.004%)이다.
 
 실제 위키 두 곳의 개수 측정:
 
@@ -51,8 +54,9 @@ writer(`wiki_compile.clean_related`)가 `related`에 형제 카드의 `canonical
 ### 대시보드 위키 상세
 
 - 서버는 전체 카드 집합으로 해석해 `related: [{name, rel|null}]`을 낸다. 화면은 `rel`만 쓰고, `null`이면 링크 없는 배지다. `WikiPage.tsx`의 `relatedRel`(목록 200장 안에서 다시 해석)은 없앤다. 목록이 걸러진 상태에서 다른 카드가 열리거나 여럿인 이름이 열리는 일이 없다.
-- `canonicalKey`와 산 카드 여부는 기존 메모리 캐시(`wiki_card_digest`)에 둔다. 전체 digest(`_card_digest`)가 `identity`를 담고, `CardDigests.identity(path)`는 캐시에 `identity`가 없는 카드만 읽어 frontmatter만 파싱한다(토큰 추정 없음). `head` 항목에도 `identity`를 보존한다.
-- 해석은 `related`가 있는 카드를 열 때만 한다. 서버 수명의 첫 해석은 전 카드를 한 번 읽고(10,000장 약 1.0–1.4초), 이후는 `lstat`만 한다. 전체 digest를 그대로 만들면 첫 해석이 3.5–6초라 가벼운 경로를 둔다.
+- `canonicalKey`와 산 카드 여부는 기존 메모리 캐시(`wiki_card_digest`)에 둔다. 전체 digest(`_card_digest`)가 `identity`를 담고, `CardDigests.identity(path)`는 캐시에 `identity`가 없는 카드만 읽어 frontmatter만 파싱한다(토큰 추정 없음). identity를 담은 항목은 `quick`을 함께 담아 목록의 `head` 조회가 그대로 쓴다. 한도 때문에 `head`로 줄인 항목에도 `identity`를 남긴다.
+- `commit`은 같은 change identifier의 저장된 항목과 합쳐 담는다. 빈 캐시에서 시작한 목록이 늦게 끝나도 상세가 채운 `identity`가 남는다.
+- 해석은 `related`가 있는 카드를 열 때만 한다. 서버 수명의 첫 해석은 전 카드를 한 번 읽고(10,000장 Python 3.9 1.6초, 3.13 2.3–2.9초), 이후는 `lstat`만 한다. 전체 digest를 만들면 3.5–6초라 가벼운 경로를 둔다.
 - 대시보드는 카드 20,000장(`CARD_SCAN_LIMIT`)까지만 나열한다. 그보다 큰 위키에서는 lint의 대상 집합이 더 넓다.
 - 본문의 `[[링크]]`(`SafeMarkdown`의 `resolveCard`)는 이 항목이 바꾸지 않는다.
 
@@ -60,7 +64,7 @@ writer(`wiki_compile.clean_related`)가 `related`에 형제 카드의 `canonical
 
 - 카드의 식별자는 `canonicalKey`와 `aliases`다. `title`은 로드맵 범위 밖이라 뺀다.
 - 값의 추출과 정규화는 `identity_values_from_meta({'canonicalKey': …, 'aliases': …})`와 `identity_keys`다. 한 카드의 `canonicalKey`와 다른 카드의 alias가 같아도 쌍이다.
-- slug 형태는 문장 부호를 지운다. `C++`와 `C#`은 둘 다 `c`, `.env`와 `env`는 둘 다 `env`라 같은 식별자가 된다. compile의 식별자 판정과 같은 규칙이고, `related`의 키 비교에도 적용된다.
+- slug 형태는 문장 부호를 지운다. `C++`와 `C#`은 둘 다 `c`, `.env`와 `env`는 둘 다 `env`라 같은 식별자가 된다. compile의 식별자 판정과 같은 규칙이고 쌍 집계에만 쓴다. `related` 해석은 slug를 쓰지 않는다.
 - 쌍은 순서 없는 두 카드다. 키를 여러 개 공유해도 한 번 센다.
 - 쌍을 나열하지 않는다. 카드를 rel 순서의 번호로 두고, 구성원이 둘 이상인 키마다 구성원 bitmask(정수)를 만든다. 카드마다 자기 키의 mask를 OR한 뒤 자기 번호보다 큰 bit 수를 더한다. 10,000장이 alias 하나를 공유해 쌍이 49,995,000개인 입력도 0.1초 안에 센다.
 - dedup의 `distinct` 억제 기록과 잇지 않는다.
@@ -86,12 +90,17 @@ git 작업 중인 run은 `route`를 내지 않아 lint를 부르지 않는다. �
 
 - 마감은 `min(지금 + LINT_SECONDS, started + LIFECYCLE_SECONDS − LINT_RESERVE_SECONDS)`다. `LINT_SECONDS = 20`, `LINT_RESERVE_SECONDS = 70`(dedup 60초와 여유 10초)이며 `lifecycle/types.py`에 둔다.
 - lifecycle run의 180초는 협조적 마감이라 넘을 수 있고 결과 JSON은 dedup 뒤에 출력된다. 남은 시간이 없으면 카드를 읽지 않고 `reason: lint_no_time`만 남긴다.
+- 한계: lifecycle run이 매번 230초를 넘는 위키는 lint가 완주하지 못한다. 화면에는 이전 결과와 「점검 중단」이 남는다.
 
 ### 입력이 같으면 건너뛴다
 
-큰 위키의 lifecycle 요청은 창(300장)마다 다시 돌아 10,000장에서 약 34회 실행된다. 결과에 입력 지문 `[wiki collection 이름, census_progress.wiki_token(wiki_root, pages)]`을 함께 저장하고, 규칙 `version`과 지문이 같으면 읽지도 이벤트를 남기지도 않는다. 다음이면 건너뛰지 않는다: 완주 결과 없음, `partial`이나 `reason` 있음, 직전 완주에 읽기 오류(`readErrors > 0`).
+큰 위키의 lifecycle 요청은 창(300장)마다 다시 돌아 10,000장에서 약 34회 실행된다. 결과에 입력 지문 `[wiki collection 이름, census_progress.wiki_token(wiki_root, pages)]`과 읽기 오류 카드의 rel 목록(`errors`)을 함께 저장한다. 다음이 모두 맞으면 건너뛴다.
 
-건너뛰기 판정은 남은 시간 확인보다 먼저다. 지문은 카드를 읽기 전에 만든다. 읽는 중의 변경은 다음 실행에서 지문이 달라져 다시 센다.
+- 규칙 `version`과 지문이 같다.
+- 완주 결과가 있고 `partial`과 `reason`이 없다.
+- `errors`의 카드가 지금도 모두 읽기에 실패한다(그 카드만 열어 본다). 하나라도 읽히면 다시 센다.
+
+건너뛰면 `checkedAt`만 새 시각으로 쓰고 이벤트는 남기지 않는다. 화면이 보여 주는 점검 시각이 `checkedAt`이라, 자식이 계속 강제 종료되어 lint에 닿지 못하는 위키는 시각이 멈춰 정상 위키와 구분된다. 건너뛰기 판정은 남은 시간 확인보다 먼저다. 지문은 카드를 읽기 전에 만든다. 읽는 중의 변경은 다음 실행에서 지문이 달라져 다시 센다.
 
 ### 커서: 카드별 사실 캐시
 
@@ -106,7 +115,7 @@ git 작업 중인 run은 `route`를 내지 않아 lint를 부르지 않는다. �
 커서 캐시 JSON은 3.2–3.3MB다. 대개 한 번에 끝나지만 로드맵이 시간 예산·커서와 「끊겼다 재개한 완주 = 한 번에 돈 결과」를 요구하고 cold cache는 재지 않았으므로 커서를 둔다.
 
 - 순회마다 카드를 다시 나열한다. 카드마다 stamp `[ino, mode, size, mtime_ns, ctime_ns]`를 먼저 뜨고, 저장된 사실의 stamp가 같으면 재사용하고 아니면 읽는다. `st_dev`는 넣지 않는다.
-- 사실은 카드 바이트만의 함수다: `[stamp, readable, live, canonicalKeys, identityKeys, related]`. 해석과 쌍은 저장하지 않고 완주 때 전체 집합에서 계산한다.
+- 사실은 카드 바이트만의 함수다: `[stamp, readable, live, canonicalKey(normalize_identity), identityKeys, related]`. 해석과 쌍은 저장하지 않고 완주 때 전체 집합에서 계산한다.
 - 읽기가 `OSError`인 카드의 사실은 저장하지 않는다. 「회차마다 캐시에 없는 카드를 적어도 1장」에는 성공한 읽기만 센다. 마감 뒤에도 성공한 읽기가 없으면 계속 시도하고, 성공한 읽기가 하나 생긴 뒤에는 새로 읽지 않는다. 같은 입력은 유한한 회차에 완주한다.
 - 마감이 지나도 나열의 끝까지 돌아 stamp가 맞는 사실을 모두 남긴다.
 - 모든 카드를 재사용했거나 읽기를 시도한 순회만 개수를 낸다. 완주하면 `partial`을 버린다.
@@ -124,12 +133,15 @@ git 작업 중인 run은 `route`를 내지 않아 lint를 부르지 않는다. �
 {"version": 1,
  "input": [["wiki"], "<wiki token>"],
  "result": {"missingRelated": 0, "ambiguousRelated": 0, "duplicatePairs": 0, "unreadable": 0,
-            "cardCount": 0, "readErrors": 0, "completedAt": "<ISO-8601 UTC>"},
- "partial": {"concepts/a.md": [[1, 33188, 10, 1, 1], true, true, ["a"], ["a"], []]},
+            "cardCount": 0},
+ "errors": ["concepts/locked.md"],
+ "checkedAt": "<ISO-8601 UTC>",
+ "partial": {"concepts/a.md": [[1, 33188, 10, 1, 1], true, true, "a", ["a"], []]},
  "reason": "lint_deadline"}
 ```
 
-- `result`는 마지막 완주 결과, `input`은 그 결과의 지문이다.
+- `result`는 마지막 완주 결과, `input`은 그 결과의 지문, `errors`는 그 완주에서 읽지 못한 카드다.
+- `checkedAt`은 결과가 디스크와 맞음을 마지막으로 확인한 시각이다. 완주와 건너뛰기가 쓴다.
 - `reason`은 마지막 시도가 완주하지 못한 사유다: `lint_deadline`, `lint_no_time`, `wiki_listing_failed`, `lint_failed`.
 - `version`은 사실 추출과 해석 규칙의 버전이다. 다르거나 모양이 틀리면 버리고 처음부터 돈다.
 - lint의 예외는 lifecycle 로그에 남기고, 이전 결과를 둔 채 `reason: lint_failed`를 쓴다. exit code와 stdout을 바꾸지 않으며 dedup scan은 계속 돈다.
@@ -138,7 +150,16 @@ git 작업 중인 run은 `route`를 내지 않아 lint를 부르지 않는다. �
 
 ### 이벤트
 
-완주한 순회는 `wiki.lint`(`outcome: completed`, `missingRelated`, `ambiguousRelated`, `duplicatePairs`, `unreadable`, `cardCount`, `ms`)를 남긴 **뒤** 같은 dict로 상태를 쓴다. 그 사이에 중단되거나 쓰기가 실패하면 지문이 저장되지 않아 다음 실행이 다시 세고 이벤트를 남긴다. 이벤트 쓰기는 best-effort라 실패하면 다시 시도하지 않는다(로그 행). 끊긴 회차는 `outcome: interrupted`와 `reason`만 남긴다. route decision은 `wiki_selected_laya.selected(root)`에서 얻는다. 경로·제목·식별자는 싣지 않는다. 이벤트 이름이 `wiki`가 아니어서 `wiki_tail`(추출 프롬프트)에 들어가지 않는다.
+완주한 순회는 `wiki.lint`(`outcome: completed`, `missingRelated`, `ambiguousRelated`, `duplicatePairs`, `unreadable`, `cardCount`, `ms`)를 남긴 **뒤** 같은 dict로 상태를 쓴다. 이벤트 쓰기는 best-effort라 실패하면 다시 시도하지 않는다(로그 행). 끊긴 회차는 `outcome: interrupted`와 `reason`만 남긴다. 건너뛴 회차는 이벤트가 없다. route decision은 `wiki_selected_laya.selected(root)`에서 얻는다. 경로·제목·식별자는 싣지 않는다. 이벤트 이름이 `wiki`가 아니어서 `wiki_tail`(추출 프롬프트)에 들어가지 않는다.
+
+상태 쓰기가 실패하면 다음과 같다.
+
+| 실패 | 기록 | 이벤트와 Overview |
+|---|---|---|
+| 첫 쓰기(완주 결과)만 실패, `lint_failed` 쓰기는 성공 | 이전 결과 + `reason: lint_failed` | 이벤트는 새 값, Overview는 이전 값과 「점검 중단」 |
+| 두 쓰기 모두 실패 | 그대로 | 이벤트는 새 값, Overview는 이전 값 |
+
+불일치는 다음에 상태 쓰기가 성공하는 lint까지 이어진다. 그 실행은 다시 세고 같은 값의 `completed` 이벤트를 한 번 더 남긴다.
 
 ### Overview
 
@@ -147,12 +168,12 @@ git 작업 중인 run은 `route`를 내지 않아 lint를 부르지 않는다. �
 | 상태 | DTO | 화면 |
 |---|---|---|
 | 꺼짐 | `null` | 「위키 점검 꺼짐」 |
-| 기록 없음·손상 | 개수·`completedAt` `null`, `interrupted: false` | 「위키 점검 전」 |
+| 기록 없음·손상 | 개수·`checkedAt` `null`, `interrupted: false` | 「위키 점검 전」 |
 | `reason` 있고 `result` 없음 | 개수 `null`, `interrupted: true` | 「점검 중단, 다음 작업 때 이어감」 |
-| `result` | 개수, `completedAt`, `interrupted: false` | 「대상 없는 related N · 대상이 여럿인 related N · 식별자 중복 쌍 N · 읽을 수 없는 카드 N」과 점검 시각 |
+| `result` | 개수, `checkedAt`, `interrupted: false` | 「대상 없는 related N · 대상이 여럿인 related N · 식별자 중복 쌍 N · 읽을 수 없는 카드 N」과 점검 시각 |
 | `result` + `reason` | 이전 개수, `interrupted: true` | 위 줄에 「점검 중단, 다음 작업 때 이어감」 |
 
-lifecycle run이 예외로 끝나도 lint는 돌므로 개수가 갱신되고, lint 자체가 실패하면 「점검 중단」이 붙는다. 자식 프로세스가 시간 제한으로 강제 종료되면 기록이 그대로 남고 점검 시각만이 오래됨을 알려 준다. 결과는 마지막 lint의 디스크 기준이라, 같은 pass의 뒤에서 compile이 만든 카드는 다음 run에 반영된다.
+lifecycle run이 예외로 끝나도 lint는 돌므로 개수가 갱신되고, lint 자체가 실패하면 「점검 중단」이 붙는다. 자식 프로세스가 시간 제한으로 강제 종료되면 기록이 그대로 남고 점검 시각(`checkedAt`)이 멈춘다. 결과는 마지막 lint의 디스크 기준이라, 같은 pass의 뒤에서 compile이 만든 카드는 다음 run에 반영된다.
 
 ## 다음 항목의 재사용
 
@@ -166,8 +187,8 @@ lifecycle run이 예외로 끝나도 lint는 돌므로 개수가 갱신되고, l
 |---|---|---|---|
 | 1 | lint 파일 없음, 완주 | 결과 생성, `completed` 이벤트 1 | L `test_first_pass_creates_result` |
 | 2 | `v1.1.18` 상태(lifecycle 파일만 있음) | lint 파일 생성, lifecycle 파일 바이트 불변 | L `test_release_state_is_untouched` |
-| 3 | 입력 동일 | 카드 읽기 0, 이벤트 0, 기록 불변 | L `test_unchanged_input_skips` |
-| 4 | 입력 동일, 직전 `readErrors > 0` | 다시 셈 | L `test_read_errors_disable_skip` |
+| 3 | 입력 동일 | 카드 읽기 0, 이벤트 0, `checkedAt`만 갱신 | L `test_unchanged_input_skips` |
+| 4 | 입력 동일, `errors` 카드가 계속 읽기 실패 / 읽히기 시작 | 건너뜀 / 다시 셈 | L `test_read_errors_skip_until_readable` |
 | 5 | 카드 추가·수정·삭제 | 지문이 달라 다시 셈 | L `test_changed_wiki_recounts` |
 | 6 | `version` 또는 collection 이름이 다름 | 다시 셈 | L `test_rule_or_collection_change_recounts` |
 | 7 | 마감 초과 | `partial` 저장, 이전 `result` 유지, `lint_deadline` | L `test_deadline_keeps_previous_result` |
@@ -181,7 +202,7 @@ lifecycle run이 예외로 끝나도 lint는 돌므로 개수가 갱신되고, l
 | 15 | 같은 바이트를 같은 초에 원자 교체 | `ino`·`ctime`이 달라 다시 읽음, 개수 동일 | L `test_same_bytes_replace_rereads` |
 | 16 | 재부팅으로 `st_dev` 변화 | stamp와 지문에 dev가 없어 재사용·건너뜀 | L `test_device_change_reuses_facts` |
 | 17 | 순회 중 중단(쓰기 전) | 이전 기록 그대로, 다음 실행이 다시 순회 | L `test_kill_before_write_keeps_record` |
-| 18 | 이벤트 뒤 상태 쓰기 실패 | 기록 불변, 다음 실행이 다시 세고 이벤트를 남김, dedup 실행 | L `test_write_failure_recounts_next_run` |
+| 18 | 이벤트 뒤 첫 상태 쓰기만 실패 / 두 쓰기 모두 실패 | 이전 결과 + `lint_failed` / 기록 불변. 다음 실행이 다시 세고 이벤트를 남김, dedup 실행 | L `test_write_failure_recounts_next_run` |
 | 19 | 이벤트 쓰기 실패 | 상태는 저장, 재시도 없음 | L `test_lost_event_does_not_block` |
 | 20 | 나열 오류(읽을 수 없는 하위 디렉터리) | 개수를 내지 않고 이전 결과 유지, `wiki_listing_failed`. 권한이 그대로면 매 실행 같은 보고, 복구되면 완주 | L `test_listing_error_keeps_result` |
 | 21 | 두 자식이 겹쳐 씀 | lint 파일만 뒤의 쓰기가 남음. 옛 지문이 남으면 다음 실행이 다시 셈. lifecycle 기록은 영향 없음 | 시험 없음(원자 쓰기, 무과금 재계산) |
@@ -196,12 +217,13 @@ lifecycle run이 예외로 끝나도 lint는 돌므로 개수가 갱신되고, l
 | 30 | `related`·alias에 `"\ud800"` | 쓰기 성공, 개수 정상 | L `test_lone_surrogate_is_stored` |
 | 31 | 손상·틀린 모양의 lint 파일 | 버리고 처음부터 | L `test_invalid_record_restarts` |
 
-R은 해석 칸마다 단정한다: rel, `.md` 생략, `canonicalKey`, 키와 stem이 다른 카드를 가리킴(키가 이긴다), 산 카드와 `discarded` 카드가 같은 키, `discarded` 카드만 그 키, 산 카드 둘이 같은 키이고 stem은 유일(stem), 키 중복(여럿), stem 중복(여럿), 대상 없음, `[[x|label]]`, `.memvane/wiki/` 접두, collection 접두, 폴더가 틀린 경로, surrogate.
+R은 해석 칸마다 단정한다: rel, `.md` 생략, `canonicalKey`, 키와 stem이 다른 카드를 가리킴(키가 이긴다), 산 카드와 `discarded` 카드가 같은 키, `discarded` 카드만 그 키(대상 없음), `C#`만 있을 때의 `C++`(대상 없음), slug만 겹치는 카드가 있는 정확한 키(열림), 산 카드 둘이 같은 키이고 stem은 유일(여럿), stem 중복(여럿), 대상 없음, `[[x|label]]`, `.memvane/wiki/` 접두, collection 접두, 폴더가 틀린 경로, surrogate.
 
 U:
 
 - 위키 상세가 `{name, rel}`을 낸다. 키로만 열리는 항목과 없는 항목을 포함한다.
 - 같은 카드를 두 번 열면 두 번째는 다른 카드를 읽지 않는다.
+- 상세를 연 뒤 한도를 넘는 목록 조회가 성공한다. 상세보다 늦게 `commit`한 목록이 `identity`를 잃지 않는다.
 - 화면: 걸러진 목록에 없는 `rel`은 그 카드로 연결하고, `rel: null`은 목록에 같은 stem이 하나 있어도 링크가 없다. 링크 판정을 `ui/src/relatedLink.ts`의 순수 함수로 두고 `memvane/ui/tests/related-link.test.mjs`가 단정한다.
 - Overview의 표시 상태, 이벤트 값과 DTO 값의 일치.
 
