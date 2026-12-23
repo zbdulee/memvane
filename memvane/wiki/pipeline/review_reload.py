@@ -37,7 +37,7 @@ import time
 
 from memvane.wiki.pipeline.review_recovery import (
     _open_review_blocks, _resolve_review_status, _unscoped_verdict_on_image, _verify_jobs_status,
-    queue_recovery, recovery_admission,
+    RESUMED, queue_recovery, recovery_admission,
 )
 from memvane.wiki.pipeline.types import (CARD_IMAGE_KIND, LEGACY_HISTORY_UNVERIFIED,
                                          REQUEUE_EXHAUSTED_REASON, REVIEW_RELOAD_MARKER,
@@ -443,7 +443,7 @@ def _review_payload_status(payload, origin, engine_environment):
     if result == REQUEUE_EXHAUSTED_REASON and payload.get('verdict') not in _AUDIT_VERDICT_VALUES:
         previous = payload.get('engineEnvironment')
         if previous and engine_environment and previous != engine_environment:
-            return 'queue', None
+            return 'resume_environment', None
         return ('environment_wait' if previous else 'halted'), None
     if result == LEGACY_HISTORY_UNVERIFIED:
         return 'legacyUnverified', None
@@ -543,7 +543,7 @@ def _current_recheck_status(cur, target, payload, origin):
     if saved.get('state') == 'initial_unpaid':
         retry_engine = payload.get('_engineEnvironment')
         can_resume = payload.get('engine') and retry_engine not in (None, *saved.get('failedEnvironments', ()))
-        return 'queue' if can_resume else 'halted'
+        return 'resume_environment' if can_resume else 'halted'
     if saved.get('j2') or saved.get('state') in ('stopped', 'regenerating', 'regeneration_stopped', 'regenerated'):
         return 'reviewed'
     return None
@@ -626,7 +626,7 @@ def _queue_unsettled(store, cur, payloads: list[dict], *, terminal_only: bool) -
             queue_recovery(store, cur, payload, saved_recorded, generations[0], now + index)
             counts['queued'] += 1
             continue
-        if decision in ('resume_pass', 'queue', 'queue_current_history_missing'):
+        if decision in ('resume_pass', 'resume_environment', 'queue', 'queue_current_history_missing'):
             payload = _reload_origin(payload, generations)
         if decision == 'resume_pass' and saved_recorded is not None:
             resumed = {
@@ -636,14 +636,13 @@ def _queue_unsettled(store, cur, payloads: list[dict], *, terminal_only: bool) -
             }
             store._insert_job(cur, 'verify', resumed, now + index)
             counts['queued'] += 1
-        elif decision in ('queue', 'queue_current_history_missing'):
+        elif decision in ('resume_environment', 'queue', 'queue_current_history_missing'):
             if decision == 'queue_current_history_missing':
                 counts['currentHistoryMissing'] = counts.get('currentHistoryMissing', 0) + 1
                 payload = {**payload, 'reloadReason': 'current_history_missing'}
-            job_id = store._insert_job(cur, 'verify', payload, now + index)
-            if decision == 'queue':
-                # Rule 1: approval and initial-review authority must bind in the enqueue transaction.
-                bind_first_review(cur, payload, job_id, now)
+            if decision == 'resume_environment':
+                payload = {**payload, RESUMED: True}
+            store._insert_job(cur, 'verify', payload, now + index, first_review=decision != 'queue_current_history_missing')
             counts['queued'] += 1
             if any(isinstance(g.get('originKey'), str) and g['originKey'].startswith('v1-manifest:')
                    for g in generations):

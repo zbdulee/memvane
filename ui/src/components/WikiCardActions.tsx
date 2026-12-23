@@ -39,11 +39,31 @@ const DEFERRED_REASON_LABELS: Record<string, string> = {
   publish_held: '게시 보류(원문 변경)',
   source_changed_during_verify: '검수 중 원문 변경',
   stale_revision: '검수 중 원문 변경',
+  review_unreturned_entry_unproved: '응답 유실 여부 확인 불가',
+  review_transport_exhausted: 'CLI 호출 실패 반복',
+  review_no_unreturned_entry: '판정 없이 종료',
+  review_evidence_missing: '검수 실행 기록 없음',
+  review_recovery_interrupted: '보정 검수 중단',
 };
+
+// A review closed without an answer. No automatic review follows; a person can still request one.
+const SETTLED_WITHOUT_ANSWER: ReadonlySet<string> = new Set([
+  'review_unreturned_entry_unproved',
+  'review_transport_exhausted',
+  'review_no_unreturned_entry',
+  'review_evidence_missing',
+  'review_recovery_interrupted',
+]);
 
 function reasonLabel(reason: string | null | undefined): string | null {
   if (!reason) return null;
   return DEFERRED_REASON_LABELS[reason] ?? reason;
+}
+
+function jobReasonLabel(state: string | null, reason: string | null | undefined): string | null {
+  // An exhausted but still open job waits for a verifier CLI; it is not stopped.
+  if (state === 'deferred' && reason === 'requeue_exhausted') return '검수 CLI 환경 변경 대기';
+  return reasonLabel(reason);
 }
 
 // ---------------------------------------------------------------- 1.x migration banner
@@ -78,7 +98,7 @@ interface BadgeInfo {
 }
 
 function openJobBadge(jobState: string, jobReason: string | null | undefined): BadgeInfo {
-  const why = reasonLabel(jobReason);
+  const why = jobReasonLabel(jobState, jobReason);
   if (jobState === 'claimed') {
     return {tone: 'blue', label: '검수 처리 중', title: '백그라운드 worker가 이 카드를 검수하고 있습니다.'};
   }
@@ -99,7 +119,13 @@ function isHaltedVerify(fields: VerifyFields): boolean {
     || fields.result === 'requeue_exhausted'
     || fields.result === 'invalid_verdict'
     || fields.result === 'invalid_extractor_json'
+    || SETTLED_WITHOUT_ANSWER.has(fields.result ?? '')
   );
+}
+
+function haltedReason(fields: VerifyFields): string | null {
+  const settled = SETTLED_WITHOUT_ANSWER.has(fields.result ?? '');
+  return reasonLabel(settled ? fields.result : fields.jobReason ?? fields.result);
 }
 
 const STATIC_TERMINAL_BADGES: Record<string, BadgeInfo> = {
@@ -140,7 +166,7 @@ function terminalBadge(fields: VerifyFields): BadgeInfo | null {
     };
   }
   if (isHaltedVerify(fields)) {
-    const why = reasonLabel(fields.jobReason ?? fields.result) ?? '중단';
+    const why = haltedReason(fields) ?? '중단';
     return {tone: 'muted', label: '검수 중단', title: `자동 검수가 중단되었습니다(${why}).`};
   }
   return null;
@@ -188,7 +214,7 @@ function generatedChips(summary: WikiGeneratedSummary): StatusChip[] {
     ['awaiting', 'muted', '큐 등록 전', summary.awaitingQueue, '열린 작업이 없으며 다음 자동 유지보수 주기에서 검수 적격 여부를 확인하는 카드'],
     ['failed', 'red', '검수 실패', summary.verdictFailed, '검수 실패 판정으로 보존된 카드(원문 변경 시 자동 재생성)'],
     ['inconclusive', 'amber', '판정 유보', summary.verdictInconclusive, '판정 유보로 보존된 카드(원문 변경 시 자동 재검토)'],
-    ['halted', 'muted', '검수 중단', summary.haltedJobs, '재시도 한도 초과 또는 응답 형식 오류로 자동 검수가 중단된 카드(원문 변경 시 자동 재생성)'],
+    ['halted', 'muted', '검수 중단', summary.haltedJobs, '재시도 한도 초과, 응답 형식 오류 또는 판정 없는 종료로 자동 검수가 중단된 카드(원문 변경 시 자동 재생성)'],
     ['legacyUnverified', 'muted', '이전 이력 미확인', summary.legacyUnverified, '이전 검수 이력을 확인할 수 없는 카드입니다. 카드 상세에서 건별로 다시 검수할 수 있습니다.'],
     ['staleChanged', 'amber', '원문 변경·재생성 대기', summary.staleSourceChanged, '원문 내용이 바뀌어 자동 재생성 후 새 revision 검수를 기다리는 카드'],
     ['sourceDeleted', 'red', '원문 삭제', summary.sourceDeleted, '인용 원문이 사라진 카드(소유권·가드 충족 시 복구본 보관 후 자동 정리)'],
@@ -237,7 +263,7 @@ function openOutcomeGuidance(outcome: WikiVerifyOutcome): string | null {
     return '백그라운드 worker가 이 카드를 검수하고 있습니다. 대시보드를 닫아도 완료됩니다.';
   }
   if (outcome.jobState === 'deferred' || (outcome.jobState === 'queued' && outcome.jobReason !== null)) {
-    const why = reasonLabel(outcome.jobReason);
+    const why = jobReasonLabel(outcome.jobState, outcome.jobReason);
     return `검수가 일시 보류되었습니다${why ? ` (${why})` : ''}. 원인이 해소되면 백그라운드에서 자동으로 재개됩니다.`;
   }
   if (outcome.jobState === 'queued') {
@@ -282,6 +308,9 @@ function statusGuidance(detail: WikiCardDetail): string {
   if (outcome.result === 'legacy_history_unverified') {
     return '이전 버전에서 이 카드 버전을 검수했는지 확인할 수 없습니다. 원문이 그대로라면 카드 상세에서 다시 검수를 요청할 수 있습니다. 원문이 바뀌면 새 버전으로 자동 재생성·검수됩니다.';
   }
+  if (SETTLED_WITHOUT_ANSWER.has(outcome.result ?? '')) {
+    return `자동 검수가 중단되었습니다(${reasonLabel(outcome.result)}). 원문 내용이 바뀌면 새 revision으로 자동 재생성·검수됩니다.`;
+  }
   if (isHaltedVerify(outcome)) {
     return '워커 중단으로 재시도 한도를 초과해 자동 검수가 중단되었습니다. 원문 내용이 바뀌면 새 revision으로 자동 재생성·검수됩니다.';
   }
@@ -292,6 +321,7 @@ function statusGuidance(detail: WikiCardDetail): string {
 }
 
 function formatOutcomeResult(result: string | null): string {
+  if (result !== null && SETTLED_WITHOUT_ANSWER.has(result)) return reasonLabel(result) ?? result;
   if (result === 'publish_held' || result === 'requeue_exhausted' || result === 'legacy_history_unverified') {
     return reasonLabel(result) ?? result;
   }
@@ -299,7 +329,7 @@ function formatOutcomeResult(result: string | null): string {
 }
 
 function formatOutcomeJobState(state: string | null, reason: string | null): string {
-  const why = reasonLabel(reason);
+  const why = jobReasonLabel(state, reason);
   if (state === null) return why ?? '—';
   return why === null ? state : `${state} · ${why}`;
 }

@@ -104,11 +104,17 @@ class OutcomeIndex:
         return match_card_outcome(self.index, rel, card_sha256, revisions, source_hash=source_hash)
 
 
+# The last five close a review without an answer; a person can still ask for a new review.
+HALTED_RESULTS = ('requeue_exhausted', 'invalid_verdict', 'invalid_extractor_json',
+                  'review_unreturned_entry_unproved', 'review_transport_exhausted', 'review_no_unreturned_entry',
+                  'review_evidence_missing', 'review_recovery_interrupted')
+
+
 def _is_halted_outcome(outcome):
     if not outcome:
         return False
     return ((outcome.get('jobState') == 'dropped' and outcome.get('jobReason') == 'requeue_exhausted')
-            or outcome.get('result') in ('requeue_exhausted', 'invalid_verdict', 'invalid_extractor_json'))
+            or outcome.get('result') in HALTED_RESULTS)
 
 
 def _is_legacy_unverified(outcome):

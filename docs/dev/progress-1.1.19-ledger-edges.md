@@ -1,6 +1,6 @@
 # 1.1.19 위키 원장의 남은 경계 설계
 
-범위는 [ROADMAP](../ROADMAP.md#위키-카드-생애-원장의-남은-경계)의 다섯 항목이다. [1.1.18 위키 원장 설계](progress-1.1.18-wiki-ledger.md)의 생애·보정 규칙을 확장하고, 그 설계의 커밋 2~4는 다루지 않는다. 기준 코드는 `8d444069`이며 위키 원장 writer는 v1.1.18 태그와 같다. 이 문서는 설계이고 제품 코드는 바꾸지 않은 상태다.
+범위는 [ROADMAP](../ROADMAP.md#위키-카드-생애-원장의-남은-경계)의 다섯 항목이다. [1.1.18 위키 원장 설계](progress-1.1.18-wiki-ledger.md)의 생애·보정 규칙을 확장하고, 그 설계의 커밋 2~4는 다루지 않는다. 기준 코드는 `8d444069`이며 위키 원장 writer는 v1.1.18 태그와 같다. 「확인한 현재 동작」은 그 기준 코드의 관측이고, 나머지는 이 레인의 구현이다.
 
 표기: T는 v1.1.17 writer, R은 v1.1.18 writer, N은 이 설계의 writer다. 「호출」은 유료 검수 호출 수다. 슬롯 한도 2는 엔진별 값이며 표는 단일 엔진 기준이다.
 
@@ -83,6 +83,7 @@
 - 일반 job 하나의 상한은 transport가 없으면 2회, 있으면 8회다. transport 실패는 슬롯 계수를 0으로 되돌리고 네 번째에 job을 닫는다. 그래서 오류 1회와 transport 1회를 네 번 번갈아 8회가 된다.
 - 첫 검수가 슬롯이나 transport 한도를 다 쓰면 대기하지 않고 증거 규칙으로 닫힌다. 대기로 닫히는 job의 진입은 한도보다 1 적다.
 - 보정은 `single_entry`라 transport 실패도 1회로 닫힌다.
+- 업그레이드 입력에는 1.1.18이 이미 쓴 진입이 더해진다. 이전 진입 4회의 반복 카드는 업그레이드 뒤 3회를 더 써 합계 7이다(E15). 재개 job이 열린 채 업그레이드한 카드는 합계 5다(E16).
 - transport 재시도는 30초, 2분, 10분을 기다린다. 이 한도와 간격은 바꾸지 않는다.
 
 ### 보정이 진입 없이 닫힐 때
@@ -114,7 +115,7 @@
 | 4 | 종결된 transport 영수증이 있음 | `review_transport_exhausted` (신규) |
 | 5 | job과 영수증이 남아 있고 위 증거가 없음 | `review_no_unreturned_entry` |
 
-- `review_transport_exhausted`는 writer를 가리지 않는다. T 행에서는 앞선 미반환 여부를 알 수 없다는 뜻이 함께 있으며 안내 문구에 적는다.
+- `review_transport_exhausted`는 writer를 가리지 않는다. T 행에서는 앞선 미반환 여부를 알 수 없다는 뜻이 함께 있다. 화면 문구는 이 차이를 말하지 않는다.
 - `review_evidence_missing`은 대조할 job 행이 없다는 사실만 말한다. 보존 정리로 지워진 경우와 처음부터 행이 없던 경우를 구분하지 않는다. 안내 문구도 만료라고 쓰지 않는다.
 - 영수증 부재의 뜻을 하나로 만들려고 보존 조건을 바꾼다. `_obsolete_progress`는 `verify:` 영수증을 job 행이 사라진 뒤에만 지운다. 지금은 종결 job이 남아 있어도 영수증을 지울 수 있어, 영수증 부재가 무진입인지 정리인지 구분되지 않는다. `compile:` 영수증의 조건은 유지한다.
 - 종결 job이 일부만 정리됐으면 남은 행으로 판정한다. 그때 `review_no_unreturned_entry`는 남은 증거에서 찾지 못했다는 뜻이다.
@@ -258,12 +259,11 @@
 ## 시험 계획
 
 - 모든 칸은 job 수, 진입 기록 수, 사유, 남은 행 수로 단정하고 같은 입력의 pass를 두 번 더 돌린다.
-- E와 R, H21·P08 행은 `compile/tests/cells/test_wiki_ledger_history.py`에 둔다. 상태는 실제 T·R·N writer 자식 프로세스가 쓴다. R writer는 `archived_tag`에 `v1.1.18`을 넘긴다.
-- `tagged_image_history.py`에 두 mode를 더한다. `transport`는 `extractor_timeout`을 돌려주고, `returned-error-stop`은 영수증 커밋 직후 종료한다. 지금은 두 H21 행을 만들 mode가 없다.
-- `same-engine-invalid`는 진입 기록이 1이고 유료 합계는 2다. 무효 출력 mode도 진입을 기록하게 해 합계를 직접 단정한다.
-- C05·C06은 `lifecycle/tests/integration/test_wiki_ledger_lifecycle.py`에, X 행은 `compile/tests/integration/test_owner_busy.py`에 둔다. C01~C04는 동작을 바꾸지 않아 기존 시험을 쓴다.
+- E와 R 행은 `compile/tests/integration/test_review_paid_rights.py`에, 종결 사유와 C05·C06·X02는 `test_review_settlement_causes.py`에, P08 무효 출력은 `compile/tests/cells/test_wiki_ledger_history.py`에 둔다. 공통 fixture는 `compile/tests/ledger_fixture.py`다. 상태는 실제 T·R·N writer 자식 프로세스가 쓴다. R writer는 `archived_tag`에 `v1.1.18`을 넘긴다.
+- `tagged_image_history.py`의 `transport` mode는 `extractor_timeout`을 돌려주고, `returned-error-stop`은 영수증 커밋 직후, `unavailable-before-close`와 `unavailable-after-close`는 종결 커밋 전후에 종료한다. 답이나 오류를 돌려주는 mode도 진입을 기록해 유료 합계를 직접 단정한다.
+- X01~X04의 단계 격리는 `compile/tests/integration/test_owner_busy.py`에 둔다. C01~C04는 동작을 바꾸지 않아 기존 시험을 쓴다.
 - **임의 순서 시험.** 고정 seed로 환경 변경, CLI 부재, 진입 뒤 중단, 예약 전 중단, 반환 오류, 무과금 환급을 섞어 진입 4회 이하와 소진 뒤 새 재개 job 0건을 단정한다. transport 실패를 더한 순서는 16회 이하를 따로 단정하고, 두 상한에 닿는 고정 순서를 하나씩 둔다. 카드 부재, 수동 재검수, 보존 정리를 더한 순서에서는 환경을 세 번 바꾼 뒤 열린 job이 없고 판정이나 사유가 있음을 단정한다.
-- **시계.** `tests/support`에 지정한 모듈의 `time` 이름만 바꾸는 clock을 둔다. 시각은 실제 시계에 오프셋을 더해 흐르게 한다. 원장 시험(`test_wiki_ledger_lifecycle.py`의 `time.time_ns` 2곳, `time.time` 1곳)과 새 시험에 적용한다. 같은 초 충돌을 일부러 만드는 `test_automatic_recheck.py`의 고정 시각과 다른 도메인의 patch는 그대로 둔다.
+- **시계.** `test_wiki_ledger_lifecycle.py`는 전역 시계를 바꾸지 않는다. 휴지통 영수증의 만료 시각은 원장에 쓰인 `updated_ns`에서 계산하고, writer 재시도는 `backfill_work`의 `time` 이름만 오프셋을 더해 흐르게 한다. 쓰는 곳이 하나라 공용 clock은 두지 않는다. 보존 기한은 정리 함수의 `now` 인자로 넘긴다. 같은 초 충돌을 일부러 만드는 `test_automatic_recheck.py`의 고정 시각과 다른 도메인의 patch는 그대로 둔다.
 - **v1.1.17 시험 지원 코드.** `test_wiki_ledger_lifecycle.py`는 `ReleasedWriter` 대신 `archived_tag`를 쓴다. 이 함수는 `memvane/`와 `package.json`만 풀어 `tests.support`가 저장소 쪽에서 온다. `ReleasedWriter`는 학습·runtime 시험이 태그 전체의 import를 쓰므로 바꾸지 않는다.
 
 ## CGC 영향
@@ -288,8 +288,13 @@
 | `bind_first_review`(바꾸지 않음, 소비는 그 뒤) | `_queue_unsettled`, `_append_manual` | 0 |
 | `finish_verify_job` | `_finish_claim_report` | CGC 0. 실제 큐 시험이 간접 실행 |
 | `_obsolete_progress` | `maintain` → `_retention_pass` | 0. `maintain` 경유 시험이 있음 |
-| `_run_verify_pass` | `_main_locked` 3곳 | `test_wiki_ledger_history.py`, `test_superseded_revision.py` |
-| `_print_busy_report` | `_main` | `test_wiki_ledger_history.py` |
+| `_run_verify_pass` | `_main_locked` 3곳 | `test_wiki_ledger_history.py`, `test_superseded_revision.py`, `test_owner_busy.py`, `test_review_settlement_causes.py` |
+| `_print_busy_report` | `_main` | `test_wiki_ledger_history.py`, `test_owner_busy.py` |
+| `isolated_step`, `STEP_FAILED`, `_verify_diagnostic`(신규 모듈 `compile/verify_steps.py`) | `_run_verify_pass` 3곳. `_verify_diagnostic`은 `isolated_step` | 0. `_run_verify_pass` 경유 |
+| `consume_environment_wait`(신규) | `_insert_job` | 0. 삽입 지점 경유 |
+| `close_retry`, `held_recovery`(신규) | `finish_verify_job` | 0. 실제 worker 경유 |
+| `settle_superseded_recoveries`(신규) | `resume_environment_reviews`, `claim_verify_batch` | 0. 실제 worker 경유 |
+| `wait_superseded`(신규) | `_promote_pruned_verify_verdicts` | 0. `prune_terminal` 경유 |
 | `_is_halted_outcome` | `_generated_bucket`, `_closed_detail_key` | 0 |
 
 `verify` 큐에 행을 넣는 지점은 모두 `_insert_job`을 지난다. CGC의 호출부 5곳과 `rg "_insert_job\("`로 찾은 나머지를 합쳤다.
@@ -337,8 +342,6 @@
 
 ## 확인하지 못한 것
 
-- 제품 코드는 구현 전이다. 재개와 보정의 진입 규칙은 저장소 밖의 시제품으로 실제 원장과 worker에 덧씌워 돌렸다. E06, E09, E10b, E11a, E11b, E11c, E17, E19, E21, R01, R02, R04, R05, R07을 확인했다. E11d와 새 사유 이름, 감사 행, 영수증 보존 조건은 시제품으로 확인하지 않았다.
-- 시제품의 임의 순서 실행에서 환경 변경과 중단만 섞은 80회의 진입은 최대 4회였다. 현재 코드는 같은 사건을 섞은 별도 150회에서 최대 12회였다. 카드 부재·수동 재검수·보존 정리를 더한 80회에서 job 행에 증거가 남아 있는 동안 소진 뒤 새 재개는 0건이었다. 종료 증명이 아니라 표본이다.
-- 시제품은 N writer 상태만 만들었다. T·R이 쓴 행의 E15, E16, R09는 구현 때 실제 writer로 확인한다.
-- X02의 `remaining` 보고 뒤 실제 wake 횟수는 관측하지 않았다. 구현 때 원장이 계속 실패하는 경우의 wake 수를 시험으로 묶는다.
-- 대기 중인 보정의 화면 문구는 `replace` 대기와 같은 「재시도 한도 초과(자동 중단)」다. 열린 작업으로 집계되지만 문구가 대기를 뜻하지 않는다. 문구를 가를지는 구현 때 화면에서 확인한다.
+- 상한은 가짜 provider와 엔진 하나로 잰 값이다. 임의 순서 시험은 종료 증명이 아니라 표본이다.
+- X02의 `remaining` 보고가 만드는 wake 수는 시험으로 묶지 않았다. 재시도 간격은 바꾸지 않은 기존 wake 정책이 정한다.
+- 화면 문구는 타입 검사와 빌드로만 확인했다. 브라우저에서 보지 않았다.

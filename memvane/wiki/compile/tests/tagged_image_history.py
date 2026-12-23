@@ -34,6 +34,20 @@ def _stop_after(stack, owner, method, *, committed=False):
     stack.enter_context(patch.object(owner, method, interrupt))
 
 
+def _stop_after_returned_error(stack):
+    from memvane.wiki.pipeline.decisions import DecisionLedgerMixin
+
+    write = DecisionLedgerMixin.track_paid_attempt
+
+    def interrupt(*args, **kwargs):
+        result = write(*args, **kwargs)
+        if kwargs.get('outcome') == 'unconfirmed_extractor_exit':
+            _stop()
+        return result
+
+    stack.enter_context(patch.object(DecisionLedgerMixin, 'track_paid_attempt', interrupt))
+
+
 def _verify_until_stop(root, config, mode):
     from memvane.wiki.pipeline import publish
     from memvane.wiki.verify import wiki_verify_worker as worker
@@ -150,21 +164,24 @@ def run(root, name, rev, mode, config):
             os.close(lock)
         return None
     if mode in ('interrupt', 'interrupt-codex', 'unavailable', 'refund', 'invalid', 'invalid-codex',
-                'returned-error', 'stall', 'before-reservation'):
+                'returned-error', 'returned-error-stop', 'transport', 'stall', 'before-reservation',
+                'unavailable-before-close', 'unavailable-after-close'):
         from memvane.wiki.engines.execution import _InvocationReason
         from memvane.wiki.verify import wiki_verify_worker as worker
 
         def enter(*_args):
-            if mode == 'unavailable':
+            if mode.startswith('unavailable'):
                 return None, _InvocationReason('extractor_failed', 'cli_absent'), 127
             if mode == 'refund':
                 return None, _InvocationReason('resource_deferred', 'admission'), 75
-            if mode in ('invalid', 'invalid-codex'):
-                return None, 'invalid_extractor_json', 0
-            if mode == 'returned-error':
-                return None, 'unconfirmed_extractor_exit', None
             with (root / 'entered').open('ab') as stream:
                 stream.write(b'x')
+            if mode in ('invalid', 'invalid-codex'):
+                return None, 'invalid_extractor_json', 0
+            if mode in ('returned-error', 'returned-error-stop'):
+                return None, 'unconfirmed_extractor_exit', None
+            if mode == 'transport':
+                return None, 'extractor_timeout', None
             os._exit(41)
         with ExitStack() as stack:
             stack.enter_context(patch.object(engines, 'run_extractor', enter))
@@ -174,10 +191,28 @@ def run(root, name, rev, mode, config):
                 stack.enter_context(patch.object(engines, 'extractor_settings', return_value=settings))
             if mode == 'before-reservation':
                 stack.enter_context(patch.object(worker, '_invoke_review_plan', _stop))
-            return verify.run(root, config, config['compile'])
+            if mode == 'returned-error-stop':
+                _stop_after_returned_error(stack)
+            if mode.endswith('-close'):
+                from memvane.wiki.pipeline.verify_queue import VerifyQueueMixin
+
+                if mode == 'unavailable-before-close':
+                    stack.enter_context(patch.object(VerifyQueueMixin, 'finish_verify_job', _stop))
+                else:
+                    _stop_after(stack, VerifyQueueMixin, 'finish_verify_job')
+            result = verify.run(root, config, config['compile'])
+        if mode == 'transport':
+            # Another job's answer releases the transport backoff; the failure count stays.
+            with pipeline.open_pipeline(root) as store:
+                store.clear_transport_failures('claude', started_ns=time.time_ns())
+        return result
     if mode == 'settle':
-        answer = {'verdict': 'inconclusive', 'claims': [], 'reasons': ['insufficient evidence']}
-        with patch.object(engines, 'run_extractor', return_value=(answer, None, 0)):
+        def settle(*_args):
+            with (root / 'entered').open('ab') as stream:
+                stream.write(b'x')
+            return {'verdict': 'inconclusive', 'claims': [], 'reasons': ['insufficient evidence']}, None, 0
+
+        with patch.object(engines, 'run_extractor', settle):
             return verify.run(root, config, config['compile'])
     with ExitStack() as stack, workspace.card_write_lock(root), workspace.mutation_lock(root):
         if mode in ('p01', 'p02', 'p03', 'p04'):
