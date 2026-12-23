@@ -146,7 +146,7 @@ flowchart TD
 ## 3. TypeScript 프론트엔드 아키텍처 · 빌드 · 배포 전략
 
 ### 3.1 프론트엔드 스택 확정: **Preact + TypeScript + Vite + 순수 CSS**
-- **스택**: `Preact` + `TypeScript` (`strict: true`) + `Vite` + 자체 CSS(CSS Variables, 다크/라이트 테마).
+- **스택**: `Preact` + `TypeScript` (`strict: true`) + `Vite` + 자체 CSS(CSS Variables, 라이트 테마).
 - **선정 근거**:
   - `ui/dist/`가 git 저장소와 3개 호스트 플러그인 캐시에 포함되므로, 최종 번들 크기가 React 대비 절반 이하인 **~25~40 KB gzip**(상한 100 KB gzip)으로 가볍다.
   - React 호환 JSX/Hooks(`preact/hooks`)와 텍스트 자동 이스케이프 모델을 그대로 활용하면서 외부 UI 프레임워크(Tailwind 런타임, Google Fonts, CDN 아이콘)를 0으로 유지한다.
@@ -189,17 +189,19 @@ flowchart TD
 - **좌측 사이드바 (`S1-sidebar-tree`, 오르카 스타일 프로젝트·워크트리 트리)**:
   - 최상단 고정 항목: **`All Projects` (전체 현황판)**
   - 검색 필터 입력(프로젝트명/워크트리/브랜치).
-  - **온보딩된 프로젝트 그룹(`main` checkout 단위)** → 프로젝트 이름과 함께 **현재 체크아웃의 git 브랜치명**을 2행 서브라인으로 명시한다(`main` checkout도 작업 중 다른 브랜치나 detached HEAD로 전환될 수 있으므로 고정 라벨로 가정하지 않는다). 그룹을 펼치면 하위 **연결 git worktree 목록**(디렉터리/표시명, **현재 git 브랜치명**, 체크아웃 상태 배지)이 트리 노드로 표시된다. 노드의 점은 체크아웃 상태(`viewState`)만 나타낸다(정상 녹색, 준비 중·확인 불가·알 수 없음 amber, 증명 실패·경로 없음·충돌 빨강, 해제됨·이동됨 muted). SLO는 Overview의 SLO 칸과 배지에만 있다. 경로 없음·해제됨·이동됨·충돌 행은 기본으로 숨기고 "해제·없는 체크아웃 n개 보기" 토글(Overview와 공용, localStorage 저장)로 펼친다. 토글 툴팁은 경로 없음 main이 최초 소실 뒤 24시간과 60초 이상 떨어진 관측 2회를 거쳐 등록 해제되고 전용 색인은 별도 확인(연결 체크아웃·다른 설치의 참조와 증거 확인)을 통과하면 자동 정리된다고 적는다(숫자는 `memvane/registry/memvane_registry.py`의 `MISSING_GRACE_SECONDS`·`OBSERVATION_GAP_SECONDS`·`MISSING_OBSERVATIONS`). 선택된 행과 보이는 worktree가 남은 숨김 main은 늘 보인다. 토글이 꺼진 채 검색어가 숨긴 행과만 맞으면 "숨긴 체크아웃에서 n개 일치, 펼치기"를 보인다. 정상·준비 중이 아닌 노드는 선택할 수 없고 툴팁에 상태와 이유 코드를 적는다.
+  - **온보딩된 프로젝트 그룹(`main` checkout 단위)** → 프로젝트 이름과 함께 **현재 체크아웃의 git 브랜치명**을 2행 서브라인으로 명시한다(`main` checkout도 작업 중 다른 브랜치나 detached HEAD로 전환될 수 있으므로 고정 라벨로 가정하지 않는다). 그룹을 펼치면 하위 **연결 git worktree 목록**(디렉터리/표시명, **현재 git 브랜치명**, 정상이 아닌 체크아웃 상태)이 트리 노드로 표시된다. 노드에는 정상이 아닌 체크아웃 상태(`viewState`)만 기호와 글자로 적는다(준비 중·확인 불가·알 수 없음은 황색 `▲`, 증명 실패·경로 없음·충돌은 적색 `●`, 해제됨·이동됨은 무채색 글자). 정상 노드에는 기호가 없다. SLO는 Overview의 SLO 칸에만 있다. Wiki 탭에서는 이 자리에 프로젝트 선택과 카드 목록이 온다. 경로 없음·해제됨·이동됨·충돌 행은 기본으로 숨기고 "해제·없는 체크아웃 n개 보기" 토글(Overview와 공용, localStorage 저장)로 펼친다. 토글 툴팁은 경로 없음 main이 최초 소실 뒤 24시간과 60초 이상 떨어진 관측 2회를 거쳐 등록 해제되고 전용 색인은 별도 확인(연결 체크아웃·다른 설치의 참조와 증거 확인)을 통과하면 자동 정리된다고 적는다(숫자는 `memvane/registry/memvane_registry.py`의 `MISSING_GRACE_SECONDS`·`OBSERVATION_GAP_SECONDS`·`MISSING_OBSERVATIONS`). 선택된 행과 보이는 worktree가 남은 숨김 main은 늘 보인다. 토글이 꺼진 채 검색어가 숨긴 행과만 맞으면 "숨긴 체크아웃에서 n개 일치, 펼치기"를 보인다. 정상·준비 중이 아닌 노드는 선택할 수 없고 툴팁에 상태와 이유 코드를 적는다.
   - *(사용자 피드백 반영)* 미활성·원격 초기 빌드 섹션(`Initial Builds`)은 좌측 사이드바에 별도 고정 항목으로 두지 않는다(로컬에서 진행 중인 초기 빌드가 관측되면 Overview 상단 알림으로만 선택 표시).
   - 사용자가 사이드바에서 `All Projects`, 특정 프로젝트(main), 또는 특정 worktree 노드를 클릭하면 URL hash(`#tab?target=<targetId>`)가 갱신되고, 4개 탭이 해당 컨텍스트에 맞춰 즉시 전환된다.
 - **상단 글로벌 상태바 (`T1-topbar`) & 경고 배너 (`O1-alert-banner`)**:
-  - 선택된 컨텍스트 브레드크럼에 체크아웃 역할(`main` / `worktree`)과 별도로 **현재 git 브랜치명**을 함께 표시하며, SSE 연결 상태(`Leader`/`Follower`/`Reconnecting`/`Draining`), 현재 서버 버전(`bundleVersion`), 체크아웃 실행 모드 배지(개발 체크아웃 실행 시 `Read-Only (Dev Checkout)` 표시), 유휴 타이머 남은 시간을 표시한다.
+  - 선택된 컨텍스트 브레드크럼에 체크아웃 역할(`main` / `worktree`)과 별도로 **현재 git 브랜치명**을 함께 표시하며, SSE 연결 상태(`Leader`/`Follower`/`Reconnecting`/`Draining`), 현재 서버 버전(`bundleVersion`), 체크아웃 실행 모드(개발 체크아웃 실행 시 `Read-Only (Dev Checkout)` 표시), 유휴 타이머 남은 시간을 표시한다.
   - **상단 경고 배너(전체/선택 대상 요약)**:
     - `registry.snapshot()` 이상 상태(`absent` / `busy` / `recovery_required`). `stale`이면 쓰기 가능한 서버에 연결된 보이는 탭이 조용히 재스캔을 요청한다. 자동 요청이 실패한 뒤에만 "등록 정보가 오래되었습니다" 안내를 보인다
     - `needs_extractor`, `candidate_storage_full`, `selected_recall_settings_changed` / `reader_settings_resealing`
     - `laya_vector_*` / `laya_vector_selected_provider_start_failed`(lexical 폴백) / CPU 폴백 / `inconsistent` vector cache, `sync consecutive failed passes`. 자원 미룸(`laya_vector_*_resource_deferred`)은 설치별 안내 한 줄(`laya_vector_resource_deferred`)로 모아 원인과 영향을 적고, 최근 1시간에 10회 이상일 때만 경고로 올린다
     - `worker_attestation_unavailable`(provider 파일 일시 읽기 불가), 설치별 `attestation_invalid`(1시간 뒤 자동 재증명 카운트다운)
     - 대량 삭제 가드 보류, 마지막 재스캔에서 view를 준비 중이던 연결 worktree(`view_preparing`, worktree마다 경로와 함께 한 줄; 재스캔 전에는 설치 단위 `view_preparing_unchecked`), 구버전 resident 잔존
+
+- **화면 규칙**: 뜻이 있는 색은 실패·기준 초과의 적색 `●`과 지켜볼 것의 황색 `▲`뿐이고 항상 글자와 함께 쓴다. 정상·진행·완료는 무채색 글자다. 구역은 상자 없이 가로줄로 나누고, 배경 설명은 제목 옆 「설명」에 접어 둔다. 자세한 규칙과 기능 위치는 [화면 정리 기록](dev/progress-1.1.19-ui-copy.md)에 있다.
 
 ### 4.3 Phase 1: 읽기 전용 관측 MVP (4개 화면 전체 출시 목표)
 
@@ -227,12 +229,12 @@ flowchart TD
 #### 3) Wiki 카드 브라우저 & 출처 검증 뷰어 (`targetId` 컨텍스트, `N-06` 반영)
 - **소유권 구분 (Main vs Linked Worktree)**:
   - **체크아웃(`targetId`) 단위 읽기**: `.memvane/wiki/*.md`, 원문 파일(`wiki/source`), schema3 view 상태는 선택된 main 또는 worktree 체크아웃 자체의 디렉터리에서 읽는다.
-  - **설치(`installId`) 단위 읽기**: `.memvane/compile/wiki-pipeline.sqlite3`·`edit-inbox.jsonl`, `wiki.backfill`, `wiki.card` 이벤트는 main checkout(`installId`)에만 존재하므로([host_response.py](../memvane/host/host_response.py) `_serve_worktree`, [.gitignore](../.gitignore#L17)), worktree 선택 시 UI 배지로 `"Compile·Backfill·위키 원장 기록은 main checkout 기준"`임을 명확히 안내하고 main에서 조회한다. `wiki/pipeline/api.py` read-only 요약 파사드로 `compile_jobs`·`verify_jobs`·`publish_txns`·`refresh_events`·`dedup_pairs` 집계를 조회하며, SQLite 원장이 아직 없는 미이관 1.x 프로젝트에서도 `v1PendingMigration`과 `v1VerifyQueueCount`를 먼저 계산해 1.x 검수 큐 이관 배너를 표시한다.
-- **목록 & 필터**: `verified` / `generated` / 검수·교체 대기(`verify_jobs` · 진행 중 `publish_txns`) / 원문 불일치(`stale`) / `skipPaths` 숨김 / `over_budget`(700토큰 목표 초과) 필터 및 전문 검색. `generated` 카드마다 최신 검수 상태 배지(`검수 대기`·`검수 보류`·`검수 실패`·`원장 불일치`·`검수 이력 없음`)를 함께 표시한다.
+  - **설치(`installId`) 단위 읽기**: `.memvane/compile/wiki-pipeline.sqlite3`·`edit-inbox.jsonl`, `wiki.backfill`, `wiki.card` 이벤트는 main checkout(`installId`)에만 존재하므로([host_response.py](../memvane/host/host_response.py) `_serve_worktree`, [.gitignore](../.gitignore#L17)), worktree 선택 시 화면에 `"Compile·Backfill·위키 원장 기록은 main checkout 기준"`임을 명확히 안내하고 main에서 조회한다. `wiki/pipeline/api.py` read-only 요약 파사드로 `compile_jobs`·`verify_jobs`·`publish_txns`·`refresh_events`·`dedup_pairs` 집계를 조회하며, SQLite 원장이 아직 없는 미이관 1.x 프로젝트에서도 `v1PendingMigration`과 `v1VerifyQueueCount`를 먼저 계산해 1.x 검수 큐 이관 배너를 표시한다.
+- **목록 & 필터**: `verified` / `generated` / 검수·교체 대기(`verify_jobs` · 진행 중 `publish_txns`) / 원문 불일치(`stale`) / `skipPaths` 숨김 / `over_budget`(700토큰 목표 초과) 필터 및 전문 검색. `generated` 카드마다 최신 검수 상태(`검수 대기`·`검수 보류`·`검수 실패`·`원장 불일치`·`검수 이력 없음`)를 함께 표시한다.
 - **카드 상세 + 원문 나란히 대조 + 수동 검수/재추출 제어**:
   - Frontmatter(`status`, `createdBy`, `sourceRevisions`, `sourceSpans`, `related`, `aliases`), 안전 마크다운 렌더, auto 블록(`<!-- qmd:auto:start -->` ~ `<!-- qmd:auto:end -->`)과 관리 블록 밖 내용 시각 구분, `related` 카드 인라인 링크.
   - `generated` 카드 상세는 최신 `verifyOutcome`(verdict, result, jobState, engine, ts, reasons)을 표시한다. 쓰기 가능한 main 체크아웃의 「이전 이력 미확인」 카드에 현재 원문 증명이 있고 열린 검수 작업이 없으면 **다시 검수** 버튼을 표시한다. 확인 창은 이전 버전에서 검수했을 가능성과 검수 1회 비용을 안내한다. `previewSha256`이 카드와 원문 바이트를 승인에 묶는다.
-  - **원문 파일 나란히 보기(On-demand)**: `"원문 보기"` 버튼 클릭 시에만 서버가 안전 경계 검증(§7.3) 후 원문 내용과 `sourceSpans` 줄 범위 하이라이트를 반환한다.
+  - **원문 파일 나란히 보기**: 카드를 열면 첫 번째 원문을 요청하고, 다른 원문은 `"원문 보기"` 버튼으로 요청한다. 서버가 안전 경계 검증(§7.3) 후 원문 내용과 `sourceSpans` 줄 범위 하이라이트를 반환한다.
 
 #### 4) 런타임 · 학습 · 디스크 모니터 (사용자 UI 피드백 2·3번 반영)
 - **Resident & Wake 큐 (`L1-resident-and-wakes`)**:
