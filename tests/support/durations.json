@@ -167,6 +167,8 @@
  "memvane/learning/tests/project/test_local_learning_settings.py": 256,
  "memvane/learning/tests/project/test_project_admission_1117.py": 65.0,
  "memvane/learning/tests/history/test_selector_historical_world_1118.py": 539.2,
+ "memvane/learning/tests/history/test_selector_renewal_ticks_1119.py": 145,
+ "memvane/learning/tests/renewal/test_global_selector_settle_1119.py": 305,
  "memvane/learning/tests/renewal/test_selector_renewal_1118.py": 314.9,
  "memvane/learning/tests/scenario/test_lp1_e2e.py": 151.3,
  "memvane/learning/tests/scenario/test_lp2_driver.py": 52,

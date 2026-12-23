@@ -1,8 +1,8 @@
 # 1.1.19 전역 Selector 일정·admission·즉시 학습 설계
 
-대상은 [ROADMAP](../ROADMAP.md) 1.1.19의 「전역 Selector 일정의 남은 경계」, 「자원 admission과 전역 Selector」, 「전역 Selector 즉시 학습」이다. 이 문서는 설계이고 제품 코드는 `v1.1.18`과 같다. 파일:줄은 `8d444069` 기준이며 `global_selector*.py`는 `memvane/learning/context_learning/`에 있다.
+대상은 [ROADMAP](../ROADMAP.md) 1.1.19의 「전역 Selector 일정의 남은 경계」, 「자원 admission과 전역 Selector」, 「전역 Selector 즉시 학습」이다. 커밋 1(일정 경계)은 이 브랜치에 구현되어 있고, 커밋 2(admission)와 3(즉시 학습)은 설계만 있다. 파일:줄과 「현재 코드」는 커밋 1을 넣기 전의 `8d444069` 기준이며 `global_selector*.py`는 `memvane/learning/context_learning/`에 있다.
 
-근거 표기: **재현**은 합성 fixture에서 현재 코드를 실행해 관측한 값, **시제품**은 저장소 밖 복사본에 이 설계를 구현해 관측한 값, **코드**는 읽고 판정한 값, **기대**는 아직 실행하지 않은 값이다. 재현에는 가짜 trainer와 주입 시계를 쓴다. 실제 학습·모델 로드·유료 호출은 없다.
+근거 표기: **재현**은 합성 fixture에서 현재 코드를 실행해 관측한 값, **시제품**은 저장소 밖 복사본에 이 설계를 구현해 관측한 값(커밋 1의 칸은 회귀 시험이 같은 값을 단정한다), **코드**는 읽고 판정한 값, **기대**는 아직 실행하지 않은 값이다. 재현에는 가짜 trainer와 주입 시계를 쓴다. 실제 학습·모델 로드·유료 호출은 없다.
 
 ## 결론
 
@@ -10,7 +10,7 @@
 
 > **원장의 만기는 지금 진행할 수 있는 의무의 만기 중 가장 이른 값이다. pass가 끝내지 못한 의무는 그때 읽은 증거에 묶어 보류하고, 증거가 바뀌면 보류가 풀린다.** 증거는 새 gold 세대(`inputDigest`)와 미정산 갱신 목록(`namespace-sweep.json`)이다. 전역 wake는 원장 만기나 scan 만기가 지났을 때만 pass를 연다.
 >
-> **외부 변화가 없으면 tick은 같은 pass를 다시 열지 않는다.** 모든 pass는 `settle_pass` 한 곳에서 끝나고, 지금 만기인 채 남은 의무는 그곳에서 반드시 뒤로 보류된다.
+> **외부 변화가 없으면 tick은 같은 pass를 다시 열지 않는다.** 결과를 돌려주거나 잡는 예외(`ResourceDeferred`·`OSError`·`sqlite3.Error`)로 끝난 pass는 `settle_pass` 한 곳을 지나고, 지금 만기인 채 남은 의무는 그곳에서 반드시 뒤로 보류된다. 그 밖의 예외는 정산하지 않고 큐의 60초 재시도에 맡긴다.
 
 - 미정산 갱신을 기다리는 의무는 하루 보류하고 다른 의무를 가리지 않는다. 정산되면 갱신 목록이 바뀌어 다음 tick에 풀린다.
 - pass와 sweep은 같은 함수로 「미정산」을 판정한다. 쓰기 증명 실패는 요청만 막고 판정을 바꾸지 않는다.
@@ -82,7 +82,7 @@ ROADMAP에 없는 결함 하나를 더 재현했다. **차단된 case가 새 gol
 ### 1. 만기와 보류 (`global_selector_wake.py`)
 
 1. 보류 상태에 증거 `[inputDigest, digest(실행 중인 버전, 정렬한 targets)]`를 넣는다. 버전은 sweep 파일의 값이 아니라 `plugin_version()`이다. 파일을 못 써도 버전이 바뀐 것이 한 번만 드러난다. job·저널은 지금의 상태 값 뒤에 더하고 scan은 증거만 쓴다. scan 만기는 상태에 넣지 않는다. 손상된 sweep 파일의 targets는 `null`로 넣는다.
-2. **`settle_pass`가 모든 pass의 끝이다.** `waiting_interval` 같은 조기 반환, `WakeRetry`, 잡은 예외도 이곳을 지난다. pass는 시작할 때의 증거와 `scheduleSeq`를 기억하고 자기 일정 쓰기가 올린 sequence를 따라간다. 자기 쓰기는 새 handoff로 세지 않는다. 정산은 만기가 된 의무가 없을 때까지 아래 표를 위에서부터 적용한다.
+2. **`settle_pass`가 잡는 예외까지 포함한 pass의 끝이다.** `waiting_interval` 같은 조기 반환, `WakeRetry`, `ResourceDeferred`·`OSError`·`sqlite3.Error`도 이곳을 지난다. `ValueError`·`KeyError`는 잡지 않는다. 그런 pass는 정산 없이 끝나고 큐가 60초마다 다시 시도한다(`8d444069`와 같은 횟수). 예외 종류를 넓히지 않는 것은 상태 손상을 결과로 감추지 않기 위해서다. 정산 자체가 실패하면 `global_ledger_unwritable`로 wake 행을 남겨 60초 뒤 다시 시도한다. pass는 시작할 때의 증거와 `scheduleSeq`를 기억하고 자기 일정 쓰기가 올린 sequence를 따라간다. job이 없는 자원 보류(`_defer_before_start`)의 쓰기도 자기 쓰기다. 자기 쓰기는 새 handoff로 세지 않는다. 정산은 만기가 된 의무가 없을 때까지 아래 표를 위에서부터 적용한다.
 
    | 순서 | 가장 이른 의무 | 처리 |
    |---:|---|---|
@@ -109,7 +109,7 @@ ROADMAP에 없는 결함 하나를 더 재현했다. **차단된 case가 새 gol
   - 재장전 시각이 지난 차단 job은 pass가 선택 전에 `rearm`으로 `queued`로 바꾸므로 차단 key에서 빠져 정상으로 재시도한다. 그때 replay가 사라졌으면 옛 job은 `superseded`가 되고 같은 fresh case가 새 배치로 1회 학습된다.
   - 서로 다른 job에서 차단된 case끼리도 새 배치로 묶지 않는다. 한 job만 재장전되면 그 case는 막힌 것이 아니므로 다른 차단 case와 한 배치가 될 수 있다. 지금 규칙과 같다.
   - 한계: 자동 재시도가 없는 최종 차단의 case는 배치 구성이 바뀌어도 새 gold가 올 때까지 학습하지 않는다.
-- `global_selector.py`는 시제품에서 829줄로 상한 800줄을 넘는다. `schedule_if_needed`와 `handoff_from_project`(76줄)를 새 `global_selector_handoff.py`로 옮겨 약 755줄로 둔다. 시제품의 `sweep.reconcile`(13)과 `_owed_db`(14)는 함수 복잡도 상한 10을 넘으므로 구현에서 나눈다. 상한은 올리지 않는다. 호출부는 새 모듈을 직접 부르고 별칭을 남기지 않는다. 이동은 시제품에서 실행하지 않았다.
+- `schedule_if_needed`와 `handoff_from_project`는 `global_selector_handoff.py`에 있다. `global_selector.py`는 741줄로 상한 800줄 안이다. 호출부는 새 모듈을 직접 부르고 별칭을 두지 않는다.
 
 ### 3. 미정산 판정 하나 (`global_selector_sweep.py`, `global_selector_read.py`)
 
@@ -132,11 +132,13 @@ pass의 `_renewal_status`와 sweep의 `_request`가 `renewal_state(decision, roo
   - 파일을 쓴 뒤 만기를 쓰기 전에 중단되면 digest가 계속 달라 다음 tick이 만기를 쓴다.
   - 버전이 바뀌면 파일을 쓰기 전에도 digest가 달라 요청 전에 만기가 잡힌다(기존 시험 `test_account_runtime_arms_upgrade_scan_without_project_wake`의 계약).
   - sweep 파일만 계속 쓰지 못하면 digest가 그대로라 pass 1회로 끝난다.
+  - 원장이나 일정을 쓰지 못하면(`_ask_scan`) 만기만 다음 tick으로 미루고 갱신 요청은 그대로 낸다. timer는 그동안 계속 점검한다.
+  - 목록이 늘 때도 만기를 현재로 쓴다. 그래서 대상이 새로 등록될 때마다 3시간 간격을 기다리지 않는 학습이 한 번 생길 수 있다. 대상마다 한 번을 넘지 않으므로 허용한다.
   - 이 규칙은 pass 끝의 보류로 대신할 수 없다. 이미 정산해 의무가 없는 scan의 만기를 pass 밖의 sweep이 다시 만드는 경로이기 때문이다. 정산한 scan에도 보류를 남기면 읽기 실패 handoff의 새 gold까지 늦어진다.
 - `remember_target`은 sweep 잠금이 잡혀 있으면 `ResourceDeferred`를 낸다. 기록되지 않은 namespace를 하루 보류하면 풀어 줄 신호가 없기 때문이다. pass는 60초 보류로 다시 시도한다.
 - 한 namespace에서 난 `ResourceDeferred`·`OSError`·`sqlite3.Error`는 정산이 아니므로 그 대상만 유지하고 나머지를 계속 본다. 지금은 `ResourceDeferred`가 `ValueError`로 잡혀 목록에서 빠지고, 다른 I/O 오류는 sweep 전체를 중단한다. 파일이 없거나 등록 기록이 맞지 않는 대상만 뺀다.
 - 손상된 sweep 파일은 빈 상태로 보고 현재 버전의 열거를 다시 한다.
-- **한계: 목록에 남는 대상의 판정만 바뀌면 보류가 풀리지 않는다.** 미정산이 `renewal_execution_changed`나 `renewal_reapproval_publish_pending`으로 바뀌어도 `targets`는 `[root, project]`뿐이라 digest가 같다. 그 namespace의 기여 job은 철회 확인을 최대 하루 늦게 받는다(시제품: 판정이 바뀐 뒤 첫날 pass 0, 하루 뒤 1). 그동안 그 job은 학습도 적용도 하지 않는다. 다른 프로젝트의 scan은 가리지 않지만, 그 namespace의 저널이 열려 있으면 적용 자리를 기다리는 다른 프로젝트의 `trained` job도 새 gold가 없는 한 최대 하루 함께 보류된다(`_waits`가 저널의 `source_refs`를 더한다). `targets` 행에 판정을 세 번째 값으로 저장하면 digest에 넣을 수 있지만 저장 형식이 늘어난다. 늦어지는 것이 최대 하루이고 잃는 일이 없어 넣지 않는다.
+- **한계: 목록에 남는 대상의 판정만 바뀌면 보류가 풀리지 않는다.** 미정산이 `renewal_execution_changed`나 `renewal_reapproval_publish_pending`으로 바뀌어도 `targets`는 `[root, project]`뿐이라 digest가 같다. 그 namespace의 기여 job은 철회 확인을 최대 하루 늦게 받는다(시제품: 판정이 바뀐 뒤 첫날 pass 0, 하루 뒤 1). 그동안 그 job은 학습도 적용도 하지 않는다. 다른 프로젝트의 scan은 가리지 않지만, 그 namespace의 저널이 열려 있으면 적용 자리를 기다리는 다른 프로젝트의 `trained` job도 새 gold가 없는 한 최대 하루 함께 보류된다(`_waits`가 저널의 `source_refs`를 더한다). `targets` 행에 판정을 세 번째 값으로 저장하면 digest에 넣을 수 있지만 저장 형식이 늘어난다. 늦어지는 것이 최대 하루이고 잃는 일이 없어 넣지 않는다. 갱신이 끝나 다시 읽을 수 있게 된 namespace가 낡은 Codex 목록이나 미게시 버전 때문에 목록에 남는 경우도 같다. 목록이 그대로여서 `renewal:` 보류가 최대 하루 남고, 그 namespace의 새 gold가 handoff되면 그때 풀린다.
 
 #### 갱신이 풀리지 않는 상태의 표시
 
@@ -199,7 +201,7 @@ pass의 `_renewal_status`와 sweep의 `_request`가 `renewal_state(decision, roo
 |---:|---|---|---|
 | 1 | `already_training` | `global-selector.lock`이 잡혀 있고 `global_cycles`에 `training` 행이 있다 | 불가 |
 | 2 | `busy` | 잠금만 잡혀 있다. 주기 점검이나 학습 없는 pass다 | 불가. 잠시 뒤 다시 |
-| 3 | `ready` | 적용 대기 저널·job이나 재시도 대기 job이 있다. 또는 scan 의무가 있고 **`select_unblocked`가 배치를 돌려준다.** 같은 순서로 대상을 고른다. scan 의무가 있다는 것만으로는 `ready`가 아니다 | 가능 |
+| 3 | `ready` | 적용 대기 저널·job이나 재시도 대기 job이 있다. `renewal:` 보류와 갱신 목록에 든 것은 제외한다. 또는 scan 의무가 있고 **`select_unblocked`가 배치를 돌려준다.** 같은 순서로 대상을 고른다. scan 의무가 있다는 것만으로는 `ready`가 아니다 | 가능 |
 | 4 | `renewal_pending` | `renewal:` 보류인 의무만 있다 | 불가 |
 | 5 | `revocation_check` | 철회 재확인 대기 job만 있다 | 불가 |
 | 6 | `blocked` | 원장에 trainer 실패 3회 뒤 재장전 대기만 있다. 1단계에서 정한다. 차단 사유와 재개 시각을 함께 준다 | 불가. 재개 시각이 지났어도 재장전은 timer의 pass가 한다 |
@@ -261,8 +263,8 @@ job이 없는 자원 보류는 사유가 진단 로그에만 남는다. 일정 �
 | S10 | 미정산 A의 저널, B에 gold | B 학습 뒤 `trained`로 대기, 저널 유지 | 1 | 1 | 하루 보류 | 시제품(실제 미정산 갱신) |
 | S11 | S10에서 B의 새 gold | 세대마다 pass 1회. 앞선 B 배치가 적용 자리를 기다려 학습하지 않음 | 1 | 0 | 하루 보류 | 시제품(실제 미정산 갱신) |
 | S12 | S10·S11 뒤 A 정산 | 저널 적용, B 적용, 남은 gold는 3시간 뒤 학습 | 3 | 1 | 없음 | 시제품(실제 미정산 갱신) |
-| S13 | I24: A+B 혼합 `trained` job, A 미정산 | B 단독 학습·적용 1. A 정산 뒤 혼합 job `superseded` 1 | 2 | 1 | 없음 | |
-| S14 | I24: A+B 혼합 저널, A 미정산 | B 단독 학습·저장 1. A 정산 뒤 혼합 저널 적용 1, B 단독 job `superseded` 1 | 3 이하 | 1 | 없음 | |
+| S13 | I24: A+B 혼합 `trained` job, A 미정산 | B 단독 학습·적용 1. A 정산 뒤 혼합 job `superseded` 1, 소비되지 않은 A의 case는 replay와 함께 1회 학습·적용 | 2, 정산 뒤 남은 case의 pass | B 1, 정산 뒤 1 | 없음 | 회귀 시험 |
+| S14 | I24: A+B 혼합 저널, A 미정산 | B 단독 학습·저장 1. A 정산 뒤 혼합 저널 적용 1. B 단독 job은 그 적용으로 case가 모두 소비되어 의무가 없는 `trained`로 남고, 다음 새 gold의 pass가 `superseded`로 닫는다 | 3 이하 | 1 | 없음 | 회귀 시험 |
 | S15 | **갱신이 중간에 멈추고 설치 버전은 현재 버전** | pass와 sweep 모두 미정산. 요청 계속, 목록 유지, 일정 쓰기 0 | S01 | 0 | 하루 보류 | 시제품. 현재 코드는 sweep이 버림(재현) |
 | S16 | S15의 갱신이 끝남 | 기록이 `renewed`가 되어 목록에서 빠짐 | S04 | S04 | S04 | S04와 판정표로 확인 |
 | S17 | `renewal_publish_pending` | pass와 sweep 모두 미정산. 기여 job을 철회로 닫지 않음 | S01 | 0 | 하루 보류 | 시제품 |
@@ -462,13 +464,13 @@ first-index 브랜치(`4cc1a2bd`)는 큐 선택(`next_row(due, first)`), sync �
 
 | 파일 | 내용 |
 |---|---|
-| `global_selector_wake.py`(284줄) | 증거, `renewal:` 보류, 대기 시작 행, 값 검증, 읽기 전용 점검 |
-| `global_selector.py`(790줄, 상한 800) | 증거와 sequence 전달, 미정산만 남은 scan, `phase: sweep` 이벤트, `run_wake` |
+| `global_selector_wake.py` | 증거, `renewal:` 보류, 대기 시작 행, 값 검증, 읽기 전용 점검 |
+| `global_selector.py`(상한 800줄) | 증거와 sequence 전달, 미정산만 남은 scan, `phase: sweep` 이벤트, `run_wake` |
 | `global_selector_handoff.py`(새 파일) | 옮긴 `schedule_if_needed`·`handoff_from_project`, handoff 한 번 쓰기 |
 | `memvane/learning/default_enrollment.py` | `authorized`에서 `bound` 분리 |
 | `global_selector_apply.py`(700줄) | `expect_seq`, 손상 일정 교체, `deferReason` |
 | `global_selector_recovery.py`(620줄) | 차단 제외를 fresh key로, 점검, `_empty_inventory`, family 확인, 철회된 차단 job 닫기 |
-| `global_selector_sweep.py`, `global_selector_read.py` | `renewal_state` 공유, 목록이 줄 때 만기 쓰기, `owed` 표시 |
+| `global_selector_sweep.py`, `global_selector_read.py` | `renewal_state` 공유, 지금 digest가 `scanned` 행과 다를 때 만기 쓰기, `owed` 표시 |
 | `memvane/learning/selector_maintenance.py` | 버전 순서 판정 `_version_behind` |
 | `memvane/runtime/runtime_work.py`, `runtime_wake_policy.py` | `admit` 전달, 거절 행의 만기 |
 | `global_selector_manual.py`(새 파일), `shared.py` | 미리보기·승인 |
@@ -486,9 +488,9 @@ first-index 브랜치(`4cc1a2bd`)는 큐 선택(`next_row(due, first)`), sync �
 
 ## 시험
 
-- 새 시험은 `globalwake`(S·H·C·U), `globalrecovery`(A10·A11), `runtime`(A01·A04·A05·A09), `history`(I24), `ui`(M)에 둔다. 단정은 job 상태, 큐 행, pass 수, trainer 수, 일정 바이트로 한다.
+- 커밋 1의 시험은 `renewal/test_global_selector_settle_1119.py`(불변식, S·H·C·U, M22~M25)와 `history/test_selector_renewal_ticks_1119.py`(S02·S03·S07~S14·S28·S30·S33, I24)다. `globalwake`와 `globalrecovery` runner는 기록 소요가 이미 커서 `renewal`에 둔다. 커밋 2·3의 시험은 `globalrecovery`(A10·A11), `runtime`(A01·A04·A05·A09), `ui`(M)에 둔다. 단정은 job 상태, 큐 행, pass 수, trainer 수, 일정 바이트로 한다.
 - S02, S03, S28, S29는 tick을 반복한 뒤 pass 수와 일정 파일 바이트를 본다. S03은 journal의 `writer_floor`를 올려 실제 `verify_selected_route_for_write`가 거절하게 하고 증명 예외를 주입하지 않는다. S28은 fixture provider의 identity를 바꾼다.
-- **불변식 시험.** 위 224칸과 실제 상태마다 외부 변화 없이 40 tick을 돌려 pass 수와 `admit` 수가 상한 이하인지 단정한다. 종료 상태 목록은 `_execute_cycle_locked`의 반환 상태와 잡는 예외에서 만들고, 새 종료 상태를 더하면 시험에 넣는다. S35의 세 사유를 반드시 포함한다.
+- **불변식 시험.** pass의 끝 14가지와 남은 의무 8가지(scan, job, 둘 다, scan과 재시도 대기 job, scan과 `trained` job, scan과 열린 저널, 재장전 대기, scan과 철회 재확인), 갱신 목록 포함 여부, 미정산 여부를 곱한 448칸에서 외부 변화 없이 40 tick을 돌려 pass 수가 4 이하인지 단정한다. 다른 일을 진전시킨 pass는 scan과 job의 보류가 한 tick 어긋나 의무마다 4회까지다. 정산 실패와 잡지 않는 `ValueError`·`KeyError`는 60초 재시도 상한 10회 이하이고 보류 행이 남지 않는다. 실제 상태도 같은 방식으로 단정한다. 종료 상태 목록은 `_execute_cycle_locked`의 반환 상태와 잡는 예외에서 만들고, 새 종료 상태를 더하면 시험에 넣는다. S35의 세 사유를 반드시 포함한다.
 - `waiting`·`scanned` 행을 넣고 뺀 원장의 `owed`, `next_due`, `hidden_scan_due` 결과가 같은지 단정한다.
 - `note_waiting`이 예외를 내도 pass 결과와 보류가 같은지 단정한다.
 - S30은 A의 job 행 전체를 전후로 비교하고, H15는 pass의 inventory와 정산 사이에 handoff를 넣는다. S33은 `phase: sweep` 이벤트 수와 시작 시각을 센다.
@@ -500,14 +502,14 @@ first-index 브랜치(`4cc1a2bd`)는 큐 선택(`next_row(due, first)`), sync �
 - I24는 `_run_historical_world`에 혼합 `trained`와 혼합 저널 경계를 더해 S13·S14를 단정한다.
 - J20은 단정 메시지에 결과 상태와 사유, trainer 이벤트, marker 유무, 첫 `ps` 표본과 관측 시각을 담는다. 제품 코드는 바꾸지 않는다.
 - R02·R06·R13·R16에 job 행, 큐 행, 호출 수, 실패 수 단정을 더한다.
-- 최종 시제품에서 `run`, `run-wake`, `run-recovery`, `run-history`, `run-renewal`, `run-scenario`를 돌렸다. 뒤의 셋은 통과했고 앞의 셋은 아래 첫 4개 시험만 실패했다. 마지막 2개는 단정을 고친 상태로 통과했다. `run-project`와 `runtime`·`ui` runner는 돌리지 않았다.
+- 기존 시험의 기대값을 바꾸는 것은 아래 6개다. 마지막 2개는 커밋 1, 앞의 4개는 커밋 2에서 바꾼다. 커밋 1은 그 밖에 옮긴 함수의 호출 경로와 `_defer_before_start`의 인자만 고친다. 시제품에서 `run-project`와 `runtime`·`ui` runner도 통과했다.
   - `test_global_timer_reconciles_without_bypassing_dispatch_preflight`: 자원을 확인하기 전에 행을 handler에 넘긴다(A04). `run_cycle` 0, 모델 로드 0, attempts 0 단정은 유지한다.
   - `test_activation_then_consumption_and_ack_are_idempotent`의 v1.1.17 경우: 지난 scan 만기를 주어 pass가 열리게 한다. pass 뒤 ACK 전에 멈추는 단정은 유지한다. 기대를 「pass를 열지 않는다」로 바꾸지 않는다.
   - `test_r04_overflow_new_gold_runs_at_promotion`: 기대는 유지하고 fixture가 전역 행만 `run_wake`로 보낸다. 지금은 자리를 채우는 `laya-sync` 행이 먼저 `run_wake`로 실행된다.
   - `test_rereview_final_lock_defer_resume_and_real_restore_rejection`: `run_wake({})`에 `admit`을 준다(A12).
   - `test_inventory_busy_commit_then_duplicate_handoff`, `test_scan_hold_advances_once_per_inventory_deferral`: 읽지 못한 handoff마다 `scheduleSeq`가 **정확히 1** 늘고, 나머지 일정 필드와 큐 행이 그대로인지 단정한다(H16). 보류의 두 배 진행과 학습 1회 단정은 유지한다.
     보류 행을 읽는 단정은 `obligation='scan'`으로 좁힌다.
-- fixture의 `dispatch`는 `run_wake`의 만기 확인에도 fixture 시계를 준다. 지금은 실제 시계로 읽어 모든 만기가 지난 것으로 보이고 A01이 검사되지 않는다. `ledger_due`는 `evidence`를 넘긴다.
+- fixture의 `dispatch`는 `run_wake`의 만기 확인에도 fixture 시계를 준다. 지금은 실제 시계로 읽어 모든 만기가 지난 것으로 보이고 A01이 검사되지 않는다.
 
 ## 측정
 
@@ -534,8 +536,8 @@ first-index 브랜치(`4cc1a2bd`)는 큐 선택(`next_row(due, first)`), sync �
 
 ## 확인하지 못한 것
 
-- 제품 코드는 바꾸지 않았다. 시제품은 설계 1의 1~5항, 2(모듈 이동 제외), 3, 4의 미정산 처리와 sequence, 5의 `admit` 순서만 구현했다. 값 검증(C02~C07, C09, C11), `expect_seq`(H01, H03), family 확인(A10, A11), 화면은 기대값이다. 즉시 학습은 digest와 승인 쓰기만 흉내 냈고, 차단 상태의 승인 거절(M18의 응답, M19)과 M20, M21, M22의 승인 경로, M25의 전체 pass, `blockedCases`는 기대값이다.
-- I24의 혼합 job과 혼합 저널(S13, S14)은 실행하지 않았다.
+- 커밋 2와 3은 구현하지 않았다. 시제품은 설계 1의 1~5항, 2(모듈 이동 제외), 3, 4의 미정산 처리와 sequence, 5의 `admit` 순서만 구현했다. 값 검증(C02~C07, C09, C11), `expect_seq`(H01, H03), family 확인(A10, A11), 화면은 기대값이다. 즉시 학습은 digest와 승인 쓰기만 흉내 냈고, 차단 상태의 승인 거절(M18의 응답, M19)과 M20, M21, M22의 승인 경로, `blockedCases`는 기대값이다.
+- S22는 새 시험이 없고 `globalrecovery`의 기존 복구 시험에 맡긴다. S26의 하루 상한은 대상 유지까지만 단정한다.
 - `_version_behind` 분기는 실행하지 않았다. S03은 `writer_floor` 거절로 확인했다. 제품에서 `writer_floor`는 새 설치에 `1.0.0`으로 쓰이고(`install_journal.py:514`) 이를 올리는 writer는 이 저장소에 없어, 시험은 journal 행의 값을 바꾼다. S07~S12의 미정산 갱신은 상위 버전이 남긴 intent를 실제 writer로 만든 상태다.
 - 가 안의 줄 수는 추정이다. 구현하지 않았다.
 - J20의 부하성 실패와 그 원인.

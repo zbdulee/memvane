@@ -41,6 +41,7 @@
     "memvane/learning/context_learning/global_selector.py": {"context": "learning", "layer": "adapter", "pinned": false},
     "memvane/learning/context_learning/global_selector_diagnostics.py": {"context": "learning", "layer": "adapter", "pinned": false},
     "memvane/learning/context_learning/global_selector_recovery.py": {"context": "learning", "layer": "adapter", "pinned": false},
+    "memvane/learning/context_learning/global_selector_handoff.py": {"context": "learning", "layer": "adapter", "pinned": false},
     "memvane/learning/context_learning/global_selector_sweep.py": {"context": "learning", "layer": "adapter", "pinned": false},
     "memvane/learning/context_learning/global_selector_wake.py": {"context": "learning", "layer": "adapter", "pinned": false},
     "memvane/learning/context_learning/global_selector_hint.py": {"context": "learning", "layer": "adapter", "pinned": false},
