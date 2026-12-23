@@ -14,11 +14,10 @@ def match_card_outcome(index, rel, card_sha256, revisions, *, source_hash=None):
     if not card_sha256:
         return None
     try:
-        found = verify.match_verify_outcome(
+        return verify.match_verify_outcome(
             index, f'.memvane/wiki/{rel}', card_sha256, revisions, source_hash=source_hash)
     except Exception:  # noqa: BLE001 - unreadable outcome reads as none
         return None
-    return found if isinstance(found, dict) else None
 
 
 def verify_outcome_of(outcomes, rel):
@@ -48,10 +47,9 @@ def head_is_generated(head):
 def _quick_is_generated(path):
     try:
         with open(path, 'rb') as handle:
-            head = handle.read(QUICK_HEAD_BYTES)
+            return head_is_generated(handle.read(QUICK_HEAD_BYTES))
     except OSError:
         return False
-    return head_is_generated(head)
 
 
 class OutcomeIndex:
@@ -110,19 +108,17 @@ HALTED_RESULTS = ('requeue_exhausted', 'invalid_verdict', 'invalid_extractor_jso
                   'review_evidence_missing', 'review_recovery_interrupted')
 
 
+def _has_result(outcome, *results):
+    return bool(outcome) and outcome.get('result') in results
+
+
 def _is_halted_outcome(outcome):
-    if not outcome:
-        return False
-    return ((outcome.get('jobState') == 'dropped' and outcome.get('jobReason') == 'requeue_exhausted')
-            or outcome.get('result') in HALTED_RESULTS)
+    return _has_result(outcome, *HALTED_RESULTS) or bool(
+        outcome and outcome.get('jobState') == 'dropped' and outcome.get('jobReason') == 'requeue_exhausted')
 
 
 def _is_legacy_unverified(outcome):
-    return bool(outcome and outcome.get('result') == 'legacy_history_unverified')
-
-
-def _is_publish_held(outcome):
-    return bool(outcome and outcome.get('result') == 'publish_held')
+    return _has_result(outcome, 'legacy_history_unverified')
 
 
 def _generated_bucket(meta, outcome):
@@ -138,8 +134,8 @@ def _generated_bucket(meta, outcome):
     if sr is not None or (outcome and outcome.get('verdict') == 'fail'):
         return 'recompileEligible'
     if (nrev == 0 or meta['hidden'] or _is_halted_outcome(outcome) or _is_legacy_unverified(outcome)
-            or (outcome and (outcome.get('verdict') in ('inconclusive', 'pass')
-                             or outcome.get('result') == 'verified'))):
+            or _has_result(outcome, 'verified')
+            or (outcome and outcome.get('verdict') in ('inconclusive', 'pass'))):
         return 'unactionable'
     return 'reverifyEligible'
 
@@ -170,12 +166,11 @@ def _open_detail_key(outcome):
 
 def _closed_detail_key(meta, outcome):
     verdict = outcome.get('verdict') if outcome else None
-    result = outcome.get('result') if outcome else None
-    if _is_publish_held(outcome):
+    if _has_result(outcome, 'publish_held'):
         return 'publishHeld'
     if verdict in _VERDICT_KEYS:
         return _VERDICT_KEYS[verdict]
-    if result == 'verified':
+    if _has_result(outcome, 'verified'):
         return 'verdictPassedMismatch'
     if _is_halted_outcome(outcome):
         return 'haltedJobs'
@@ -189,15 +184,13 @@ def _closed_detail_key(meta, outcome):
 
 
 def _record_generated_detail(summary, meta, outcome):
-    open_key = _open_detail_key(outcome)
-    if open_key is not None:
-        summary[open_key] += 1
-        return
-    if meta['hidden']:
-        summary['skippedHidden'] += 1
-    closed_key = _closed_detail_key(meta, outcome)
-    if closed_key is not None:
-        summary[closed_key] += 1
+    key = _open_detail_key(outcome)
+    if key is None:
+        if meta['hidden']:
+            summary['skippedHidden'] += 1
+        key = _closed_detail_key(meta, outcome)
+    if key is not None:
+        summary[key] += 1
 
 
 def _record_generated(summary, meta):
