@@ -10,11 +10,14 @@ from memvane.settings import api as settings
 from memvane.wiki.card import api as card
 from memvane.wiki.intake import api as intake
 from memvane.wiki.pipeline import api as pipeline
+from memvane.wiki.pipeline.types import PipelineError
 from memvane.wiki.workspace import api as workspace
 from tests.support.case import FixtureCase
 from tests.support.project import make_project
 
 COMPILE = Path('.memvane/compile')
+# A folder that leaves between two checks is an unsafe path to the ledger.
+REFUSED = (FileNotFoundError, PipelineError)
 ROW = {'kind': 'source', 'source': {'path': 'docs/a.md'}}
 
 
@@ -25,7 +28,7 @@ def refresh(root):
 
 # Each writer with what it answers when the project folder is gone.
 WRITERS = {
-    'open_pipeline': (pipeline.open_pipeline, FileNotFoundError),
+    'open_pipeline': (pipeline.open_pipeline, REFUSED),
     'ledger_claim': (lambda root: workspace.claim_queue(root / COMPILE / 'source-queue.jsonl'),
                      FileNotFoundError),
     'source_enqueue': (lambda root: intake.append_source_jobs(root / COMPILE / 'source-queue.jsonl', [ROW]),
@@ -44,7 +47,7 @@ WRITERS = {
 class MovedProjectWriters(FixtureCase):
     def answer(self, name, root):
         call, expected = WRITERS[name]
-        if isinstance(expected, type):
+        if expected is REFUSED or isinstance(expected, type):
             with self.assertRaises(expected):
                 call(root)
         else:

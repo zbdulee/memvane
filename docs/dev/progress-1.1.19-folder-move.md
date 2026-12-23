@@ -373,7 +373,7 @@ W4는 `memvane/kernel/paths.py`의 `make_folder(root, path)` 하나로 막는다
 |---|---|
 | `kernel/paths.py`의 `safe_managed_dir` | `None`. 호출부 네 곳은 거절로 끝난다 |
 | `settings/project_dir.py`의 `compile_dir(create=True)` | `None`. dedup 세 곳은 거절로 끝난다 |
-| `wiki/pipeline/store.py`의 `_ensure_compile_dir`(`open_pipeline`, 카드 lock) | `FileNotFoundError` |
+| `wiki/pipeline/store.py`의 `_ensure_compile_dir`(`open_pipeline`, 카드 lock) | `FileNotFoundError`. 단계 사이에 `mv`가 끼면 `PipelineError('unsafe_pipeline_path')` |
 | `wiki/pipeline/publish.py`의 `_write_temp`(게시, 폐기 전환) | `FileNotFoundError` |
 | `wiki/compile/wiki_compile.py`의 카드 폴더 생성 | `FileNotFoundError` |
 | `wiki/workspace/ledger_queue.py`의 `_store`, `wiki/intake/source_queue.py`의 `enqueue`, `wiki/intake/wiki_compile_enqueue.py`의 `_append_jsonl` | `FileNotFoundError` |
