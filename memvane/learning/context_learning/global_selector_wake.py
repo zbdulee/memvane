@@ -253,7 +253,7 @@ def progress(groot):
 
 
 def settle_pass(groot, now, *, family, floor=0, registration=False, scan=None):
-    """The one end of every pass: work it leaves due now is held, unless the pass or a handoff moved on.
+    """The one end of a pass that returns or defers: work left due now is held, unless the pass or a handoff moved on.
 
     So a tick never opens a pass that repeats the last one. The hold starts at 60 seconds (or ``floor``,
     a retry's own delay) and doubles while the obligation keeps its state, up to a day; work that waits
