@@ -272,7 +272,7 @@ job이 없는 자원 보류는 사유가 진단 로그에만 남는다. 일정 �
 | S19 | `renewal_execution_changed`만 지켜봄 | 보류하지 않음. 기여 job은 철회 확인 진행 | 기존 | 0 | 기존 | 판정만 시제품 |
 | S20 | 미정산 A의 저널이 `rolling_back` | inventory 전에 복구를 끝내고 job `blocked` | 1 | 0 | 없음 | 시제품 |
 | S21 | 미정산 A의 저널이 `prepared` 또는 `pointer_committed`, 다른 대상 없음 | 저널 유지. 3시간 동안 pass 1 | 1 | 0 | 하루 보류 | 시제품 |
-| S22 | `pointer_committed`인데 실패 상한에 닿았거나 포인터가 옛 값 | S20과 같은 경로로 복구 | 1 | 0 | 없음 | 코드 |
+| S22 | `pointer_committed`인데 실패 상한에 닿았거나 포인터가 옛 값 | S20과 같은 경로로 복구. 실패 상한은 저널의 `failures`이고, job의 `attempts`만 높으면 S21처럼 하루 보류 | 1 | 0 | 없음(`attempts`만 높으면 하루 보류) | 시험 |
 | S23 | 미정산 대상을 sweep 잠금 때문에 기록하지 못함 | inventory 확인 불가로 처리, 60초 뒤 재시도 | 2 | 0 | 60초, 기록되면 하루 보류 | 예외만 시제품 |
 | S24 | pass가 새 대상을 기록함 | 자기 기록으로 증거가 바뀌어 한 번 더 확인 | 2 | 0 | 하루 보류 | 코드 |
 | S25 | 자원·I/O로 보류된 scan에 정산 신호 | 목록이 바뀌어 보류 무효 | 1 | 1 이하 | 다시 막히면 60초 | 시제품. 현재 코드는 86,400초 유지(재현) |
@@ -282,6 +282,7 @@ job이 없는 자원 보류는 사유가 진단 로그에만 남는다. 일정 �
 | S35 | **A의 job이 재시도를 기다리고, A가 갱신 목록에 있으며 inventory에서 읽힘**(실행 파일 변경, 낡은 Codex 목록, 미게시 버전) | pass가 `waiting_interval`로 끝나고 scan을 job의 재시도 시각까지 보류 | 40 tick에 1 | 0 | A의 재시도 시각 | 시제품. 이전 시제품은 40, 현재 코드는 0 |
 | S36 | sweep 파일만 계속 쓰지 못함, 정산된 대상 있음 | digest가 그대로라 한 번만 확인 | 40 tick에 1 | 0 | 없음 | 시제품. 이전 시제품은 40, 현재 코드는 0 |
 | S37 | 버전이 바뀐 뒤 sweep 파일을 계속 쓰지 못함 | 새 버전으로 한 번만 확인 | 40 tick에 1 | 0 | 없음 | 시제품. 현재 코드는 40(재현) |
+| S38 | A·B의 배치가 `pointer_committed`(또는 포인터만 쓴 `prepared`)이고 B의 namespace는 없어짐. 3시간 간격의 두 pass에서 모두 저널 확인 때는 A가 갱신 대기, 같은 pass의 배치 확인 때는 갱신이 끝남. 둘째 pass의 학습은 자원 거절 | job은 `superseded`, 저널은 열린 채 남음. A가 갱신 목록에 있고 기여자를 계속 읽지 못하면 저널과 scan을 각각 두 배씩 보류. 읽히면 되돌리고 job `blocked` | 15,000초에 16 이하 | 0 | 각 보류의 끝 | 시험. 저널 보류를 정리에서 지우면 34 |
 | S32 | A의 job이 재시도를 기다리고 A는 갱신 목록에 없음 | 지금처럼 scan을 가림(ROADMAP 범위 밖) | 0 | 0 | job의 재시도 시각 | 시제품 |
 | S33 | 갱신 대기 중 B가 학습하고 일반 보류가 끼어듦 | 대기 시작 시각 유지, `phase: sweep` 로그는 pass마다 1줄, tick 20회에 0줄 | S07 | 1 | 하루 보류 | 시제품 |
 | S34 | 목록에 남은 대상의 판정이 미정산에서 실행 파일 변경으로 바뀜 | 보류 유지, 하루 상한 뒤 철회 확인 | 첫날 0, 뒤 1 | 0 | 하루 이하 | 시제품 |
@@ -449,7 +450,7 @@ CodeGraphContext를 이 worktree 경로로 조회하고 `rg`로 보완했다. �
 | `global-schedule.json` | `write_schedule` 하나 | `read_schedule` 호출부, `global_selector_hint.recovery_pending`(host·resident), 상태 화면 |
 | `global_jobs`, `global_cycles` | `_ensure_job_rows`, `_record_train_error`, `_record_fenced`, `_defer_before_start`, `_persist_trained_evidence`, `_record_activated`, `_supersede_obsolete_jobs`, `_record_apply_blocked`, `_revocation_hold`, `_clear_revocation`, `wake.rearm`, 만기 보정 | 만기 계산, 배치 선택, 사례 회전(`_db_rotation_state`), 상태 화면 |
 | `global_consumption` | `_record_activated` | `_consumed`, `_consumed_keys`, `_db_rotation_state` |
-| `global_wake_holds` | `_hold`, `_held` | `_owed_db`, `_hold`. 새 `waiting` 행은 writer `note_waiting`, reader `waiting_since`이고 새 `scanned` 행은 writer `settle_pass`, reader `scan_outdated`다. 두 행 모두 만기 계산은 읽지 않는다. `_hold`의 정리 삭제에서 두 행을 뺀다 |
+| `global_wake_holds` | `_hold`, `_held` | `_owed_db`, `_hold`. 새 `waiting` 행은 writer `note_waiting`, reader `waiting_since`이고 새 `scanned` 행은 writer `settle_pass`, reader `scan_outdated`다. 두 행 모두 만기 계산은 읽지 않는다. `_hold`의 정리 삭제에서 두 행과 열린 저널의 `job:` 행을 뺀다. 저널은 job 행이 `superseded`여도 의무가 남는다(S38) |
 | `global-apply.json`과 보관본 | `apply_candidate`, `resume_committed`, `resume_rollback`, `abandon_pending` | 만기 계산, 회전, 상태 화면 |
 | `namespace-sweep.json` | sweep `reconcile`, `remember_target` | `sweep_state`, `recovery_pending`, 새 reader `wake.evidence` |
 | `runtime-wakes.sqlite3`의 `wakes`·`wake_overflow` | `WakeQueue.offer`, `_promote_overflow`, `drain`, `_settle_row`, `wake_cancel` | timer, `drain`, 상태 화면 |
@@ -482,13 +483,13 @@ first-index 브랜치(`4cc1a2bd`)는 큐 선택(`next_row(due, first)`), sync �
 
 ## 커밋
 
-1. **일정 경계.** 설계 1의 1~5항, 2, 3, 4의 미정산 제외와 읽기 실패 처리. S01~S37, H07~H11, H13~H16, C01, C10, U01~U04. fresh key 차단 제외와 M22(자동 경로)·M23~M25도 여기에 넣는다. 자동 경로의 선택을 바꾸고, 즉시 학습은 고쳐진 함수를 부르기만 하면 되기 때문이다. I24 회귀와 J20 계측.
+1. **일정 경계.** 설계 1의 1~5항, 2, 3, 4의 미정산 제외와 읽기 실패 처리. S01~S38, H07~H11, H13~H16, C01, C10, U01~U04. fresh key 차단 제외와 M22(자동 경로)·M23~M25도 여기에 넣는다. 자동 경로의 선택을 바꾸고, 즉시 학습은 고쳐진 함수를 부르기만 하면 되기 때문이다. I24 회귀와 J20 계측.
 2. **admission.** 설계 1의 나머지, 4의 나머지, 5, 6의 family. H01~H06, H12, C02~C09, C11, A01~A15, U05. P3-1의 서버 값과 P3-4 단정. first-index 병합 뒤 진행한다.
 3. **즉시 학습.** 설계 7, 만기 화면, UI 줄 수 정리. M01~M21과 M22의 승인 경로. ui-copy, wiki-lint, ledger-edges 병합 뒤 진행한다.
 
 ## 시험
 
-- 커밋 1의 시험은 `renewal/test_global_selector_settle_1119.py`(불변식, S·H·C·U, M22~M25)와 `history/test_selector_historical_world_1118.py`의 `RenewalTicks`(S02·S03·S07~S14·S28·S30·S33, I24)다. `globalwake`와 `globalrecovery` runner는 기록 소요가 이미 커서 `renewal`에 둔다. 커밋 2·3의 시험은 `globalrecovery`(A10·A11), `runtime`(A01·A04·A05·A09), `ui`(M)에 둔다. 단정은 job 상태, 큐 행, pass 수, trainer 수, 일정 바이트로 한다.
+- 커밋 1의 시험은 `globalsettle/test_global_selector_settle_1119.py`(불변식, S·H·C·U, M22~M25)와 `globalsettle/test_selector_renewal_ticks_1119.py`의 `RenewalTicks`(S02·S03·S07~S14·S28·S30·S33, I24)다. runner마다 기록 소요의 두 배가 1,800초의 70% 안에 들도록 두 모듈은 별도 runner `run-settle`에 둔다. `tests/structure/affected-tests.test.mjs`에서 `memvane/ui/lifecycle.py` 변경이 고르는 `learning` 모듈 수는 16에서 17이 된다. 디스패처에 닿는 `RenewalTicks`가 독립 모듈이기 때문이다. 커밋 2·3의 시험은 `globalrecovery`(A10·A11), `runtime`(A01·A04·A05·A09), `ui`(M)에 둔다. 단정은 job 상태, 큐 행, pass 수, trainer 수, 일정 바이트로 한다.
 - S02, S03, S28, S29는 tick을 반복한 뒤 pass 수와 일정 파일 바이트를 본다. S03은 journal의 `writer_floor`를 올려 실제 `verify_selected_route_for_write`가 거절하게 하고 증명 예외를 주입하지 않는다. S28은 fixture provider의 identity를 바꾼다.
 - **불변식 시험.** pass의 끝 14가지와 남은 의무 8가지(scan, job, 둘 다, scan과 재시도 대기 job, scan과 `trained` job, scan과 열린 저널, 재장전 대기, scan과 철회 재확인), 갱신 목록 포함 여부, 미정산 여부를 곱한 448칸에서 외부 변화 없이 40 tick을 돌려 pass 수가 4 이하인지 단정한다. 다른 일을 진전시킨 pass는 scan과 job의 보류가 한 tick 어긋나 의무마다 4회까지다. 정산 실패와 잡지 않는 `ValueError`·`KeyError`는 60초 재시도 상한 10회 이하이고 보류 행이 남지 않는다. 실제 상태도 같은 방식으로 단정한다. 종료 상태 목록은 `_execute_cycle_locked`의 반환 상태와 잡는 예외에서 만들고, 새 종료 상태를 더하면 시험에 넣는다. S35의 세 사유를 반드시 포함한다.
 - `waiting`·`scanned` 행을 넣고 뺀 원장의 `owed`, `next_due`, `hidden_scan_due` 결과가 같은지 단정한다.
@@ -537,10 +538,13 @@ first-index 브랜치(`4cc1a2bd`)는 큐 선택(`next_row(due, first)`), sync �
 ## 확인하지 못한 것
 
 - 커밋 2와 3은 구현하지 않았다. 시제품은 설계 1의 1~5항, 2(모듈 이동 제외), 3, 4의 미정산 처리와 sequence, 5의 `admit` 순서만 구현했다. 값 검증(C02~C07, C09, C11), `expect_seq`(H01, H03), family 확인(A10, A11), 화면은 기대값이다. 즉시 학습은 digest와 승인 쓰기만 흉내 냈고, 차단 상태의 승인 거절(M18의 응답, M19)과 M20, M21, M22의 승인 경로, `blockedCases`는 기대값이다.
-- S22는 새 시험이 없고 `globalrecovery`의 기존 복구 시험에 맡긴다. S26의 하루 상한은 대상 유지까지만 단정한다.
+- S26의 하루 상한은 대상 유지까지만 단정한다.
 - `_version_behind` 분기는 실행하지 않았다. S03은 `writer_floor` 거절로 확인했다. 제품에서 `writer_floor`는 새 설치에 `1.0.0`으로 쓰이고(`install_journal.py:514`) 이를 올리는 writer는 이 저장소에 없어, 시험은 journal 행의 값을 바꾼다. S07~S12의 미정산 갱신은 상위 버전이 남긴 intent를 실제 writer로 만든 상태다.
 - 가 안의 줄 수는 추정이다. 구현하지 않았다.
 - J20의 부하성 실패와 그 원인.
+- 혼합 저널(S14) 뒤 화면의 `currentJob`은 B의 `trained` 행을 계속 가리킨다. 커밋 3의 화면에서 다룬다.
+- `waiting` 행은 `_finish_schedule`에서만 지운다. 다음 대기의 `waitingSinceEpoch`가 이전 값일 수 있다. 진단 값이고 재현하지 않았다. 이 값을 화면에 쓰는 커밋에서 다룬다.
+- `_reconcile_prior_journal`은 새 배치를 적용할 때 앞선 확정 저널을 마무리하면서 그 저널의 기여자를 다시 확인하지 않는다. S38에서 둘째 pass의 학습이 거절되지 않으면 B가 없어진 저널이 `applied`로 끝난다(관측). 1.1.18에도 있는 동작이고 커밋 1은 바꾸지 않는다.
 - 실제 모델의 적용 단계가 쓰는 메모리. 공유 판정을 유지하는 근거는 코드 확인이다.
 - P2-6의 후속 기동은 기동 함수 호출 1회로 확인했고 실제 프로세스를 띄우지 않았다.
 - first-index와 합친 코드는 실행하지 않았다.

@@ -4,6 +4,8 @@ import fcntl
 import itertools
 import json
 import os
+from pathlib import Path
+import shutil
 import sqlite3
 from unittest.mock import patch
 
@@ -14,6 +16,7 @@ from memvane.learning import selector_renewal_observation as observation
 from memvane.learning.context_learning import global_selector as selector
 from memvane.learning.context_learning import global_selector_apply as apply
 from memvane.learning.context_learning import global_selector_handoff as selector_handoff
+from memvane.learning.context_learning import global_selector_read as read
 from memvane.learning.context_learning import global_selector_recovery as recovery
 from memvane.learning.context_learning import global_selector_rules as rules
 from memvane.learning.context_learning import global_selector_sweep as sweep
@@ -438,6 +441,66 @@ class OtherObligations(TickFixture):
             apply.put_private(self.selector / rules.APPLY_JOURNAL, {**journal, 'phase': 'rolling_back', 'reason': 'fixture'})
             self.scan_due()
             self.ticks(12, 900)
+        self.assertEqual((apply.read_journal(self.selector)['phase'], self.ledger()[0][1]), ('rejected', 'blocked'))
+
+    def test_a_committed_switch_waits_a_day_or_rolls_back_once(self):
+        # S22: a failure limit of the journal or a pointer that is not the candidate's needs no contributor.
+        self.release_receipt(activate=True, boundary='pointer_written')
+        journal = {**apply.read_journal(self.selector), 'phase': 'pointer_committed'}
+        roots = {ref['namespaceRoot'] for ref in journal['source_refs']}
+        pointer, trained = self.selector / rules.POINTER_NAME, len(self.train_calls)
+        saved = apply.read_pointer(self.selector)
+        self.watch(*roots)
+        waits, closed = ('pointer_committed', 'trained'), ('rejected', 'blocked')
+        # 25 hours: a waiting switch is looked at once a day, a closed one never again.
+        for attempts, failures, deleted, end, later in ((99, 0, False, waits, 1), (1, 0, True, closed, 0),
+                                                        (99, 0, True, closed, 0),
+                                                        (1, apply.FAILURE_LIMIT, False, closed, 0)):
+            with self.subTest(attempts=attempts, failures=failures, deleted=deleted):
+                with selector._db(self.selector) as db:
+                    db.execute('DELETE FROM global_wake_holds')
+                    db.execute("UPDATE global_jobs SET status='trained',reason=NULL,attempts=?", (attempts,))
+                apply.put_private(self.selector / rules.APPLY_JOURNAL, {**journal, 'failures': failures})
+                shutil.rmtree(self.selector / rules.APPLY_ARCHIVE, ignore_errors=True)  # Each cell reuses the apply id.
+                pointer.unlink(missing_ok=True) if deleted else apply.put_private(pointer, saved)
+                self.scan_due()
+                with self.unsettled(*roots), patch.object(sweep, '_request', return_value=True):
+                    opened = len(self.ticks(96, 900)), len(self.ticks(4, 900))
+                self.assertEqual((opened, len(self.train_calls) - trained), ((1, later), 0))
+                self.assertEqual((apply.read_journal(self.selector)['phase'], self.ledger()[0][1]), end)
+
+    def test_a_scan_hold_keeps_the_hold_of_an_open_journal_without_an_open_job(self):
+        # S38: a renewal settles between the two contributor checks of a pass, twice, while the other
+        # contributor is gone: the pass closes the job and leaves its committed switch open.
+        self.add_second_project()
+        self.capture_b()
+        self.assertEqual(self.run_project(self.proj_b.root)['teacher']['outcomes'], ['gold'])
+        self.release_receipt(activate=True, boundary='pointer_written')
+        shutil.rmtree(self.root_b)
+        self.watch(self.root)
+        inspect, renewed = selector._inspect_namespace, set()
+
+        def settles_after_one_look(root, **kw):
+            if Path(root) == Path(self.root) and len(self.passes) not in renewed:
+                renewed.add(len(self.passes))
+                raise read.NamespaceRenewalPending('renewing')
+            return inspect(root, **kw)
+        with patch.object(sweep, '_request', return_value=True):
+            with patch.object(selector, '_inspect_namespace', side_effect=settles_after_one_look):
+                self.offer()
+                self.dispatch()
+                self.advance(rules.CHECK_INTERVAL_SECONDS)
+                self.ticks(1, resource_probe=lambda _: self.pressure())
+            self.assertEqual((self.passes, [row[1] for row in self.ledger()]),
+                             (['global_contributor_unverified', 'deferred_resource'], ['superseded']))
+            self.assertNotIn(apply.read_journal(self.selector)['phase'], ('activated', 'rejected'))
+            self.scan_due()
+            with patch.object(selector, 'verify_contributors', side_effect=UNREAD):
+                opened = self.ticks(40) + self.ticks(240, 60)
+            # 15,000 seconds are eight doublings from 60; the journal and the scan each have their own.
+            self.assertLessEqual(len(opened), 16, opened)
+            self.advance(DAY)
+            self.ticks(4)
         self.assertEqual((apply.read_journal(self.selector)['phase'], self.ledger()[0][1]), ('rejected', 'blocked'))
 
     def test_a_job_settled_without_the_inventory_leaves_the_scan_retrying(self):

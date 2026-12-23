@@ -290,13 +290,13 @@ def _hold_due(groot, db, view, schedule, *, floor, registration, scan):
         if found[0] > now or _next_differs(scan, schedule, seen):return True, found[0]
         is_scan = found[1] == SCAN
         if _waits(db, journal, found[1], scan):
-            _hold(db, found, now, RENEWAL_HOLD_SECONDS, RENEWAL)
+            _hold(db, journal, found, now, RENEWAL_HOLD_SECONDS, RENEWAL)
         elif (registration and not is_scan) or (is_scan and _moved(scan)):
             return True, found[0]
         elif schedule.get('reconcilePending') is False:
             return False, None
         else:
-            _hold(db, found, now, max(floor, scan['floor'] if scan and is_scan else 0))
+            _hold(db, journal, found, now, max(floor, scan['floor'] if scan and is_scan else 0))
 
 
 def _next_differs(scan, schedule, seen):
@@ -354,17 +354,18 @@ def waiting_since(groot):
     return None if row is None else int(row[0])
 
 
-def _hold(db, found, now, floor, kind=''):
+def _hold(db, journal, found, now, floor, kind=''):
     _due, key, state = found
     state = kind + state
     prior = _holds(db, _tables(db)).get(key)
     backoff = prior[2] * 2 if prior is not None and prior[0] == state else HOLD_START_SECONDS
     backoff = floor if kind == RENEWAL else min(HOLD_MAX_SECONDS, max(backoff, floor))
     placeholders = ','.join('?' * len(rules.OPEN_JOB_STATUSES))
-    # A hold of a job that no longer owes anything is spent.
-    db.execute(f"DELETE FROM global_wake_holds WHERE obligation NOT IN (?,?,?) AND substr(obligation,5) NOT IN "
+    # A hold of a job that no longer owes anything is spent. An open journal owes whatever its row says.
+    kept = (SCAN, WAITING, SCANNED, _job_key(journal['cycle_id']) if journal else SCAN)
+    db.execute(f"DELETE FROM global_wake_holds WHERE obligation NOT IN (?,?,?,?) AND substr(obligation,5) NOT IN "
                f"(SELECT job_id FROM global_jobs WHERE status IN ({placeholders},'blocked'))",
-               (SCAN, WAITING, SCANNED, *rules.OPEN_JOB_STATUSES))
+               (*kept, *rules.OPEN_JOB_STATUSES))
     db.execute('INSERT INTO global_wake_holds VALUES (?,?,?,?) ON CONFLICT(obligation) DO UPDATE SET '
                'state=excluded.state,until=excluded.until,backoff=excluded.backoff',
                (key, state, now + backoff, backoff))
