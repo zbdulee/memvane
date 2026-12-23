@@ -159,13 +159,13 @@ def _hides(holds, renewing, found, refs):
             and not any(ref.get('namespaceRoot') in renewing for ref in refs or ()))
 
 
-def _journal_owed(db, tables, now, journal, entry, seen, write):
+def _journal_owed(db, tables, now, journal, due_row, seen, write):
     row = _job_row(db, journal['cycle_id']) if 'global_jobs' in tables else None
     own = now  # An open journal is due now, unless its job holds a revocation: that hold's end.
     if row is not None and row[3] in rules.OPEN_JOB_STATUSES:
         own = _open_row_due(db, row, now, write)
         row = _job_row(db, row[0])
-    return entry(_job_key(journal['cycle_id']), _state(row, [journal['phase'], journal.get('apply_id')], seen), own)
+    return due_row(_job_key(journal['cycle_id']), _state(row, [journal['phase'], journal.get('apply_id')], seen), own)
 
 
 def _job_rows(db, tables, family, journal):
@@ -192,14 +192,14 @@ def _owed_db(groot, db, now, family, journal, scan_due, seen, write=True):
     tables = _tables(db)
     holds, renewing, owed = _holds(db, tables), _renewing(groot), []
 
-    def entry(key, state, own):
+    def due_row(key, state, own):
         return _held(db, holds, key, state, own, now, write), key, state
 
     def job_entry(row, own):
-        return entry(_job_key(row[0]), _state(_job_row(db, row[0]), None, seen), own)
+        return due_row(_job_key(row[0]), _state(_job_row(db, row[0]), None, seen), own)
 
     if journal is not None:
-        owed.append(_journal_owed(db, tables, now, journal, entry, seen, write))
+        owed.append(_journal_owed(db, tables, now, journal, due_row, seen, write))
         if _hides(holds, renewing, owed[-1], journal.get('source_refs')):return owed
     opened, blocks = _job_rows(db, tables, family, journal)
     for row in ordered_open_jobs(groot, opened, status_index=3):
@@ -207,7 +207,7 @@ def _owed_db(groot, db, now, family, journal, scan_due, seen, write=True):
         if _hides(holds, renewing, owed[-1], job_refs(row[2])):return owed
     owed += [job_entry(row, _rearm_row_due(db, row, now, write)) for row in blocks]
     if rules.finite_timestamp(scan_due):
-        owed.append(entry(SCAN, json.dumps(seen), min(scan_due, now + rules.CHECK_INTERVAL_SECONDS)))
+        owed.append(due_row(SCAN, json.dumps(seen), min(scan_due, now + rules.CHECK_INTERVAL_SECONDS)))
     return owed
 
 

@@ -488,7 +488,7 @@ first-index 브랜치(`4cc1a2bd`)는 큐 선택(`next_row(due, first)`), sync �
 
 ## 시험
 
-- 커밋 1의 시험은 `renewal/test_global_selector_settle_1119.py`(불변식, S·H·C·U, M22~M25)와 `history/test_selector_renewal_ticks_1119.py`(S02·S03·S07~S14·S28·S30·S33, I24)다. `globalwake`와 `globalrecovery` runner는 기록 소요가 이미 커서 `renewal`에 둔다. 커밋 2·3의 시험은 `globalrecovery`(A10·A11), `runtime`(A01·A04·A05·A09), `ui`(M)에 둔다. 단정은 job 상태, 큐 행, pass 수, trainer 수, 일정 바이트로 한다.
+- 커밋 1의 시험은 `renewal/test_global_selector_settle_1119.py`(불변식, S·H·C·U, M22~M25)와 `history/test_selector_historical_world_1118.py`의 `RenewalTicks`(S02·S03·S07~S14·S28·S30·S33, I24)다. `globalwake`와 `globalrecovery` runner는 기록 소요가 이미 커서 `renewal`에 둔다. 커밋 2·3의 시험은 `globalrecovery`(A10·A11), `runtime`(A01·A04·A05·A09), `ui`(M)에 둔다. 단정은 job 상태, 큐 행, pass 수, trainer 수, 일정 바이트로 한다.
 - S02, S03, S28, S29는 tick을 반복한 뒤 pass 수와 일정 파일 바이트를 본다. S03은 journal의 `writer_floor`를 올려 실제 `verify_selected_route_for_write`가 거절하게 하고 증명 예외를 주입하지 않는다. S28은 fixture provider의 identity를 바꾼다.
 - **불변식 시험.** pass의 끝 14가지와 남은 의무 8가지(scan, job, 둘 다, scan과 재시도 대기 job, scan과 `trained` job, scan과 열린 저널, 재장전 대기, scan과 철회 재확인), 갱신 목록 포함 여부, 미정산 여부를 곱한 448칸에서 외부 변화 없이 40 tick을 돌려 pass 수가 4 이하인지 단정한다. 다른 일을 진전시킨 pass는 scan과 job의 보류가 한 tick 어긋나 의무마다 4회까지다. 정산 실패와 잡지 않는 `ValueError`·`KeyError`는 60초 재시도 상한 10회 이하이고 보류 행이 남지 않는다. 실제 상태도 같은 방식으로 단정한다. 종료 상태 목록은 `_execute_cycle_locked`의 반환 상태와 잡는 예외에서 만들고, 새 종료 상태를 더하면 시험에 넣는다. S35의 세 사유를 반드시 포함한다.
 - `waiting`·`scanned` 행을 넣고 뺀 원장의 `owed`, `next_due`, `hidden_scan_due` 결과가 같은지 단정한다.
