@@ -68,12 +68,14 @@
 - **보존 기한 뒤에는 상한이 다시 열린다.** 유료 진입 이력은 job 행과 `verify:` 영수증에서 세고, 둘은 종결 30일 뒤 지워진다. 그 뒤의 수동 재검수나 카드 복귀는 이전 진입을 모른 채 판정한다(E11d, E19b). 외부 사건 하나마다 아래 유료 상한이 한 번 더 적용될 수 있다. 외부 사건 없이 다시 열리지는 않는다. 자동 경로는 소진을 종결 때 영수증에 확정하고, 보정 행은 지우지 않기 때문이다. 정리 뒤에도 상한을 지키려면 진입 수를 새 기록으로 남겨야 해서 두지 않는다.
 - **R 행.** 대기 영수증은 그대로 대기로 읽고 재개 때 소비한다. 이미 반복 중이던 카드는 재개 1건을 더 받는다. 옛 job payload의 `_engineEnvironment`로 제공 여부를 추정하지 않는다. 최초 자동 적재 job도 같은 필드를 가져 재개 job과 구분되지 않는다.
 
-**생애 대조.** 한 job이나 영수증이 이 카드의 것인지 묻는 자리는 모두 origin을 대조한다. 구분되는 생애에서는 origin이 같거나 비어 있어야 한다. 구분 없는 생애에서는 어느 생애의 기록인지 증명할 수 없어 reader가 모두 받는다. 대기를 지우는 자리와 job 대조는 `_same_life` 하나로 판정하고, `_suppression_status`는 구분 없는 생애의 영수증을 현재 생애의 것으로 바꿔 읽는다.
+**생애 대조.** 한 job이나 영수증이 이 카드의 것인지 묻는 자리는 모두 origin을 대조한다. 구분되는 생애에서는 origin이 같거나 비어 있어야 한다. 구분 없는 생애에서는 어느 생애의 기록인지 증명할 수 없어 reader가 모두 받는다. `review_recovery.py`의 대기 소비·승격과 job 대조는 `_same_life` 하나로 판정한다. 나머지는 자리마다 조건을 따로 쓴다. `_suppression_status`는 구분 없는 생애의 영수증을 현재 생애의 것으로 바꿔 읽고, `match_verify_outcome`(`verdict_proof.py`)은 UI와 sync가 읽는 판정에, `_published_generation_matches`(`wiki_verify_worker.py`)는 실행할 job과 반영할 판정에 각자의 조건을 쓴다. 이 셋은 구분 없는 생애의 일반 검수 기록에 `_same_life`와 같은 답을 낸다. 다른 점은 아래 표에 있다.
 
 | 자리 | 하는 일 | 구분 없는 생애에서 |
 |---|---|---|
 | `_suppression_status` | 대기·판정 영수증을 읽음 | 모든 origin을 받음 |
-| `_verify_jobs_status`, `match_verify_outcome`, `generation_audit` | job·감사 행으로 검수 여부 판정 | 모든 origin을 받음 |
+| `_verify_jobs_status`, `generation_audit` | job·감사 행으로 검수 여부 판정 | 모든 origin을 받음 |
+| `match_verify_outcome`(자체 조건) | job과 판정 행을 카드에 대응시켜 UI·sync에 돌려줌 | job과 표시용 판정 행은 모든 origin을 받음. `verify_proof` 사본은 현재 생애의 키로만, `verify_recheck`는 origin이 같을 때만 읽음 |
+| `_published_generation_matches`(자체 조건) ← `_kept_card_changed`, `_commit_verified_image`, `process_row` 2곳 | worker가 job을 실행하고 판정을 반영하기 전에 카드의 생애와 대조 | 보정이 아닌 job은 모든 origin을 받음. 보정 job은 `retained:` 키와 같아야 함 |
 | `_same_ordinary_review` ← `_closed_unreturned_job`, `_resume_spent` | 정산 증거와 소진 판정 | 모든 origin을 받음 |
 | `consume_environment_wait` | 대기 영수증(`verify_verdict`, `verify_proof`)과 `initial_unpaid` 소비 | 모든 origin을 받음 |
 | `wait_superseded` | 보존 정리의 대기 승격 | 모든 origin을 받음 |
@@ -81,6 +83,8 @@
 | `_restore_or_protect_review_row` | 표시용 행과 생애별 사본의 교체 | origin이 같아야 함. 시험한 순서에서는 다른 값을 만나지 않음 |
 | `recovery_key` | 보정 행의 키 | 항상 `retained:` 키. T는 보정 행을 쓰지 않고, 생애가 구분 없는 쪽으로 바뀌는 일은 전환 때뿐이라 키가 갈라지지 않음 |
 | `_settle_permanent_deletion`, `reserve_followup`, 자동 재검수의 origin 조건 | 삭제 정산과 후속 검수 | origin이 같아야 함. 대기 영수증을 읽거나 지우지 않음 |
+
+`_published_generation_matches`는 job에 origin이 없으면 통과시키고, `card_lineage`가 없는 카드는 origin이 있는 마지막 생성 행과 비교한다.
 
 구분되는 생애에서는 job의 `_publishOrigin`이 원장의 현재 생애보다 먼저다. 새 생애의 첫 검수 job은 카드를 게시하기 전에 저장되므로, 그때 원장은 아직 이전 생애를 가리킨다. 원장을 따르면 게시되지 못한 새 생애가 이전 생애의 대기를 지운다(E24). 구분 없는 생애에서는 worker가 그 job을 이 카드의 검수로 실행하므로 대기를 소비한다(E24b).
 
