@@ -1,6 +1,6 @@
 # 1.1.19 위키 결정적 lint
 
-로드맵 「위키 결정적 lint」의 설계다. 제품 코드는 리뷰 뒤에 구현한다. `related` 해석 규칙과 결과 저장 위치는 2026-12-23 사용자 결정이다.
+로드맵 「위키 결정적 lint」의 설계다. `related` 해석 규칙과 결과 저장 위치는 2026-12-23 사용자 결정이다.
 
 ## 요약
 
@@ -77,7 +77,7 @@ frontmatter의 `"\ud800"` 같은 값은 짝 없는 surrogate가 되어 UTF-8 쓰
 
 ### 위치
 
-`wiki_lifecycle.main`은 `run`이 `route == 'selected'`를 냈거나 예외로 끝났을 때 `wiki_lint.run(cwd, started)`를 부르고, 그다음 dedup scan을 부른다. `started`는 `main` 시작 시각이다.
+`wiki_lifecycle.main`은 `wiki_lint.after_run(cwd, result, started)`를 부르고, 그다음 dedup scan을 부른다. `after_run`은 `run`이 `route == 'selected'`를 냈거나 예외로 끝났을 때(`result` 없음) `wiki_lint.run(cwd, started)`를 부른다. `started`는 `main` 시작 시각이다.
 
 `wiki_lint.run`은 다음이면 기록을 건드리지 않고 끝난다.
 
@@ -144,7 +144,7 @@ git 작업 중인 run은 `route`를 내지 않아 lint를 부르지 않는다. �
 - `checkedAt`은 결과가 디스크와 맞음을 마지막으로 확인한 시각이다. 완주와 건너뛰기가 쓴다.
 - `reason`은 마지막 시도가 완주하지 못한 사유다: `lint_deadline`, `lint_no_time`, `wiki_listing_failed`, `lint_failed`.
 - `version`은 사실 추출과 해석 규칙의 버전이다. 다르거나 모양이 틀리면 버리고 처음부터 돈다.
-- lint의 예외는 lifecycle 로그에 남기고, 이전 결과를 둔 채 `reason: lint_failed`를 쓴다. exit code와 stdout을 바꾸지 않으며 dedup scan은 계속 돈다.
+- lint의 예외는 lifecycle 로그에 남긴다. 이전 결과를 두고 저장한 `partial`은 버린 채 `reason: lint_failed`를 써서, 틀린 사실 하나가 이후의 모든 회차를 막지 않는다. exit code와 stdout을 바꾸지 않으며 dedup scan은 계속 돈다.
 
 ## 표시
 
@@ -245,7 +245,7 @@ U:
 
 ## 바꾸는 파일
 
-새 파일: `memvane/wiki/lifecycle/wiki_lint.py`, `ui/src/relatedLink.ts`, 위 시험 파일.
+새 파일: `memvane/wiki/lifecycle/wiki_lint.py`, `ui/src/relatedLink.ts`, `ui/src/wikiLint.ts`(Overview의 점검 줄), 위 시험 파일과 `memvane/ui/tests/wiki-lint.test.mjs`.
 
 공용 파일(`memvane/wiki/pipeline`·`memvane/wiki/verify`는 건드리지 않는다):
 
@@ -253,11 +253,11 @@ U:
 |---|---|
 | `memvane/wiki/card/types.py` | `stored_text`, `card_identity`, `related_values`, `RelatedResolver`. `card/api.py`의 공개 이름은 구조 한도(48개)에 차 있어 `types.py`에 둔다 |
 | `memvane/ui/wiki_adapters.py` | `_resolve_related`가 공용 규칙과 캐시의 `identity`를 쓰고 `{name, rel}` 반환. `ui/tests/wiki/test_wiki_api.py`의 문자열 단정 갱신 |
-| `memvane/ui/wiki_list_cards.py` | `_card_digest`의 두 분기에 `identity` |
+| `memvane/ui/wiki_list_cards.py` | `_card_digest`의 두 분기에 `identity`, 산 카드의 키를 읽는 `live_keys` |
 | `memvane/ui/wiki_card_digest.py` | `full(field=)`, `head` 축약 항목에 `identity` 보존 |
 | `memvane/wiki/lifecycle/wiki_lifecycle.py` | `main`의 시작 시각과 lint 호출, `card_paths`를 `census_progress`에서 가져옴, 모듈 docstring |
 | `memvane/wiki/lifecycle/census_progress.py` | `card_paths(onerror=)`. `wiki_lifecycle.py`의 구조 한도(853줄) 안에 두려고 옮긴다 |
-| `memvane/wiki/lifecycle/types.py` | `LINT_SECONDS`, `LINT_RESERVE_SECONDS` |
+| `memvane/wiki/lifecycle/types.py` | `LINT_SECONDS`, `LINT_RESERVE_SECONDS`, `LINT_CARD_BYTES` |
 | `memvane/wiki/lifecycle/api.py` | `lint_summary(root)` |
 | `memvane/ui/read_adapters.py` | `main_node['wikiLint']` |
 | `ui/src/api/types.ts`, `ui/src/pages/WikiPage.tsx`, `ui/src/pages/OverviewPage.tsx`, `ui/dist/` | DTO 타입, `related` 링크, 점검 줄, 재빌드 |
@@ -265,6 +265,7 @@ U:
 | `memvane/wiki/card/README.md`, `memvane/wiki/lifecycle/README.md`, `memvane/ui/README.md` | 현재 동작 |
 | `docs/dev/contexts/release.md` | `-wiki-lint.json` 형식 |
 | `skills/logs/SKILL.md` | `wiki.lint` 이벤트 |
+| `scripts/code-quality-baseline.json` | 없어진 `relatedRel`의 항목 제거 |
 
 `ui/dist` 재빌드에는 main checkout의 `ui/node_modules`를 symlink로 쓴다. `.gitignore`의 `ui/node_modules/`는 symlink에 걸리지 않으므로 링크를 stage하지 않고 빌드 뒤 지운다.
 
@@ -275,13 +276,13 @@ U:
 | 대상 | 제품 | 시험 |
 |---|---|---|
 | `wiki_adapters._resolve_related` | `wiki_adapters.wiki_card` | 직접 호출 없음. `ui/tests/wiki/test_wiki_api.py`가 `related` 값을 단정 |
-| DTO `frontmatter.related` | `ui/src/pages/WikiPage.tsx`(`relatedRel`), `ui/src/api/types.ts` | `test_wiki_api.py` |
+| DTO `frontmatter.related` | `ui/src/pages/WikiPage.tsx`, `ui/src/relatedLink.ts`, `ui/src/api/types.ts` | `test_wiki_api.py`, `related-link.test.mjs` |
 | `wiki_list_cards._card_digest` | `wiki_list_cards._full`(`digests.full`에 함수로 전달) | `ui/tests/wiki/test_wiki_list_reads.py`·`test_wiki_card_digests.py` |
 | `CardDigests`(`wiki_card_digest`) | `wiki_list_cards.collect` | 위 두 시험 |
-| `wiki_lifecycle.card_paths` | `run`(3곳, 그중 1곳은 `wiki_prune.run_step`의 `recount`), `wiki_lifecycle_preview` | 직접 호출 없음. `onerror` 기본값은 `None`이라 기존 동작 불변 |
+| `census_progress.card_paths`(`wiki_lifecycle`가 가져와 같은 이름으로 쓴다) | `wiki_lifecycle.run`(3곳, 그중 1곳은 `wiki_prune.run_step`의 `recount`), `wiki_lifecycle_preview`, `wiki_lint` | 직접 호출 없음. `onerror` 기본값은 `None`이라 기존 호출의 동작은 같다 |
 | `wiki_lifecycle.main`·`run` | `entry/run.py` `wiki-lifecycle`, `lifecycle/api.run_pass`, `wiki_lifecycle_request.run_lifecycle`(자식 실행) | `lifecycle/tests/integration/*`, `compile/tests/cells/test_discard_revival_and_recovery.py`(`lifecycle.api`) |
 | `read_adapters.overview` | `overview_check.OverviewService.overview`·`check`, `server._overview` | `ui/tests/integration/test_overview*.py` |
-| `census_progress.wiki_token` | `lifecycle_census`, `wiki_source_retire`, `wiki_prune`(호출만 더한다) | 변경 없음 |
+| `census_progress.wiki_token`·`_stamp` | `lifecycle_census`, `wiki_source_retire`, `wiki_prune`, `wiki_lint`(호출만 더한다) | 변경 없음 |
 
 영속 기록:
 
@@ -291,4 +292,4 @@ U:
 
 ## 재지 않은 것
 
-cold cache, 실제 위키의 카드 크기, `canonicalKey` 비교에 slug 형태를 쓸 때 늘어나는 중복.
+cold cache, 실제 위키의 카드 크기, 식별자의 slug 형태 때문에 늘어나는 중복 쌍.

@@ -195,14 +195,22 @@ class WikiApiTests(WikiFixtureCase):
         card = self.project.wiki / 'concepts' / 'gamma.md'
         card.write_text('---\ntitle: "Gamma"\nstatus: generated\ncreatedBy: memvane\naliases:\n  - "G"\n'
                         'related:\n  - "alpha"\n  - "missing-card"\n  - "[[the drift key|Drift]]"\n'
-                        '---\n# Gamma\n', encoding='utf-8')
+                        '  - "gone key"\n  - "twin key"\n---\n# Gamma\n', encoding='utf-8')
+        for name, front in (('gone', 'status: discarded\ncanonicalKey: "gone key"'),
+                            ('one', 'status: generated\ncanonicalKey: "twin key"'),
+                            ('two', 'status: generated\ncanonicalKey: "twin key"')):
+            (self.project.wiki / 'concepts' / f'{name}.md').write_text(f'---\n{front}\n---\n# K\n',
+                                                                      encoding='utf-8')
         keyed = self.project.wiki / 'concepts' / 'keyed.md'
         keyed.write_text('---\nstatus: generated\ncanonicalKey: "The Drift Key"\n---\n# K\n', encoding='utf-8')
         detail = wiki_adapters.wiki_card(self.id, 'concepts/gamma.md', home=self.home)
         self.assertEqual(detail['frontmatter']['related'], [
             {'name': 'alpha', 'rel': 'concepts/alpha.md'},
             {'name': 'missing-card', 'rel': None},
-            {'name': 'the drift key', 'rel': 'concepts/keyed.md'}])
+            {'name': 'the drift key', 'rel': 'concepts/keyed.md'},
+            # Only a discarded card has the key; two live cards share the key.
+            {'name': 'gone key', 'rel': None},
+            {'name': 'twin key', 'rel': None}])
         self.assertEqual(detail['frontmatter']['aliases'], ['G'])
         self.assertEqual(detail['blocks'], [{'kind': 'manual', 'markdown': '# Gamma'}])
         outside = Path(tempfile.mkdtemp(dir=self.home)) / 'outside.md'

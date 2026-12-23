@@ -123,7 +123,7 @@ L2 후속 ── L3
 
 ### 위키 결정적 lint
 
-- **현재 동작.** 위키 전체에서 대상이 없거나 여럿인 `related`, 같은 `canonicalKey`나 alias를 가진 카드 쌍, frontmatter를 읽을 수 없는 카드를 세는 경로가 없다. 대시보드 위키 상세는 `related`를 rel과 파일 stem으로만 해석해, writer가 쓰는 `canonicalKey` 항목이 열리지 않는다.
+- **현재 동작.** lifecycle 자식의 [위키 lint](../memvane/wiki/lifecycle/README.md)가 선택 route의 run 뒤에 대상 없는 `related`, 대상이 여럿인 `related`, 식별자 중복 쌍, 읽을 수 없는 카드를 세어 이벤트 로그와 대시보드 Overview에 개수로 보여 준다. 대시보드 위키 상세는 lint와 같은 규칙으로 `related`를 해석한다.
 - **범위.** 유료 호출 없이 대상 없는 `related`, 대상이 여럿인 `related`, 식별자 중복 쌍, 읽을 수 없는 카드를 따로 센다. `related`는 정확한 rel, `.md`를 붙인 rel, 산 카드의 `canonicalKey`(`normalize_identity` 일치, 둘 이상이면 여럿), 유일한 stem 순으로 해석하고, 대시보드 위키 상세와 lint가 같은 규칙을 쓴다(사용자 결정). 결과와 커서는 다른 파생 파일 옆의 `<project key>-wiki-lint.json`에 둔다(사용자 결정). 결과는 이벤트 로그와 대시보드 Overview에 개수로만 보여 준다. 카드 전체를 읽으므로 수명 주기 작업 안에서 시간 예산과 커서를 두고, hook 경로에는 넣지 않는다. dedup 쌍과 자동으로 잇지 않는다. [설계](dev/progress-1.1.19-wiki-lint.md)
 - **의존.** 없음. **크기.** M. **불변.** 확인(lint 커서와 결과 기록).
 - **합격.** 합성 fixture(같은 stem이 여럿인 카드, `canonicalKey`는 있지만 파일 이름이 다른 카드 포함)에서 각 개수가 기대값과 같다. 시간 예산으로 끊겼다 재개한 순회의 완주 집계가 한 번에 돈 집계와 같다. 이벤트 로그와 Overview가 같은 값을 보이고, lint의 유료 호출은 0건이다.

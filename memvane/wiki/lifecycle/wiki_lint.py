@@ -6,6 +6,7 @@ pass live in ``<scan-state>/<project key>-wiki-lint.json``.
 """
 from __future__ import annotations
 
+from collections import Counter
 import os
 import time
 from datetime import datetime, timezone
@@ -126,15 +127,18 @@ def scan(wiki_root, pages, cache, deadline):
 
 def _pairs(identities):
     """How many unordered card pairs share at least one identity key."""
+    counts = Counter(key for keys in identities for key in keys)
     holders = {}
+    # A mask costs one bit per card, so only a key two cards share gets one.
     for index, keys in enumerate(identities):
         for key in keys:
-            holders[key] = holders.get(key, 0) | (1 << index)
+            if counts[key] > 1:
+                holders[key] = holders.get(key, 0) | (1 << index)
     total = 0
     for index, keys in enumerate(identities):
         mask = 0
         for key in keys:
-            mask |= holders[key]
+            mask |= holders.get(key, 0)
         total += bin(mask >> (index + 1)).count('1')
     return total
 

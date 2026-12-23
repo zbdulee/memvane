@@ -307,6 +307,8 @@ class WikiLintRecordTests(WikiLintCase):
         with patch.object(workspace, 'write_state_atomic', first_fails):
             record = self.lint()
         self.assertEqual((record['result'], record['reason']), (first['result'], 'lint_failed'))
+        # The completed line is emitted before the state write that fails.
+        self.assertEqual(self.outcomes(), ['completed', 'completed', 'interrupted'])
         with patch.object(workspace, 'write_state_atomic', side_effect=OSError('full')), \
                 self.assertRaises(OSError):
             self.lint()
@@ -365,9 +367,19 @@ class WikiLintRecordTests(WikiLintCase):
         self.assertEqual(self.lint()['result']['unreadable'], 0)
 
     def test_lone_surrogate_is_stored(self):
-        self.card('concepts/a.md', key='\\ud800', related=['\\ud800', '\\udfff'])
+        self.card('concepts/a.md', key='\\ud800', aliases=['\\udbff'], related=['\\ud800', '\\udfff'])
+        self.card('concepts/b.md')
+        self.card('concepts/c.md')
+        # The first card's facts are written to the record before the pass finishes.
         record = self.lint(expired=True)
+        self.assertEqual((record['reason'], list(record['partial'])), ('lint_deadline', ['concepts/a.md']))
+        record = self.lint()
         self.assertEqual((record['result']['missingRelated'], 'reason' in record), (1, False))
+
+    def test_only_live_cards_give_keys(self):
+        self.card('concepts/a.md', related=['old key'])
+        self.card('concepts/gone.md', key='old key', status='discarded')
+        self.assertEqual(self.lint()['result']['missingRelated'], 1)
 
     def test_invalid_record_restarts(self):
         self.acceptance()
@@ -410,6 +422,13 @@ class WikiLintChildTests(WikiLintCase):
         self.assertEqual((record['reason'], 'result' in record), ('lint_failed', False))
         summary = lifecycle_api.lint_summary(str(self.root))
         self.assertEqual((summary['missingRelated'], summary['interrupted']), (None, True))
+
+    def test_failed_writes_still_run_dedup(self):
+        from memvane.wiki.workspace import api as workspace
+        self.acceptance()
+        with patch.object(workspace, 'write_state_atomic', side_effect=OSError('full')):
+            self.assertEqual(self.child({'route': 'selected'}), 1)
+        self.assertIsNone(self.record())
 
     def test_guard_trip_still_lints(self):
         self.acceptance()
