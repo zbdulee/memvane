@@ -258,7 +258,7 @@ L2 후속 ── L3
   - 보존된 `retained:` TRANSITION·LINEAGE 행은 정리되지 않고 쌓인다. 같은 경로의 새 생애가 사는 동안 옛 생애의 영수증은 미정산으로 남아 저장 공간을 쓴다.
   - busy 보고 중의 sqlite 예외를 처리하지 않는다. `queue_recovered_reviews`가 예외로 끝나면 그 pass의 supersession 정산을 건너뛴다.
   - 상태표의 「H21 T transport 소진」「H21 T 무과금 종결과 증명 불가」 행에 회귀 시험이 없고, P08 행에 무효 출력 분기(유료 합계 2)가 적혀 있지 않다. 시험이 전역 `time.time_ns`를 patch하고, `ReleasedWriter`가 v1.1.17의 `tests.support`를 import한다.
-- **범위.** 재개 job의 재진입을 같은 트랜잭션의 `offeredEnvironment` 표지로 막는다. T transport 종결과 증거 없는 `unpaid_close`에 별도 사유를 두고, 보존 정리가 지운 영수증의 정산을 구분한다. 보존 행과 옛 생애 영수증의 회수 조건, busy 보고와 `queue_recovered_reviews`의 예외 처리를 정한다. 빠진 상태표 행을 실제 writer 시험으로 채운다. [위키 원장 상태표](dev/progress-1.1.18-wiki-ledger.md)
+- **범위.** 재개 job의 재진입을 같은 트랜잭션의 `offeredEnvironment` 표지로 막는다. T transport 종결에 별도 사유를 두고, 증거 없는 `unpaid_close`는 정산 사유 없이 일반 검수로 돌려보내며, 보존 정리가 지운 영수증의 정산을 구분한다. 보존 행과 옛 생애 영수증의 회수 조건, busy 보고와 `queue_recovered_reviews`의 예외 처리를 정한다. 빠진 상태표 행을 실제 writer 시험으로 채운다. [위키 원장 상태표](dev/progress-1.1.18-wiki-ledger.md)
 - **의존.** 없음. **크기.** M. **불변.** 확인.
 - **합격.** 환경 재개 job이 반복 종료돼도 유료 재진입이 상한 안에 있고, 각 종결 사유가 원인별로 구분되며, 보존 행과 옛 영수증이 정산 뒤 회수된다. 추가한 칸이 개수·상태 회귀 시험으로 남는다.
 
