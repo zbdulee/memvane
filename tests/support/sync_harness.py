@@ -10,9 +10,6 @@ from contextlib import contextmanager
 
 
 class _Coordinator:
-    # None: the wake queue the priority probe reads resolves under the test runtime root.
-    root = None
-
     @contextmanager
     def activity(self, lane, policy, report):
         yield 1

@@ -291,16 +291,30 @@ def _linked(result):
     return counts
 
 
+def _install_route(project):
+    """The route of the project's install, selected or still building its first index.
+
+    Before activation ``update`` answers ``legacy``. Only then the ``preview``
+    route is asked for, and nothing but a preview is taken from it.
+    """
+    from memvane.journal import api as laya_index_host_route
+    route = laya_index_host_route.select_route(str(project), action='update')
+    if isinstance(route, dict) and route.get('state') == 'legacy':
+        preview = laya_index_host_route.select_route(str(project), action='recall')
+        if isinstance(preview, dict) and preview.get('state') == 'preview':
+            return preview
+    return route
+
+
 def _diagnostic_route(target):
-    """A freshly selected route proved to be this wake's own install, else None.
+    """A fresh ``_install_route`` proved to be this wake's own install, else None.
 
     The route must name the same install ID and journal as ``target``; any
     lookup failure or mismatch fails closed. Never raises.
     """
     try:
         from memvane.diagnostics import api as event_log
-        from memvane.journal import api as laya_index_host_route
-        route = laya_index_host_route.select_route(target['project'], action='update')
+        route = _install_route(target['project'])
         main = (route.get('mainRoute') if isinstance(route, dict)
                 and route.get('state') == 'worktree' else route)
         journal = target.get('journalPath')
@@ -429,10 +443,8 @@ def drop_event(kind, value, *, reason, attempts=None):
         if not Path(value).is_dir():
             return False
         from memvane.diagnostics import api as event_log
-        from memvane.journal.api import select_route
-        decision = select_route(str(value), action='update')
         return event_log.emit('wake.drop', outcome='dropped', reason=reason,
-                              decision=decision, host='worker', session=None,
+                              decision=_install_route(value), host='worker', session=None,
                               kind=kind, attempts=attempts)
     except Exception:
         return False
@@ -567,8 +579,10 @@ def _run_target(kind, value, target, owner_fd):
                                 if failure.member_path is not None else None)
         failure.compile_pass = result.get('compilePass')
         backlog = result.get('backlog')
-        # What a compile pass left to work off (``compile_progress``), for the queue's streak.
+        # What a compile or first-index pass left to work off, for the queue's streak.
         failure.backlog = backlog if type(backlog) is int and backlog >= 0 else None
+        # Which work a first-index pass counts; another branch or a rescan starts its own streak.
+        failure.backlog_of = _code(result.get('backlogOf'))
         raise failure
     current = resolve(kind, value)
     if (current['terminal'] or any(current[field] != target[field]

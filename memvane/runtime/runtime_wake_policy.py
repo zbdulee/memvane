@@ -60,6 +60,10 @@ MISSING_DROP_MIN_OBSERVATIONS = 3
 # work that keeps being put back; from then on the retries count, so the
 # backoff and RETRY_CAP_ATTEMPTS bound it.
 COMPILE_PROGRESS_STREAK_CAP = 120
+# Failures in a row after which a project's first index loses its place ahead
+# of the other rows. It keeps its backoff and RETRY_CAP_ATTEMPTS like any
+# sync, and a pass that lowers its backlog gives the place back.
+INITIAL_BUILD_FAILURE_CAP = 3
 # Reason recorded when a handler returns falsy without raising.
 NOT_DONE_REASON = 'pending'
 # A target that has just started (or is still loading) its detached owner is
@@ -116,9 +120,44 @@ def any_due(rows, now):
     return any(row['kind'] in KINDS and row['due'] <= now for row in rows)
 
 
-def next_row(due):
-    """Highest-priority due wake: kind class, then oldest due, then id."""
-    return min(due, key=lambda row: (KINDS[row['kind']], row['due'], row['id']))
+def _order(row, first):
+    return (row['id'] not in first, KINDS[row['kind']], row['due'], row['id'])
+
+
+def next_row(due, first=frozenset()):
+    """Highest-priority due wake: ids in ``first``, then kind class, oldest due, id."""
+    return min(due, key=lambda row: _order(row, first))
+
+
+def first_rows(rows, builds):
+    """Ids of the first-index rows (``builds``) that still go ahead of every other row."""
+    return frozenset(row['id'] for row in rows
+                     if row['id'] in builds and row['attempts'] < INITIAL_BUILD_FAILURE_CAP)
+
+
+def rows_ahead(rows, key, first, now):
+    """``{running, waiting}``: what runs before the row ``key``, by kind.
+
+    ``running`` is the kind of another row in execution (None when there is
+    none) and ``waiting`` counts the due rows picked earlier. Every due row
+    is ahead of a row that is not due yet; every row is ahead of one that is
+    not in ``rows`` (kept outside the full queue).
+    """
+    mine = next((row for row in rows if row['id'] == key), None)
+    others = [row for row in rows if row['id'] != key and row['kind'] in KINDS]
+    running = next((row['kind'] for row in others if row['status'] == 'running'), None)
+    if mine is not None and mine['status'] == 'running':
+        return {'running': None, 'waiting': {}}
+    waiting = {}
+    for row in others:
+        if row['status'] == 'running' or (mine is not None and not _runs_before(row, mine, first, now)):
+            continue
+        waiting[row['kind']] = waiting.get(row['kind'], 0) + 1
+    return {'running': running, 'waiting': waiting}
+
+
+def _runs_before(row, mine, first, now):
+    return row['due'] <= now and (mine['due'] > now or _order(row, first) < _order(mine, first))
 
 
 def idle_wait(remaining):
@@ -149,6 +188,43 @@ def compile_progress(kind, error):
     return (kind == 'laya-compile' and isinstance(error, DispatchFailure)
             and error.code == 'target_deferred'
             and error.detail == 'deferred:pending:compile_progress')
+
+
+SYNC_PROGRESS = ('deferred:pending:schema3_progress_ingest', 'deferred:pending:schema3_progress_vector')
+
+
+def _sync_progress(kind, error):
+    return (kind == 'laya-sync' and isinstance(error, DispatchFailure)
+            and error.code == 'target_deferred' and error.detail in SYNC_PROGRESS)
+
+
+def measured_progress(kind, error, initial=False):
+    """A pass whose left backlog is compared with the lowest one before it."""
+    return compile_progress(kind, error) or (initial and _sync_progress(kind, error))
+
+
+def ends_progress(step, progressing, initial=False):
+    """Whether this outcome drops the wake's recorded backlog floor.
+
+    An uncounted outcome in between (owner busy, target preparing) is no
+    verdict on the backlog, so the floor stays. A first index keeps it
+    through counted failures too: a failure between two passes that put the
+    same cards back must not make the second one look like progress.
+    """
+    return bool(step['ack'] or (step['count'] and not progressing and not initial))
+
+
+def _sync_progress_step(kind, error, now, initial, progress):
+    """The uncounted retry of a sync pass that added data, or None.
+
+    A first index goes on at once and starts its failure count over, but
+    only when it lowered its backlog floor (``progress`` 0). Otherwise the
+    pass is counted like a failure, which bounds a build that never shrinks.
+    """
+    if not _sync_progress(kind, error) or (initial and progress != 0):
+        return None
+    step = {'ack': False, 'due': now if initial else now + 30, 'reason': failure_reason(error), 'count': 0}
+    return {**step, 'reset': True} if initial else step
 
 
 COMPILE_PATHS_UNAVAILABLE = 'compile_paths_unavailable'
@@ -189,7 +265,7 @@ def _handler_outcome(done, error, now):
 
 
 def settle(attempts, *, done, now, error=None, kind=None, missing=None, preparing=None,
-           reported=False, progress=None):
+           reported=False, progress=None, initial=False):
     """Decide what happens to a claimed wake after one execution.
 
     leave: the row goes back to pending with its due, attempts and reason as
@@ -215,13 +291,11 @@ def settle(attempts, *, done, now, error=None, kind=None, missing=None, preparin
     ``progress`` is the number of consecutive ``compile_progress`` passes of
     this wake that did not lower its backlog floor, this one included. Past
     ``COMPILE_PROGRESS_STREAK_CAP`` the retry is counted like any failure.
+    ``initial`` marks a project's first index (``_sync_progress_step``);
+    ``reset`` in the step sets the row's failure count back to 0.
     """
     if (step := _handler_outcome(done, error, now)) is not None:return step
-    if (kind == 'laya-sync' and isinstance(error, DispatchFailure)
-            and error.code == 'target_deferred' and error.detail in (
-                'deferred:pending:schema3_progress_ingest',
-                'deferred:pending:schema3_progress_vector')):
-        return {'ack': False, 'due': now + 30, 'reason': failure_reason(error), 'count': 0}
+    if (step := _sync_progress_step(kind, error, now, initial, progress)) is not None:return step
     if (compile_progress(kind, error)
             and (progress is None or progress <= COMPILE_PROGRESS_STREAK_CAP)):
         return {'ack': False, 'due': now + 30,

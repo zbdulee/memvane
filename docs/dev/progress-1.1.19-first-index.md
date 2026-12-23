@@ -1,8 +1,8 @@
 # 1.1.19 첫 색인 대기 시간 설계
 
-범위는 ROADMAP 「첫 색인의 대기 시간」이다. 기준 코드는 `8d444069`다. 이 문서는 독립 리뷰와 확정된 결정을 반영한 구현 전 설계다. 답을 기다리는 항목은 「열린 결정」에 있다.
+범위는 ROADMAP 「첫 색인의 대기 시간」이다. 기준 코드는 `8d444069`다. 이 문서는 독립 리뷰와 확정된 결정을 반영한 설계와 구현 근거다. 「현재 동작」과 「측정」의 상한 64 행은 기준 코드의 값이다.
 
-## 현재 동작
+## 현재 동작(기준 코드)
 
 | 항목 | 사실 |
 |---|---|
@@ -63,10 +63,11 @@
 - 진척은 남은 카드 수가 지금까지의 최저치보다 줄어든 회차다. 넣은 카드 수만으로는 진척으로 보지 않는다.
 - `_run_cold_build`는 카드가 남은 결과에 `backlog`(남은 카드 수)를 싣는다. `_run_target`은 이미 `backlog`를 `DispatchFailure`에 옮긴다. `drain`은 첫 색인의 `deferred:pending:schema3_progress_ingest`도 `_observe_progress`에 넘기고, 그 값을 `settle(progress=)`로 전달한다. compile이 쓰는 최저치 기록(`PROGRESS_FILE`)을 그대로 쓰며 새 저장소는 없다.
 - `settle(..., initial=False)`에 판정 결과를 넘긴다. `initial`이고 `progress == 0`(최저치를 낮춤)이면 `due=now`, `count=0`, `reset=True`다. `_settle_row`는 `reset`이면 `attempts`를 0으로 쓴다.
-- `initial`인데 최저치를 낮추지 못했거나 `backlog`가 없으면 일반 실패처럼 세고 미룬다. 따라서 세 번 이어지면 일반 순서로 돌아가고 144회에서 지워진다.
+- `initial`인데 최저치를 낮추지 못했거나 `backlog`가 없으면 일반 실패처럼 세고 미룬다. 따라서 세 번 이어지면 일반 순서로 돌아가고 144회에서 지워진다. 최저치 파일을 쓰지 못한 회차도 센다.
+- 최저치 기록에는 센 작업을 뜻하는 `of`가 있다. 값은 `first_` 또는 `rescan_`에 `viewId`를 붙인 고정 문자열이다. `viewId`는 저장소·worktree 등록과 브랜치의 digest라서 설치와 브랜치가 바뀌면 달라지고 커밋이나 카드 편집에는 그대로다. `rescan_`은 게시된 head가 있는 재빌드다. `of`가 다르면 옛 최저치를 쓰지 않는다. `_run_cold_build`의 결과는 이 값을 `backlogOf`로 싣고 디스패처가 `DispatchFailure.backlog_of`로 옮긴다. 새 저장소는 없고 기존 JSON에 필드 하나가 늘어난다.
 - 첫 색인 행의 최저치 기록은 ACK와 삭제에서만 지운다. 중간의 실패가 기록을 지우면 다음 회차가 새 최저치로 인정되어 실패 수가 0으로 돌아가기 때문이다.
 - 즉시 재대기는 남은 수가 줄어드는 동안만 이어지므로 처음 남은 카드 수로 유한하다.
-- 실패 수는 기존 `attempts` 열이다. `INITIAL_BUILD_FAILURE_CAP = 3`을 제안한다. 세 번째 실패 뒤 일반 순서로 돌아간다. 기존 지연(5·10·20…300초)과 144회 삭제는 그대로다.
+- 실패 수는 기존 `attempts` 열이다. 상한은 `INITIAL_BUILD_FAILURE_CAP = 3`이다. 세 번째 실패 뒤 일반 순서로 돌아간다. 기존 지연(5·10·20…300초)과 144회 삭제는 그대로다.
 - 상한 뒤에도 진척이 있으면 `attempts`가 0이 되고 우선순위가 돌아온다.
 - `owner_busy`는 기존대로 센다. 프로젝트 폴더 부재와 `target_preparing`은 기존대로 세지 않는다.
 - `drain` 시작 때의 `running` → `pending` 복구는 `attempts`를 바꾸지 않는다.
@@ -123,7 +124,7 @@
 유실 칸은 실제 `wiki_compile.main`과 `sync_owner`로 재현했다. 판정이 끝난 뒤 owner가 바쁘면 카드 없이 끝나고, 두 번째 실행에서 판정이 2회째 호출된 뒤 카드가 생긴다. 모델 호출은 가짜로 바꿨다. 이 칸은 선택된 sync가 owner를 쥐는 지금도 있다.
 
 - 첫 색인 회차가 이미 돌고 있으면 수동 실행은 시작 확인에서 비용 없이 끝난다. 유실은 판정 중에 새 owner가 잡을 때만 생긴다.
-- 장수 상한을 빼면 751장의 회차가 12번에서 1번으로 줄어 owner를 쥐는 총시간도 줄어든다. 대신 큰 색인에서는 보유 구간이 수십 초로 이어진다.
+- 장수 상한을 빼면 751장의 회차가 12번에서 1번으로 줄어 owner를 쥐는 총시간도 줄어든다. 총 노출이 준다는 판단은 751장 측정에서 나온 추정이다(「구현 뒤 비교」). 대신 큰 색인에서는 보유 구간이 수십 초로 이어진다.
 
 회차 사이에 별도의 틈을 넣지 않는다. 한 번만 시도하는 호출의 성공 비율은 틈 g초, 회차 P초일 때 g/(P+g)다. P가 35초일 때 2초를 쉬어도 약 5%이고, 3,000장 색인은 회차마다 2초씩 늦어진다. 빈 구간을 보장하려면 대기자를 알리는 새 장치가 필요하다. setup skill은 큰 첫 색인 중에는 다른 프로젝트의 finalize·활성화가 `owner_busy`일 수 있고, 잠시 뒤 다시 하면 된다고 안내한다.
 
@@ -136,24 +137,24 @@
 
 ## 상태표
 
-모든 칸에서 유료 호출은 0이다. 첫 색인은 lexical만 만들고 provider와 생성 CLI를 부르지 않는다. 시험 이름은 구현 때 추가할 이름이고, (기존)은 이미 있는 시험이다.
+모든 칸에서 유료 호출은 0이다. 첫 색인은 lexical만 만들고 provider와 생성 CLI를 부르지 않는다. (기존)은 기준 코드에 있던 시험이다.
 
 ### 판정
 
 | 칸 | 포인터·레코드 | 순서 | 결과 | 시험 |
 |---|---|---|---|---|
-| P1 | 포인터 없음 | 일반 | 기존 sync | `test_predicate_absent_pointer_is_ordinary` |
-| P2 | 포인터 손상, 레코드와 불일치 | 일반 | 자식이 같은 오류로 실패 → 실패로 세고 144회에서 삭제 | `test_predicate_unreadable_pointer_is_ordinary` |
+| P1 | 포인터 없음 | 일반 | 기존 sync | `test_predicate_follows_the_registered_phase` |
+| P2 | 포인터 손상, 레코드와 불일치 | 일반 | 자식이 같은 오류로 실패 → 실패로 세고 144회에서 삭제 | `test_predicate_is_false_for_an_unreadable_or_retired_pointer` |
 | P3 | `registered` | 우선 | 생성 | `test_registered_build_runs_before_an_earlier_compile` |
 | P4 | `building`, head 없음 | 우선 | 재개 | `test_building_build_runs_again_after_a_partial_pass` |
 | P5 | `building`, head 있음(rescan, finalize의 재빌드) | 우선 | 재개 후 `ready` | `test_rescan_of_a_published_build_is_first_until_ready` |
-| P6 | `ready`, 선택 전 | 일반 | `unchanged`로 ACK | `test_ready_build_is_ordinary` |
+| P6 | `ready`, 선택 전 | 일반 | `unchanged`로 ACK | `test_predicate_follows_the_registered_phase` |
 | P7 | 선택된 설치 | 일반 | 기존 sync, 64장 상한 | `test_selected_cold_view_keeps_the_ingest_cap` |
-| P8 | restore로 포인터가 치워짐 | 일반 | 기존 처리 | `test_retired_pointer_is_ordinary` |
+| P8 | restore로 포인터가 치워짐 | 일반 | 기존 처리 | `test_predicate_is_false_for_an_unreadable_or_retired_pointer` |
 | P9 | 프로젝트 폴더 없음 | 우선, 부재 간격만큼 지연 | 24시간·3회 관측 뒤 `target_missing` 삭제 | `test_missing_project_backs_off_and_lets_others_run` |
 | P10 | callback 없음 또는 예외 | 일반 | 보류 없음 | `test_failing_predicate_never_stops_the_drain` |
 | P11 | 큐가 255행이라 wake가 `wake_overflow`로 감 | 자리가 날 때까지 후보가 아님 | 자리가 나면 기한이 지난 행으로 승격되고 우선. 상태는 `waiting` | `test_overflowed_build_is_first_once_promoted` |
-| P12 | 보관도 1,024행으로 가득 참 | 행 없음 | 상태 `none`, rescan 안내 | `test_status_none_when_the_wake_was_not_kept` |
+| P12 | 보관도 1,024행으로 가득 참 | 행 없음 | 상태 `none`, rescan 안내 | `test_status_shows_the_wake_and_the_work_ahead_without_naming_projects`(행이 없는 큐) |
 | P13 | 기한이 이른 선택된 프로젝트의 `laya-sync`가 있음 | 우선 | 첫 색인 먼저, 그다음 sync | `test_build_runs_before_a_selected_sync` |
 
 ### 회차 결과
@@ -164,7 +165,7 @@
 | R2 | 남은 수가 최저치보다 줄어듦, 실패 수 ≥ 3 | 0 | 즉시, 우선 복귀 | `test_progress_after_the_cap_restores_priority` |
 | R3 | 자식 실패, 누적 1·2 | +1 | 5·10초 뒤, 우선 | `test_failure_backs_off_and_others_run_meanwhile` |
 | R4 | 자식 실패, 누적 3 이상 | +1 | 기존 지연, 일반 순서 | `test_failure_cap_returns_to_ordinary_order` |
-| R5 | 누적 144 | 삭제 | 없음, 상태는 `none` | `test_status_none_after_retry_cap` |
+| R5 | 누적 144 | 삭제 | 없음, 상태는 `none` | `test_laya_retry_cap_drops_instead_of_retrying_forever`(기존), `test_first_index_progress_is_immediate_only_when_the_backlog_shrank` |
 | R6 | `owner_busy`, 자원 부족 | +1 | 기존 지연 | `test_owner_busy_counts_toward_the_cap` |
 | R7 | 다른 호스트만 처리 가능 | 유지 | 300초 뒤 재확인, 그동안 후보에서 빠짐 | `test_other_host_row_does_not_hold_the_queue` |
 | R8 | 완료 | 행 삭제 | 새 revision이 있으면 일반 순서로 1회 | `test_completion_ends_priority` |
@@ -174,8 +175,10 @@
 | R12 | 선택된 sync의 진척 | 유지 | 30초 뒤(기존) | `test_runtime_wake_policy`(기존) |
 | R13 | 카드를 넣었지만 남은 수가 최저치 이상 | +1 | 기존 지연, 누적 3에서 일반 순서 | `test_ingest_without_a_lower_backlog_counts` |
 | R14 | R13과 자식 실패가 번갈아 나옴 | +1씩 | 최저치 기록이 남아 R4로 감 | `test_failure_between_passes_keeps_the_floor` |
-| R15 | 빌드 중 브랜치 전환 | 남은 수가 최저치보다 작아질 때까지 +1 | 새 view를 처음부터 넣는다. 최저치 아래로 내려가면 R1, 전부 넣으면 `ready` | `test_branch_switch_during_a_build_reaches_ready` |
-| R16 | 빌드 중 카드 편집·추가 | 남은 수가 줄면 0, 아니면 +1 | 바뀐 카드만 다시 넣는다 | `test_card_edit_during_a_build_is_reingested_once` |
+| R15 | 빌드 중 브랜치 전환 | 0 | 새 view를 자기 최저치로 처음부터 넣는다. R1을 거쳐 `ready` | `test_branch_switch_during_a_build_reaches_ready`, `test_other_work_does_not_inherit_the_floor` |
+| R16 | 빌드 중 카드 편집·추가 | 남은 수가 줄면 0, 아니면 +1 | 바뀐 카드만 다시 넣는다. 같은 브랜치에 카드가 한꺼번에 늘면 남은 수가 최저치 아래로 내려갈 때까지 세고, 그 뒤 R2로 돌아온다 | `test_card_edit_during_a_build_is_reingested_once` |
+| R17 | `ready` 뒤 ACK 전에 worker가 죽고 재스캔이 이어짐 | 0 | 재빌드는 끝난 빌드의 최저치를 물려받지 않는다 | `test_rescan_of_a_published_build_is_first_until_ready` |
+| R18 | 최저치 파일을 쓰지 못함 | +1 | 기존 지연, 누적 3에서 일반 순서 | `test_progress_that_cannot_be_recorded_counts` |
 
 ### 중단과 업그레이드
 
@@ -224,10 +227,10 @@ R10과 R11의 시험은 시계와 상수를 patch해 결정적으로 만든다.
 
 | 기록 | writer | reader | 변경 |
 |---|---|---|---|
-| `runtime-wakes.sqlite3`의 `wakes` | `runtime_work`의 `offer`·`_upsert`·`pull_first`·`_promote_overflow`·`_drop_retired`·`_leave_for_other_host`·`_settle_row`·`drain` | `drain`, `pending`, `snapshot_readonly`, `wake_cancel.status`, `resource_coordination`의 sync/compile 조회, `ui/runtime_adapters.py`, `project_cleanup_evidence.py`, `product_sync_worker._initial_build_waiting` | 열 추가 없음. `attempts`를 0으로 되돌리는 경우가 하나 늘어난다 |
+| `runtime-wakes.sqlite3`의 `wakes` | `runtime_work`의 `offer`·`_upsert`·`_promote_overflow`·`_drop_retired`·`_leave_for_other_host`·`_settle_row`·`drain` | `drain`, `pending`, `snapshot_readonly`, `wake_cancel.status`, `resource_coordination`의 sync/compile 조회, `ui/runtime_adapters.py`, `project_cleanup_evidence.py` | 열 추가 없음. `attempts`를 0으로 되돌리는 경우가 하나 늘어난다 |
 | `build.json` | `create_v1`; `advance_v1`(cold build, rescan, `onboarding_activation`의 재빌드) | `lookup`, `read_v1`, `route_selection._preview_route`, `initial_build_status`, `onboarding_notice` | 없음. 판정 reader가 늘어난다 |
 | `initial-builds/<sha>.json` | `register_project`, `retire_project_pointer`(`onboarding_restore`, `project_cleanup`) | `lookup` | 없음 |
-| `runtime-wake-progress.json`(`PROGRESS_FILE`) | `_observe_progress`, `_clear_missing` | `_observe_progress` | 첫 색인 행의 최저치도 기록. 형식은 같다 |
+| `runtime-wake-progress.json`(`PROGRESS_FILE`) | `_observe_progress`, `_clear_missing` | `_observe_progress` | 첫 색인 행의 최저치도 기록. 행마다 `of`가 붙는다. `of`가 없는 기존 compile 행은 그대로 읽힌다 |
 | `runtime-wake-failures.json` | `_record_failure_detail` | `snapshot_readonly` | 없음 |
 | 설치의 `events.jsonl`과 비공개 진단 | `runtime_dispatch._event`, `_record_build_progress`, `diagnostics.capture` | `memvane:logs`, `build_progress_events` | 선택 전 설치의 `wake.sync` 줄에 `diagnostic_id`가 붙을 수 있다 |
 
@@ -261,14 +264,17 @@ CodeGraphContext의 이 worktree 색인에서 호출부를 조회했다. `drain`
 
 함께 고칠 문서: `memvane/{runtime,sync,app,install}/README.md`, `docs/runtime-resource-coordination.md`, `skills/setup/SKILL.md`.
 
-## 구현 순서
+## 구현 뒤 비교
 
-1. `_cache_filesystem`의 클래스 정의 이동과 개수 시험.
-2. 판정·순서·재대기·실패 상한.
-3. 첫 색인 회차 예산.
-4. 상태와 setup skill.
-5. 선택 전 설치의 진단.
-6. 양보 코드와 `pull_first` 삭제, 문서.
+합성 카드, 임시 HOME, 같은 개발용 호스트다. 회차마다 실제 `wake laya-sync` 자식을 쉬지 않고 이어 실행했다. owner 보유는 10 ms 간격으로 관측했고, 메모리는 자식별 최대 RSS 중 가장 큰 값이다. 큐의 재대기 시간은 들어 있지 않다. 기준 코드는 회차 사이에 30초씩 쉬므로 751장이면 11번, 5분 30초가 더 든다.
+
+| 구성 | 회차 | 회차 시간 합 | 최대 RSS | owner 보유 합 | 가장 긴 연속 보유 |
+|---|---|---|---|---|---|
+| 751장, 기준 코드(2회 실행) | 12 | 18.3초, 18.0초 | 67 MiB | 16.8초, 16.5초 | 1.62초, 1.67초 |
+| 751장, 구현(2회 실행) | 1 | 10.7초, 10.4초 | 48 MiB | 10.6초, 10.3초 | 10.6초, 10.3초 |
+| 3,000장, 구현(1회 실행) | 2 | 42.6초 | 78 MiB | 42.3초 | 31.4초 |
+
+보유 합은 약 38% 줄고 연속 보유는 약 6배로 길어진다. 다른 프로세스가 한 번만 시도하는 owner 획득은 첫 색인이 도는 동안 거의 실패한다.
 
 ## 확정된 결정
 
@@ -280,12 +286,7 @@ CodeGraphContext의 이 worktree 색인에서 호출부를 조회했다. `drain`
 | D4 | 넣기 30초, prepare·publish 45초를 준다 |
 | D5 | rescan과 finalize의 재빌드도 우선한다 |
 | D6 | `_cache_filesystem`의 메모리 수정을 이 항목에 넣고 커밋을 나눈다 |
-
-## 열린 결정
-
-| 번호 | 결정할 것 | 추천 |
-|---|---|---|
-| D7 | 수동 `wiki-compile`이 유료 중복 판정 뒤 `owner_busy`로 끝나면 판정이 유실되는 칸 | 이 항목에서는 유지하고 별도 항목으로 고친다. 지금도 있는 칸이고, 이 변경은 owner 보유 총시간을 줄인다. 판정 전에 잡은 증명을 게시까지 이어 쓰거나 판정을 저장하는 방법은 위키 쓰기 계약을 바꾸므로 따로 설계해야 한다 |
+| D7 | 수동 `wiki-compile`의 유료 판정 유실은 이 항목에서 고치지 않는다. ROADMAP 「수동 위키 저장의 유료 판정 보존」이 맡는다 |
 
 ## 미확인과 한계
 
