@@ -254,15 +254,23 @@ CodeGraphContext의 이 worktree 색인에서 호출부를 조회했다. `drain`
 | `_cache_filesystem` | `checkout_view` 안 2곳 | `test_checkout_view`, `test_checkout_cache` | 서명·반환값 유지 |
 | `_diagnostic_route` | `_diagnostic_fields` | 없음 | `preview` 경로 추가 |
 | `drop_event` | `app/wiring.py` → `on_drop` | `test_runtime_dispatch` | `preview` 경로 추가 |
-| `_observe_progress` | `drain` | 없음 | 첫 색인 진행도 받음 |
+| `_observe_progress` | `drain` | 없음 | 첫 색인 진행과 `backlog_of`도 받음 |
 | `_own_view` | `drain`, `_wake` | 없음 | 상태 조회가 추가로 부름 |
 | `_initial_build_waiting`, `_owner_blocked` | 벡터 채우기의 `call` | `test_initial_build_priority`, `test_schema3_vectors`(patch) | 삭제, `yield_to_builds` 인자도 삭제 |
 | `WakeQueue.pull_first` | `_initial_build_waiting` | `test_initial_build_priority`, `test_lifecycle_restart_recovery` | 삭제 |
+| `first_rows` | `drain`, `wake_cancel._place` | `test_runtime_wake_policy` | 새 함수. 실행과 상태 조회가 같은 규칙을 쓴다 |
+| `rows_ahead`, `_runs_before`, `_order` | `wake_cancel._place`, `next_row` | `test_first_index_wakes`(상태 조회를 거침) | 새 함수 |
+| `measured_progress`, `ends_progress` | `drain` | `test_first_index_wakes`(`drain`을 거침) | 새 함수. compile의 기존 판정은 그대로다 |
+| `_initial_builds` | `drain`, `wake_cancel._place` | `test_first_index_wakes`(`drain`을 거침) | 새 함수. callback 예외는 일반 순서다 |
+| `initial_build_waiting` | `app/entry_commands.py`(callback), `install/runtime_wake_cancel.build_wake` | `test_initial_build`, `test_first_index_passes` | 새 API |
+| `build_wake` | `initial_build_status` | `test_initial_build`(상태 조회를 거침) | 새 함수 |
+| `_install_route` | `_diagnostic_route`, `drop_event` | `test_first_index_dispatch`(호출부를 거침) | 새 함수. `stall_event`는 부르지 않는다 |
+| `_with_backlog`, `_ingest_pass` | `_publish_schema3_view`, `_publish_changed_view` | `test_first_index_passes`(회차를 거침) | 새 함수 |
 | `initial_build_status` | `app/setup_entry.py`, `onboarding_workflow.index_origin_status` | `test_initial_build`, `test_initial_build_priority` | `wake` 필드 추가 |
 
 `index-origin-status`도 `initial_build_status`를 포함하므로 같은 `wake`를 보인다.
 
-함께 고칠 문서: `memvane/{runtime,sync,app,install}/README.md`, `docs/runtime-resource-coordination.md`, `skills/setup/SKILL.md`.
+함께 고친 문서: `memvane/{runtime,sync,app,install}/README.md`, `docs/runtime-resource-coordination.md`, `skills/setup/SKILL.md`.
 
 ## 구현 뒤 비교
 
@@ -290,7 +298,7 @@ CodeGraphContext의 이 worktree 색인에서 호출부를 조회했다. `drain`
 
 ## 미확인과 한계
 
-- 측정은 호스트 1대에서 구성마다 1회다. 큰 카드, 느린 디스크, 다른 OS, 시스템 Python 3.9의 메모리는 재지 않았다.
+- 측정은 호스트 1대에서 했다. 「구현 뒤 비교」의 751장만 2회 실행이고 나머지는 구성마다 1회다. 큰 카드, 느린 디스크, 다른 OS, 시스템 Python 3.9의 메모리는 재지 않았다.
 - 20,000장의 prepare 시간은 외삽값이다.
 - 수동 `wiki-compile`이 `owner_busy`로 끝나면 stdout이 비어 있어 skill이 사유를 보여 주지 못한다. 이 항목의 범위에 넣지 않았다.
 - owner 빈 구간은 자식을 직접 이어 실행해 쟀다. `drain`의 정산과 디스패처 시간은 포함하지 않는다.
