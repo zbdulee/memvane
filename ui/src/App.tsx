@@ -51,7 +51,6 @@ import {WikiPage} from './pages/WikiPage';
 import {isTab, isTargetId, routeHash, useRoute} from './router';
 import {alertsInScope, findGroup, findNode} from './scope';
 import {safeText} from './text';
-import {useTheme} from './theme';
 
 type Boot =
   | {state: 'booting'}
@@ -71,7 +70,6 @@ function describe(error: unknown): string {
 
 export function App() {
   const [boot, setBoot] = useState<Boot>({state: 'booting'});
-  const [theme, toggleTheme] = useTheme();
 
   useEffect(() => {
     let alive = true;
@@ -94,11 +92,11 @@ export function App() {
     };
   }, []);
 
-  if (boot.state === 'ready') return <Dashboard session={boot.session} theme={theme} onToggleTheme={toggleTheme} />;
+  if (boot.state === 'ready') return <Dashboard session={boot.session} />;
   return (
     <div class="boot-screen">
       <div class="card boot-card">
-        <div class="brand"><span class="brand-mark" aria-hidden="true">M</span><span>MemVane</span></div>
+        <div class="brand">MemVane</div>
         {boot.state === 'booting' ? <p class="card-sub">연결 중…</p> : null}
         {boot.state === 'signed_out'
           ? <p class="card-sub">세션이 없거나 만료되었습니다. MemVane UI를 다시 열어 새 링크로 접속하세요.</p>
@@ -461,7 +459,7 @@ function DashboardTabs(props: {
   return null;
 }
 
-function Dashboard({session, theme, onToggleTheme}: {session: SessionMeta; theme: 'dark' | 'light'; onToggleTheme: () => void}) {
+function Dashboard({session}: {session: SessionMeta}) {
   const route = useRoute();
   const showingSettings = route.tab === 'settings';
   const {overview, loadError, rescanMode, reconcile, refresh, scheduleRefresh, rescanNotice, autoRescanFailed} =
@@ -572,8 +570,6 @@ function Dashboard({session, theme, onToggleTheme}: {session: SessionMeta; theme
       session={session}
       sse={sse}
       idleSecondsRemaining={idle}
-      theme={theme}
-      onToggleTheme={onToggleTheme}
       latestInstalledVersion={latestInstalled}
       upgrading={upgrading}
       onUpgrade={triggerUpgrade}

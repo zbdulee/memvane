@@ -1,6 +1,6 @@
-// Checkout state of a sidebar or overview row: label, dot color, default visibility
-// and whether the per-checkout views can open it. The dot shows the checkout state
-// only; the SLO stays in its own column and badge.
+// Checkout state of a sidebar or overview row: label, tone, default visibility and
+// whether the per-checkout views can open it. The tone shows the checkout state only;
+// the SLO stays in its own column.
 
 import type {CheckoutViewState, ProjectGroup, TargetId, WorktreeNode} from './api/types';
 import type {Tone} from './components/Badge';
@@ -14,7 +14,7 @@ interface StateInfo {
 }
 
 export const CHECKOUT_STATE: Record<CheckoutViewState, StateInfo> = {
-  ready: {tone: 'green', label: '정상', title: '레지스트리 active이고 route 증명이 맞는 체크아웃', dormant: false},
+  ready: {tone: 'muted', label: '정상', title: '레지스트리 active이고 route 증명이 맞는 체크아웃', dormant: false},
   view_preparing: {tone: 'amber', label: '준비 중', title: '첫 sync 게시를 기다리는 cold view', dormant: false},
   proof_failed: {tone: 'red', label: '증명 실패', title: '경로는 있지만 route 재증명에 실패한 체크아웃', dormant: false},
   unreadable: {tone: 'amber', label: '확인 불가', title: '체크아웃 경로를 읽을 수 없음(권한 등)', dormant: false},
@@ -94,7 +94,7 @@ export function unservableTitle(node: WorktreeNode): string {
 
 /** The branch cell: the branch of a live checkout, the state label of a dormant one. */
 export function branchText(node: WorktreeNode): string {
-  return isDormant(node) ? CHECKOUT_STATE[node.viewState].label : `⎇ ${node.branch}`;
+  return isDormant(node) ? CHECKOUT_STATE[node.viewState].label : node.branch;
 }
 
 export function dotTone(node: WorktreeNode): Tone {

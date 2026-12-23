@@ -114,7 +114,7 @@ const STATIC_TERMINAL_BADGES: Record<string, BadgeInfo> = {
     title: '마지막 검수가 판정을 유보했습니다. 카드는 보존되며 원문 변경 시 자동 재검토됩니다.',
   },
   pass: {
-    tone: 'purple',
+    tone: 'amber',
     label: '원장 불일치',
     title: '원장에는 검수 통과로 기록됐지만 카드 파일 상태는 generated입니다.',
   },
@@ -123,7 +123,7 @@ const STATIC_TERMINAL_BADGES: Record<string, BadgeInfo> = {
 function terminalBadge(fields: VerifyFields): BadgeInfo | null {
   if (fields.result === 'publish_held') {
     return {
-      tone: 'amber',
+      tone: 'muted',
       label: '게시 보류',
       title: '검수 통과 판정은 보존되었으나 검수 중 원문이 변경되어 게시가 보류된 정상 상태입니다. 원문이 돌아오면 추가 과금 없이 자동 게시되고, 변경된 원문은 새 revision으로 자동 갱신됩니다.',
     };
@@ -184,7 +184,7 @@ function generatedChips(summary: WikiGeneratedSummary): StatusChip[] {
     ['running', 'blue', '검수 처리 중', running, 'worker가 현재 검수 중인 generated 카드'],
     ['queued', 'blue', '검수 대기', queued + openFallback, '원장 검수 대기열에 등록된 generated 카드'],
     ['deferred', 'amber', '검수 보류', deferred, '엔진 식힘·일시 오류 등으로 자동 재시도 대기 중인 카드'],
-    ['publishHeld', 'amber', '게시 보류', summary.publishHeld, '검수는 통과했으나 검수 중 원문 변경으로 게시가 보류된 정상 상태(원문 복귀 시 무과금 자동 게시)'],
+    ['publishHeld', 'muted', '게시 보류', summary.publishHeld, '검수는 통과했으나 검수 중 원문 변경으로 게시가 보류된 정상 상태(원문 복귀 시 무과금 자동 게시)'],
     ['awaiting', 'muted', '큐 등록 전', summary.awaitingQueue, '열린 작업이 없으며 다음 자동 유지보수 주기에서 검수 적격 여부를 확인하는 카드'],
     ['failed', 'red', '검수 실패', summary.verdictFailed, '검수 실패 판정으로 보존된 카드(원문 변경 시 자동 재생성)'],
     ['inconclusive', 'amber', '판정 유보', summary.verdictInconclusive, '판정 유보로 보존된 카드(원문 변경 시 자동 재검토)'],
@@ -192,7 +192,7 @@ function generatedChips(summary: WikiGeneratedSummary): StatusChip[] {
     ['legacyUnverified', 'muted', '이전 이력 미확인', summary.legacyUnverified, '이전 검수 이력을 확인할 수 없는 카드입니다. 카드 상세에서 건별로 다시 검수할 수 있습니다.'],
     ['staleChanged', 'amber', '원문 변경·재생성 대기', summary.staleSourceChanged, '원문 내용이 바뀌어 자동 재생성 후 새 revision 검수를 기다리는 카드'],
     ['sourceDeleted', 'red', '원문 삭제', summary.sourceDeleted, '인용 원문이 사라진 카드(소유권·가드 충족 시 복구본 보관 후 자동 정리)'],
-    ['mismatch', 'purple', '원장 불일치', summary.verdictPassedMismatch, '원장에는 통과로 기록됐으나 카드 파일이 generated인 항목'],
+    ['mismatch', 'amber', '원장 불일치', summary.verdictPassedMismatch, '원장에는 통과로 기록됐으나 카드 파일이 generated인 항목'],
     ['skipped', 'muted', 'skipPaths 제외', summary.skippedHidden, 'skipPaths 설정으로 자동 검수·추천에서 제외된 카드'],
   ];
   return rows
@@ -207,7 +207,7 @@ export function WikiGeneratedStatusBar(props: {summary: WikiGeneratedSummary | u
   return (
     <div class="wiki-status-bar" role="region" aria-label="generated 카드 자동 처리 상태">
       <div class="cell-badges">
-        <Badge tone="amber" title="현재 체크아웃에 있는 generated 상태 카드 총수">
+        <Badge tone="muted" title="현재 체크아웃에 있는 generated 상태 카드 총수">
           generated {formatCount(summary.total)}건
         </Badge>
         {chips.map(item => (

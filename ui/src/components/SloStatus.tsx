@@ -4,7 +4,7 @@ import {Badge} from './Badge';
 
 const JUDGMENTS = {
   over: {label: '기준 초과', tone: 'red'},
-  ok: {label: '정상', tone: 'green'},
+  ok: {label: '정상', tone: 'muted'},
   'no-data': {label: '표본 부족', tone: 'muted'},
 } as const;
 

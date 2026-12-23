@@ -8,6 +8,7 @@ import type {
 import {formatClock, formatCount, safeText} from '../text';
 import {globalSelectorJobStatus, globalSelectorRetryDetail, globalSelectorRetryLabel} from '../globalSelectorRetry';
 import {Badge, type Tone} from './Badge';
+import {SectionHead} from './SectionHead';
 
 const DEFAULT_POLICY: GlobalSelectorPolicy = {
   minFreshGold: 1,
@@ -72,12 +73,12 @@ function phaseText(phase: string): string {
 
 function statusFromWake(wake: WakeQueueItem, runText: string): StatusView {
   if (wake.state === 'running') {
-    return {tone: 'green', label: '전역 학습 실행 중', detail: runText};
+    return {tone: 'muted', label: '전역 학습 실행 중', detail: runText};
   }
   if (wake.state === 'deferred_for_resources') {
     return {tone: 'amber', label: '자원 부족으로 보류', detail: runText};
   }
-  return {tone: 'blue', label: '점검 예약됨', detail: runText};
+  return {tone: 'muted', label: '점검 예약됨', detail: runText};
 }
 
 const IDLE: StatusView = {tone: 'muted', label: '유휴 대기', detail: '새 정답 사례가 쌓이면 점검을 예약합니다.'};
@@ -96,7 +97,7 @@ function statusFromState(state: GlobalSelectorState | null | undefined, wakesObs
             detail: globalSelectorRetryDetail(current.retryAt, safeText(current.cycleId), formatClock)};
   }
   if (['queued', 'trained'].includes(current.status)) {
-    return {tone: 'blue', label: '점검 예약됨', detail: safeText(current.cycleId)};
+    return {tone: 'muted', label: '점검 예약됨', detail: safeText(current.cycleId)};
   }
   return IDLE;
 }
@@ -119,7 +120,7 @@ function globalStatus(
   if (wake?.state === 'running') return statusFromWake(wake, runText ?? '진행 중');
   const pending = state?.pending ?? null;
   if (pending !== null) {
-    return {tone: 'blue', label: '모델 전환 진행 중', detail: `${safeText(pending.cycle_id)} · ${phaseText(pending.phase)}`};
+    return {tone: 'muted', label: '모델 전환 진행 중', detail: `${safeText(pending.cycle_id)} · ${phaseText(pending.phase)}`};
   }
   if (wake !== null) return statusForScheduledWake(state, wake, runText);
   return statusFromState(state, wakesObserved);
@@ -252,15 +253,15 @@ export function GlobalSelectorCard(props: {
   const cycles = state?.recentCycles ?? [];
   return (
     <section class="card" aria-label="전역 Selector">
-      <div class="card-header">
-        <div>
-          <div class="card-title">전역 Selector (계정 공용 모델)</div>
-          <p class="card-sub">
+      <SectionHead title="전역 Selector (계정 공용 모델)" help={(
+        <>
+          <p>
             로컬 계정의 기본 등록 프로젝트가 하나의 활성 Selector 모델을 공유합니다. 새 정답 사례가 {formatCount(policy.minFreshGold)}건
             이상이면 {formatCheckInterval(policy.checkIntervalSeconds)} 간격으로 유휴·자원 상태를 확인해 학습하고 로드 검증 뒤 즉시 교체합니다.
           </p>
-        </div>
-      </div>
+          <p>프로젝트별 편집 사례 수집 내역과 Teacher 라벨링 현황은 사이드바에서 프로젝트를 선택하면 확인할 수 있습니다.</p>
+        </>
+      )} />
       <div class="selector-training-status">
         <Badge tone={status.tone}>{status.label}</Badge>
         {status.detail === null ? null : <span class="card-sub">{status.detail}</span>}
@@ -272,9 +273,6 @@ export function GlobalSelectorCard(props: {
         <ScheduleSummaryBox schedule={schedule} />
       </div>
       <RecentGlobalCycles cycles={cycles} />
-      <p class="card-sub">
-        프로젝트별 편집 사례 수집 내역과 Teacher 라벨링 현황은 사이드바에서 프로젝트를 선택하면 확인할 수 있습니다.
-      </p>
     </section>
   );
 }
@@ -351,7 +349,7 @@ export function ProjectGlobalSelectorBanner(props: {
   return (
     <div class="global-selector-banner" aria-label="적용 중인 전역 Selector 모델">
       <div class="selector-training-status">
-        <Badge tone="blue">계정 전역 Selector 사용</Badge>
+        <Badge tone="muted">계정 전역 Selector 사용</Badge>
         <Badge tone={status.tone}>{status.label}</Badge>
         {status.detail === null ? null : <span class="card-sub">{status.detail}</span>}
       </div>

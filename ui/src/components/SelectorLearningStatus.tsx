@@ -5,8 +5,8 @@ import {Badge, type Tone} from './Badge';
 export type LearningWorkState = WakeState | 'idle' | 'unknown';
 
 const WORK: Record<LearningWorkState, {label: string; tone: Tone}> = {
-  running: {label: '학습 작업 실행 중', tone: 'green'},
-  waiting: {label: '학습 작업 대기', tone: 'blue'},
+  running: {label: '학습 작업 실행 중', tone: 'muted'},
+  waiting: {label: '학습 작업 대기', tone: 'muted'},
   deferred_for_resources: {label: '자원 부족으로 대기', tone: 'amber'},
   idle: {label: '대기열에 학습 작업 없음', tone: 'muted'},
   unknown: {label: '대기열 상태 확인 불가', tone: 'muted'},

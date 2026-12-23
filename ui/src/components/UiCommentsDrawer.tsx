@@ -3,7 +3,6 @@
 import {useState} from 'preact/hooks';
 import type {UiComment, UiCommentContext, UiCommentElement, UiCommentStatus} from '../api/types';
 import {formatClock, formatCount, safeMultiline, safeText} from '../text';
-import {Badge} from './Badge';
 
 export interface UiCommentsDrawerProps {
   open: boolean;
@@ -70,9 +69,7 @@ function CommentRow(props: {
   return (
     <article class="comment-item">
       <div class="comment-item-head">
-        <Badge tone={item.status === 'open' ? 'amber' : 'green'}>
-          {item.status === 'open' ? '열림' : '해결됨'}
-        </Badge>
+        <strong>{item.status === 'open' ? '열림' : '해결됨'}</strong>
         <span class="muted mono">{safeText(item.id)}</span>
         <span class="muted">{formatClock(item.createdAt)}</span>
       </div>
@@ -179,7 +176,7 @@ export function UiCommentsDrawer(props: UiCommentsDrawerProps) {
     <aside class="comments-drawer" data-ui-comments-chrome="true" aria-label="UI 피드백 코멘트">
       <div class="card-header">
         <div>
-          <div class="card-title">UI 피드백 코멘트</div>
+          <h2 class="card-title">UI 피드백 코멘트</h2>
           <div class="cell-sub">열림 {formatCount(props.openCount)}건 · 해결 {formatCount(props.resolvedCount)}건</div>
         </div>
         <button type="button" class="btn btn-sm" onClick={props.onClose}>닫기</button>
@@ -195,7 +192,7 @@ export function UiCommentsDrawer(props: UiCommentsDrawerProps) {
       />
       <div class="card-actions">
         {(['open', 'resolved', 'all'] as const).map(tab => (
-          <button key={tab} type="button" class={`btn btn-sm${filter === tab ? ' active' : ''}`}
+          <button key={tab} type="button" class={`filter-btn${filter === tab ? ' active' : ''}`} aria-pressed={filter === tab}
             onClick={() => setFilter(tab)}>
             {tab === 'open' ? '열림' : tab === 'resolved' ? '해결됨' : '전체'}
           </button>

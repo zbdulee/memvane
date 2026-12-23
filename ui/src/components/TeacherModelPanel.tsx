@@ -2,6 +2,7 @@ import {useEffect, useState} from 'preact/hooks';
 import {ApiError, getTeacherModelSettings, setTeacherEffort, setTeacherModel} from '../api/client';
 import type {TeacherEffort, TeacherModelHost, TeacherModelSettings} from '../api/types';
 import {safeText} from '../text';
+import {SectionHead} from './SectionHead';
 
 const HOSTS = [['claude', 'Claude'], ['codex', 'Codex']] as const;
 const DEFAULT_EFFORTS: readonly TeacherEffort[] = ['low', 'medium', 'high', 'xhigh'];
@@ -67,12 +68,8 @@ export function TeacherModelPanel() {
 
   return (
     <section class="card" aria-label="정답지 생성 모델 설정">
-      <div class="card-header">
-        <div>
-          <div class="card-title">정답지 생성 모델 설정</div>
-          <div class="card-sub">각 사례를 수집한 호스트에서 정답지를 생성합니다. 모델과 effort 선택은 모든 프로젝트에 적용됩니다.</div>
-        </div>
-      </div>
+      <SectionHead title="정답지 생성 모델 설정"
+        help="각 사례를 수집한 호스트에서 정답지를 생성합니다. 모델과 effort 선택은 모든 프로젝트에 적용됩니다." />
       {loadFailed
         ? <div class="setting-row">
           <span class="card-sub" role="status">정답지 생성 모델 설정을 불러올 수 없습니다.</span>

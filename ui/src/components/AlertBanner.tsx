@@ -6,7 +6,7 @@ import {type AlertGroup, groupAlerts, scopeKey, scopeText, SERVER_WORDED} from '
 import type {RescanMode} from '../overviewRefresh';
 import {Badge, type Tone} from './Badge';
 
-const TONE: Record<AlertSeverity, Tone> = {info: 'blue', warn: 'amber', error: 'red'};
+const TONE: Record<AlertSeverity, Tone> = {info: 'muted', warn: 'amber', error: 'red'};
 
 const SNAPSHOT_NOTE: Partial<Record<SnapshotMeta['state'], {tone: Tone; text: string}>> = {
   stale: {tone: 'amber', text: '등록 정보가 오래되었습니다. 상태 재스캔으로 갱신할 수 있습니다.'},
@@ -97,7 +97,7 @@ function GroupRow({group, open, onToggle}: {group: AlertGroup; open: boolean; on
         {many ? <Badge tone="muted" mono>×{group.items.length}</Badge> : retryText(first)}
         {many
           ? (
-            <button type="button" class="btn btn-sm" aria-expanded={open} onClick={onToggle}>
+            <button type="button" class="link-btn" aria-expanded={open} onClick={onToggle}>
               {open ? '접기' : '펼치기'}
             </button>
           )
@@ -126,16 +126,6 @@ function RescanButton({onReconcile, rescanMode}: {onReconcile: () => void; resca
       {rescanMode === 'manual' ? '재스캔 중…' : '상태 재스캔'}
     </button>
   );
-}
-
-/** Red for errors, blue when every row is information, amber otherwise. */
-function bannerTone(visible: readonly AlertBannerItem[], snapshot: SnapshotMeta | null, draining: boolean,
-  noted: boolean): 'error' | 'warn' | 'info' {
-  if (draining || snapshot?.state === 'recovery_required' || visible.some(alert => alert.severity === 'error')) {
-    return 'error';
-  }
-  const onlyInfo = !noted && snapshot?.truncated !== true && visible.every(alert => alert.severity === 'info');
-  return onlyInfo ? 'info' : 'warn';
 }
 
 interface Props {
@@ -205,12 +195,11 @@ export function AlertBanner({alerts, snapshot, sse, onReconcile, rescanMode = nu
   const draining = sse === 'draining';
   const truncated = snapshot?.truncated === true;
   if (groups.length === 0 && !noted && !draining && !truncated && rescanNotice === null) return null;
-  const worst = bannerTone(visible, snapshot, draining, noted || rescanNotice !== null);
   const rescan = onReconcile === undefined ? null : <RescanButton onReconcile={onReconcile} rescanMode={rescanMode} />;
   // The note already carries the button for an absent or stale registry.
   const rescanAsked = !(noted && NOTE_RESCAN.has(state)) && visible.some(alert => RESCAN_CODES.has(alert.code));
   return (
-    <section class={`alert-banner alert-${worst}`} aria-label="경고">
+    <section class="alert-banner" aria-label="경고">
       {draining ? <DrainingRow /> : null}
       {noted ? <SnapshotNote snapshot={snapshot} rescan={rescan} /> : null}
       {truncated && snapshot !== null ? <TruncatedRow maxRows={snapshot.maxRows} /> : null}

@@ -5,7 +5,6 @@ import {
   DORMANT_TOGGLE_TITLE,
   branchText,
   dormantToggleLabel,
-  dotTone,
   indexCleanupDetails,
   isDormant,
   isServable,
@@ -18,7 +17,7 @@ import {useShowDormant} from '../dormantPref';
 import {navigate} from '../router';
 import {allNodes} from '../scope';
 import {formatClock, safeText} from '../text';
-import {Badge, Dot, type Tone} from './Badge';
+import {Badge} from './Badge';
 import {ProjectMenuControl, type ProjectMenuFeedback} from './ProjectMenuControl';
 
 interface Props {
@@ -39,13 +38,6 @@ function matches(node: WorktreeNode, query: string): boolean {
   return hay.includes(query);
 }
 
-/** Worktree badge: `linked` for a live view, the state label otherwise. */
-function viewBadge(node: WorktreeNode): {tone: Tone; label: string} | null {
-  const info = CHECKOUT_STATE[node.viewState];
-  if (node.kind === 'main') return node.viewState === 'ready' ? null : {tone: info.tone, label: info.label};
-  return {tone: info.tone, label: node.viewState === 'ready' ? 'linked' : `linked · ${info.label}`};
-}
-
 function TreeNode(props: {node: WorktreeNode; active: boolean; tab: TabId; toggle?: {open: boolean; onToggle: () => void}}) {
   const {node, active, tab, toggle} = props;
   const servable = isServable(node);
@@ -53,7 +45,7 @@ function TreeNode(props: {node: WorktreeNode; active: boolean; tab: TabId; toggl
   const select = () => {
     if (servable) navigate({tab, target: node.targetId});
   };
-  const view = viewBadge(node);
+  const state = CHECKOUT_STATE[node.viewState];
   const loss = pathLossDetails(node);
   const cleanup = indexCleanupDetails(node);
   const note = cleanup?.label ?? loss?.retention;
@@ -90,7 +82,6 @@ function TreeNode(props: {node: WorktreeNode; active: boolean; tab: TabId; toggl
             </button>
           )
           : null}
-        <Dot tone={dotTone(node)} />
         <div class="tree-item-text">
           <span class="tree-name">{safeText(node.name)}</span>
           <span class={`tree-branch${isDormant(node) ? '' : ' mono'}`}>{loss?.label ?? safeText(branchText(node))}</span>
@@ -108,7 +99,7 @@ function TreeNode(props: {node: WorktreeNode; active: boolean; tab: TabId; toggl
           ) : null}
         </div>
       </div>
-      {loss === null && view !== null ? <Badge tone={view.tone} title={stateTitle(node)}>{view.label}</Badge> : null}
+      {loss === null && node.viewState !== 'ready' ? <Badge tone={state.tone} title={stateTitle(node)}>{state.label}</Badge> : null}
     </div>
   );
 }
@@ -238,7 +229,6 @@ export function SidebarTree({projects, tab, selected, loading = false, readOnly,
           }}
         >
           <div class="tree-item-main">
-            <Dot tone="blue" />
             <div class="tree-item-text">
               <span class="tree-name">All Projects</span>
               <span class="tree-branch">전체 현황</span>

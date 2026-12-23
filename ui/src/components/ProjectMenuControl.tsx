@@ -273,7 +273,7 @@ export function ProjectMenuControl({
             title={lock ?? '같은 설치의 main 기준으로 원문·위키 변경 반영 laya-sync wake를 예약합니다.'}
             onClick={event => {
               event.stopPropagation();
-              onMenuOpenChange(false);
+              closeAndReturnFocus();
               void actions.requestSync();
             }}
           >
@@ -281,13 +281,13 @@ export function ProjectMenuControl({
           </button>
           <button
             type="button"
-            class="tree-menu-item tree-menu-item-danger"
+            class="tree-menu-item"
             role="menuitem"
             disabled={disabled}
             title={lock ?? '작업 폴더와 기존 색인은 보존하고 이 프로젝트의 MemVane 설정을 해제합니다.'}
             onClick={event => {
               event.stopPropagation();
-              onMenuOpenChange(false);
+              closeAndReturnFocus();
               void actions.openRelease();
             }}
           >

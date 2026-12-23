@@ -15,6 +15,7 @@ import type {
   WorktreeNode,
 } from '../api/types';
 import {Badge, type Tone} from '../components/Badge';
+import {SectionHead} from '../components/SectionHead';
 import {formatClock, formatCount, formatMs, formatRelative, safeMultiline, safeText} from '../text';
 
 // ---------------------------------------------------------------- props
@@ -53,21 +54,15 @@ const MAX_PROMPT_CHARS = 32768;
 const HOURS = [1, 6, 24, 72, 168] as const;
 const HOSTS: readonly HostName[] = ['claude', 'codex', 'hermes', 'gemini'];
 const OUTCOMES: readonly RecallOutcome[] = ['served', 'empty', 'refused'];
-const OUTCOME_TONE: Record<RecallOutcome, Tone> = {served: 'green', empty: 'muted', refused: 'red'};
+const OUTCOME_TONE: Record<RecallOutcome, Tone> = {served: 'muted', empty: 'muted', refused: 'red'};
 
 function semanticTone(status: string | null): Tone {
   switch (status) {
-    case 'complete':
-      return 'green';
     case 'partial':
     case 'lexical_only':
       return 'amber';
-    case 'provider_absent':
-    case 'skipped':
-    case null:
-      return 'muted';
     default:
-      return 'purple';
+      return 'muted';
   }
 }
 
@@ -90,7 +85,7 @@ const ROW: StyleMap = {display: 'flex', 'flex-wrap': 'wrap', gap: '8px', 'align-
 const STACK: StyleMap = {display: 'flex', 'flex-direction': 'column', gap: '10px'};
 
 function OutcomeBadge({outcome}: {outcome: string}) {
-  const tone = (OUTCOMES as readonly string[]).includes(outcome) ? OUTCOME_TONE[outcome as RecallOutcome] : 'purple';
+  const tone = (OUTCOMES as readonly string[]).includes(outcome) ? OUTCOME_TONE[outcome as RecallOutcome] : 'muted';
   return <Badge tone={tone}>{safeText(outcome) || '—'}</Badge>;
 }
 
@@ -103,18 +98,10 @@ function SemanticBadge({status, covered, eligible}: {status: string | null; cove
   );
 }
 
-const NEED_DECISION_TONE: Record<string, Tone> = {
-  search: 'green',
-  skip: 'amber',
-  shadow_skip: 'purple',
-  unavailable: 'muted',
-};
-
 function NeedDecisionBadge({decision, rule}: {decision?: string | null | undefined; rule?: string | null | undefined}) {
   if (!decision) return null;
-  const tone = NEED_DECISION_TONE[decision] ?? 'muted';
   return (
-    <Badge tone={tone} mono title={rule ? `프롬프트 검색 게이트: ${safeText(rule)}` : '프롬프트 검색 게이트'}>
+    <Badge tone="muted" mono title={rule ? `프롬프트 검색 게이트: ${safeText(rule)}` : '프롬프트 검색 게이트'}>
       게이트: {safeText(decision)}
     </Badge>
   );
@@ -138,7 +125,7 @@ function SearchNeedSummary({info}: {info: SearchNeedResult | null}) {
 
 function CardLink({path, onOpenCard}: {path: string; onOpenCard: (path: string) => void}) {
   return (
-    <button type="button" class="btn btn-sm mono" title={safeText(path)} onClick={() => onOpenCard(path)}>
+    <button type="button" class="link-btn mono" title={safeText(path)} onClick={() => onOpenCard(path)}>
       {safeText(path)}
     </button>
   );
@@ -146,15 +133,15 @@ function CardLink({path, onOpenCard}: {path: string; onOpenCard: (path: string) 
 
 // ---------------------------------------------------------------- latency bar
 
-const STAGES: readonly {key: keyof RecallStageTimings; label: string; color: string; seconds?: true}[] = [
-  {key: 'pinMs', label: 'pin', color: 'var(--accent)'},
-  {key: 'lexicalMs', label: 'lexical', color: 'var(--green)'},
-  {key: 'sourceCurrentnessMs', label: '원문 확인', color: 'var(--accent)'},
-  {key: 'stillCurrentMs', label: 'stillCurrent', color: 'var(--text-muted)'},
-  {key: 'checkoutMs', label: 'checkout', color: 'var(--amber)'},
-  {key: 'queryEmbeddingMs', label: 'queryEmbedding', color: 'var(--purple)'},
-  {key: 'semanticMs', label: 'semantic', color: 'var(--red)'},
-  {key: 'selectorResidentSeconds', label: 'selectorResident', color: 'var(--recall-selector)', seconds: true},
+const STAGES: readonly {key: keyof RecallStageTimings; label: string; seconds?: true}[] = [
+  {key: 'pinMs', label: 'pin'},
+  {key: 'lexicalMs', label: 'lexical'},
+  {key: 'sourceCurrentnessMs', label: '원문 확인'},
+  {key: 'stillCurrentMs', label: 'stillCurrent'},
+  {key: 'checkoutMs', label: 'checkout'},
+  {key: 'queryEmbeddingMs', label: 'queryEmbedding'},
+  {key: 'semanticMs', label: 'semantic'},
+  {key: 'selectorResidentSeconds', label: 'selectorResident', seconds: true},
 ];
 
 const SOURCE_DROPS = [
@@ -177,29 +164,30 @@ function SourceDrops({timings}: {timings: RecallStageTimings}) {
 }
 
 function LatencyBar({timings, totalMs}: {timings: RecallStageTimings; totalMs: number | null}) {
-  const parts: {id: string; label: string; color: string; ms: number}[] = STAGES.flatMap(stage => {
+  const parts: {id: string; label: string; ms: number}[] = STAGES.flatMap(stage => {
     const raw = timings[stage.key];
     if (raw === null || raw === undefined || !Number.isFinite(raw) || raw <= 0) return [];
-    return [{id: stage.key, label: stage.label, color: stage.color, ms: stage.seconds === true ? raw * 1000 : raw}];
+    return [{id: stage.key, label: stage.label, ms: stage.seconds === true ? raw * 1000 : raw}];
   });
   const staged = parts.reduce((sum, part) => sum + part.ms, 0);
   const scale = Math.max(staged, totalMs ?? 0);
-  if (parts.length === 0 || scale <= 0) return <span class="muted">단계 시간 없음</span>;
+  if (parts.length === 0 || scale <= 0) return <span class="muted nowrap">단계 시간 없음</span>;
   // Time the stages do not account for (hook start-up, I/O, rendering) as its own segment.
   const rest = totalMs === null ? 0 : totalMs - staged;
-  if (rest >= 1) parts.push({id: 'overhead', label: '기타/오버헤드', color: 'var(--text-secondary)', ms: rest});
+  if (rest >= 1) parts.push({id: 'overhead', label: '기타/오버헤드', ms: rest});
+  const longest = Math.max(...parts.map(part => part.ms));
   return (
     <div class="recall-latency">
       <div class="recall-latency-bar" aria-hidden="true">
         {parts.map(part => (
-          <span key={part.id} title={`${part.label} ${formatMs(part.ms)}`}
-            ref={styled({width: `${((part.ms / scale) * 100).toFixed(2)}%`, background: part.color})} />
+          <span key={part.id} class={part.ms === longest ? 'longest' : undefined} title={`${part.label} ${formatMs(part.ms)}`}
+            ref={styled({width: `${((part.ms / scale) * 100).toFixed(2)}%`})} />
         ))}
       </div>
       <dl class="recall-latency-legend" aria-label="단계별 소요 시간">
         {parts.map(part => (
-          <div key={part.id}>
-            <dt><span aria-hidden="true" ref={styled({background: part.color})} />{part.label}</dt>
+          <div key={part.id} class={part.ms === longest ? 'longest' : undefined}>
+            <dt>{part.label}</dt>
             <dd class="mono">{formatMs(part.ms)}</dd>
           </div>
         ))}
@@ -292,7 +280,7 @@ function TimelineRow({item, onOpenCard}: {item: RecallEventItem; onOpenCard: (pa
       <td>
         <div class="cell-badges">
           <Badge tone="muted">{item.host}</Badge>
-          <Badge tone={edit ? "purple" : "muted"}>{edit ? "파일 편집" : "프롬프트"}</Badge>
+          <Badge tone="muted">{edit ? "파일 편집" : "프롬프트"}</Badge>
         </div>
       </td>
       <td>
@@ -318,7 +306,7 @@ function TimelineRow({item, onOpenCard}: {item: RecallEventItem; onOpenCard: (pa
         <LatencyBar timings={item.timings} totalMs={item.totalMs} />
         <SourceDrops timings={item.timings} />
       </td>
-      <td class="mono">
+      <td class="mono nowrap">
         <RecallInput item={item} hash={hash} />
       </td>
       <td>
@@ -381,32 +369,28 @@ function Timeline({selected, loadRecalls, onOpenCard, refreshToken}: {
 
   return (
     <section class="card" aria-label="최근 Recall 타임라인">
-      <div class="card-header">
-        <div>
-          <div class="card-title">최근 Recall 타임라인</div>
-          <p class="card-sub">
-            {safeText(selected.name)} · {selected.kind === 'main' ? 'main checkout' : 'linked worktree'} 기준. 프롬프트는 sha256·글자 수만 표시합니다.
-          </p>
-        </div>
-        <div class="card-actions">
-          <select aria-label="기간" value={String(hours)} onChange={event => setHours(Number(event.currentTarget.value))}>
-            {HOURS.map(value => <option key={value} value={String(value)}>{value < 24 ? `${value}시간` : `${value / 24}일`}</option>)}
-          </select>
-          <select aria-label="outcome" value={outcome ?? ''}
-            onChange={event => setOutcome(event.currentTarget.value === '' ? null : event.currentTarget.value as RecallOutcome)}>
-            <option value="">모든 outcome</option>
-            {OUTCOMES.map(value => <option key={value} value={value}>{value}</option>)}
-          </select>
-          <select aria-label="호스트" value={host ?? ''}
-            onChange={event => setHost(event.currentTarget.value === '' ? null : event.currentTarget.value as HostName)}>
-            <option value="">모든 호스트</option>
-            {HOSTS.map(value => <option key={value} value={value}>{value}</option>)}
-          </select>
-          <button type="button" class="btn btn-sm" disabled={loading} onClick={() => setReload(value => value + 1)}>
-            {loading ? '불러오는 중…' : '새로고침'}
-          </button>
-        </div>
-      </div>
+      <SectionHead
+        title="최근 Recall 타임라인"
+        meta={safeText(selected.name)}
+        help={`${safeText(selected.name)} · ${selected.kind === 'main' ? 'main checkout' : 'linked worktree'} 기준. 프롬프트는 sha256·글자 수만 표시합니다.`}
+      >
+        <select aria-label="기간" value={String(hours)} onChange={event => setHours(Number(event.currentTarget.value))}>
+          {HOURS.map(value => <option key={value} value={String(value)}>{value < 24 ? `${value}시간` : `${value / 24}일`}</option>)}
+        </select>
+        <select aria-label="outcome" value={outcome ?? ''}
+          onChange={event => setOutcome(event.currentTarget.value === '' ? null : event.currentTarget.value as RecallOutcome)}>
+          <option value="">모든 outcome</option>
+          {OUTCOMES.map(value => <option key={value} value={value}>{value}</option>)}
+        </select>
+        <select aria-label="호스트" value={host ?? ''}
+          onChange={event => setHost(event.currentTarget.value === '' ? null : event.currentTarget.value as HostName)}>
+          <option value="">모든 호스트</option>
+          {HOSTS.map(value => <option key={value} value={value}>{value}</option>)}
+        </select>
+        <button type="button" class="btn btn-sm" disabled={loading} onClick={() => setReload(value => value + 1)}>
+          {loading ? '불러오는 중…' : '새로고침'}
+        </button>
+      </SectionHead>
       {error !== null ? <div class="inline-error mono">타임라인을 불러오지 못했습니다: {safeText(error)}</div> : null}
       {items === null
         ? (error === null ? <div class="empty-note">불러오는 중…</div> : null)
@@ -423,7 +407,7 @@ function Timeline({selected, loadRecalls, onOpenCard, refreshToken}: {
                     <th>semantic · degraded</th>
                     <th>단계별 지연</th>
                     <th>프롬프트</th>
-                    <th>주입 카드</th>
+                    <th class="recall-cards">주입 카드</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -521,7 +505,7 @@ function StageTable({result, onOpenCard}: {result: DryRunRecallResponse; onOpenC
               <td>
                 {row.decision === null
                   ? <span class="muted">—</span>
-                  : <Badge tone={row.picked ? 'green' : 'muted'} mono>{row.picked ? '최종 · ' : ''}{safeText(row.decision)}</Badge>}
+                  : <Badge tone="muted" mono>{row.picked ? '최종 · ' : ''}{safeText(row.decision)}</Badge>}
               </td>
             </tr>
           ))}
@@ -555,7 +539,7 @@ function PlaygroundDownstream({result, onOpenCard}: {result: DryRunRecallRespons
       )}
       <div ref={styled(ROW)}>
         <strong>카드 Selector</strong>
-        <Badge tone={selector.ran ? 'green' : 'muted'}>{selector.ran ? '실행됨' : '실행 안 함'}</Badge>
+        <Badge tone="muted">{selector.ran ? '실행됨' : '실행 안 함'}</Badge>
         <span class="mono">{safeText(selector.reason) || '—'}</span>
         {selector.checkpoint !== null ? <Badge tone="muted" mono>checkpoint {safeText(selector.checkpoint)}</Badge> : null}
         <span class="muted">최종 {formatCount(selector.final.length)}장</span>
@@ -570,8 +554,8 @@ function PlaygroundResult({result, onOpenCard}: {result: DryRunRecallResponse; o
   return (
     <div ref={styled(STACK)}>
       <div class="cell-badges">
-        <Badge tone="blue" mono>route: {safeText(result.route) || '—'}</Badge>
-        {result.linked ? <Badge tone="purple">linked view</Badge> : null}
+        <Badge tone="muted" mono>route: {safeText(result.route) || '—'}</Badge>
+        {result.linked ? <Badge tone="muted">linked view</Badge> : null}
         <OutcomeBadge outcome={result.outcome} />
         <Badge tone="muted" mono>reason: {safeText(result.reason) || '—'}</Badge>
         <SemanticBadge status={result.semanticStatus} covered={result.vectorCoveredMembers} eligible={result.vectorEligibleMembers} />
@@ -630,12 +614,8 @@ function Playground({selected, runPlayground, onOpenCard}: {
 
   return (
     <section class="card" aria-label="Query Playground">
-      <div class="card-header">
-        <div>
-          <div class="card-title">Query Playground</div>
-          <p class="card-sub">부작용 없는 dry run: 이벤트 기록·wake·provider/selector 기동 없이 4단계 결과를 비교합니다.</p>
-        </div>
-      </div>
+      <SectionHead title="Query Playground"
+        help="부작용 없는 dry run: 이벤트 기록·wake·provider/selector 기동 없이 4단계 결과를 비교합니다." />
       <div ref={styled(STACK)}>
         <textarea
           aria-label="질의 프롬프트"
@@ -647,9 +627,7 @@ function Playground({selected, runPlayground, onOpenCard}: {
           onKeyDown={event => {
             if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) run();
           }}
-          ref={styled({width: '100%', 'box-sizing': 'border-box', resize: 'vertical', padding: '8px 10px',
-            background: 'var(--bg-input)', border: '1px solid var(--border)', 'border-radius': 'var(--radius-sm)',
-            'font-family': 'var(--font-mono)', 'font-size': '12px', color: 'var(--text-primary)'})}
+          class="textarea-code"
         />
         <div ref={styled(ROW)}>
           <label ref={styled(ROW)} title="useSemantic: 임베딩 코사인 단계를 함께 실행합니다">
@@ -687,7 +665,7 @@ export function RecallPage({selected, loadRecalls, runPlayground, onOpenCard, re
   if (selected === null) {
     return (
       <section class="card placeholder" aria-label="Recall 인스펙터">
-        <div class="card-title">Recall 인스펙터 & Query Playground</div>
+        <h2 class="card-title">Recall 인스펙터 & Query Playground</h2>
         <p class="card-sub">왼쪽에서 프로젝트나 워크트리를 선택하면 그 체크아웃의 recall 타임라인과 Playground가 열립니다.</p>
       </section>
     );

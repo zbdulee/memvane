@@ -6,6 +6,7 @@ import type {
   WikiExtractorCli, WikiExtractorCliChoice, WikiExtractorCliSetting, WikiExtractorEffort, WikiExtractorEffortSetting,
   WikiExtractorModelCatalog, WikiExtractorModelSetting, WikiExtractorPhase, WikiExtractorSettings,
 } from '../api/types';
+import {SectionHead} from '../components/SectionHead';
 import {SearchNeedSettingsPanel} from '../components/SearchNeedSettingsPanel';
 import {TeacherModelPanel} from '../components/TeacherModelPanel';
 import {safeText} from '../text';
@@ -315,12 +316,7 @@ function WikiExtractorSettingsCard() {
 
   return (
     <section class="card" aria-label="위키 모델 설정">
-      <div class="card-header">
-        <div>
-          <div class="card-title">위키 모델 설정</div>
-          <div class="card-sub">모든 프로젝트에 적용되는 사용자 설정입니다.</div>
-        </div>
-      </div>
+      <SectionHead title="위키 모델 설정" help="모든 프로젝트에 적용되는 사용자 설정입니다." />
       {load.status === 'loading' && <div class="empty-note" role="status">설정을 불러오는 중…</div>}
       {load.status === 'failed' && (
         <div class="setting-row">
