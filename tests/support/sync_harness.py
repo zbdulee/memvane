@@ -10,6 +10,9 @@ from contextlib import contextmanager
 
 
 class _Coordinator:
+    # The sync code of a release tag run through this harness reads it; None is the test runtime root.
+    root = None
+
     @contextmanager
     def activity(self, lane, policy, report):
         yield 1
