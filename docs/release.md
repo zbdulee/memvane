@@ -127,8 +127,11 @@ Known limitations:
   generation uses the Hermes default model.
 - One card revision can take up to 4 paid review calls per engine when the
   verifier CLI environment keeps changing and calls keep failing, and up to
-  16 when transport failures are mixed in. A review resumed by an environment
-  change under 1.1.18 can add one more resumed review after the update.
+  16 when transport failures are mixed in. The count starts again after a
+  manual review, after a missing card returns, and after retention removes
+  the closed review jobs (`TERMINAL_RETENTION_NS`). A review resumed by an
+  environment change under 1.1.18 can add one more resumed review after the
+  update.
 - `review_no_unreturned_entry` means no unreturned entry was found in the
   remaining records, not that none happened. A review with no job row left
   (`TERMINAL_RETENTION_NS`) closes as `review_evidence_missing`.

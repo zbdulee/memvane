@@ -252,12 +252,10 @@ L2 후속 ── L3
 
 ### 위키 카드 생애 원장의 남은 경계
 
-- **현재 동작.** 위키 원장은 카드 생애마다 이미지 전이를 기록하고, 답이 돌아오지 않은 채 끝난 일반 검수 중 환경 대기가 아닌 것에 정산 증거로 보정 1회를 주거나 사유를 남겨 닫는다. 환경 대기 검수는 보정 자격을 대조하기 전에 대기한다(`memvane/wiki/pipeline/review_recovery.py`). 남은 경계는 다음과 같다.
-  - 환경이 바뀌어 재개된 검수 job이 dead-claim으로 반복 종료되면 유료 재진입 상한이 없다.
-  - 보존 정리(`TERMINAL_RETENTION_NS`)로 지워진 영수증은 `review_no_unreturned_entry`로 정산되고, 1.1.17 job의 T transport 종결도 같은 사유로 기록된다. `review_no_unreturned_entry`는 미반환 진입을 찾지 못했다는 뜻이지 없었다는 증명이 아니다. 같은 생애·입력의 일반 검수 job에서 `unpaid_close`는 남은 영수증이 미반환 진입을 증명하면 보정 검수를 받고, 미입증으로 남기면 `review_unreturned_entry_unproved`로 정산되며, 둘 다 아니면 고유 사유 없이 일반 미정산 분류로 넘어간다.
-  - busy 보고 중의 sqlite 예외를 처리하지 않는다. `queue_recovered_reviews`가 예외로 끝나면 그 pass의 supersession 정산을 건너뛴다.
-  - 상태표의 「H21 T transport 소진」「H21 T 무과금 종결과 증명 불가」 행에 회귀 시험이 없고, P08 행에 무효 출력 분기(유료 합계 2)가 적혀 있지 않다. 시험이 전역 `time.time_ns`를 patch하고, `ReleasedWriter`가 v1.1.17의 `tests.support`를 import한다.
-- **범위.** 일반 검수를 넣는 트랜잭션이 환경 대기 영수증을 소비하고, 재개된 생애·입력에 유료 진입이 있으면 다시 대기시키지 않는다. transport 종결과 대조할 job 행이 없는 종결에 각각 사유를 둔다. 미반환을 증명하지도 의심하지도 않는 `unpaid_close`는 정산 사유 없이 일반 검수로 돌아간다. busy 보고와 `queue_recovered_reviews`의 예외를 처리한다. 빠진 상태표 행을 실제 writer 시험으로 채운다. [설계와 상태표](dev/progress-1.1.19-ledger-edges.md), [위키 원장 상태표](dev/progress-1.1.18-wiki-ledger.md)
+- **현재 동작.** 일반 검수를 넣는 트랜잭션이 같은 생애·입력의 환경 대기 영수증을 소비하고, 재개된 생애·입력에 유료 진입이 있으면 다시 대기하지 않는다. 답 없이 끝난 검수는 보정 1회를 받거나, 원인별 사유(`review_unreturned_entry_unproved`, `review_evidence_missing`, `review_transport_exhausted`, `review_no_unreturned_entry`)로 닫힌다. 카드 부재, 수동 재검수, 보존 정리가 없으면 한 생애·입력의 유료 진입은 엔진마다 4회, transport 실패가 섞이면 16회 이하다. busy 보고와 검수 pass의 각 단계는 sqlite 예외를 격리한다(`memvane/wiki/pipeline/review_recovery.py`, `memvane/wiki/compile/verify_steps.py`). 남은 경계는 다음과 같다.
+  - 유료 진입 이력을 job 행과 영수증에서 세므로, 보존 정리(`TERMINAL_RETENTION_NS`)가 둘을 지운 뒤의 수동 재검수나 카드 복귀는 위 상한을 한 번 더 적용받을 수 있다.
+  - `review_no_unreturned_entry`는 남은 기록에서 미반환 진입을 찾지 못했다는 뜻이지 없었다는 증명이 아니다.
+- **범위.** 두 경계는 알려진 한계로 둔다. 보존 정리 뒤에도 상한을 지키려면 진입 수를 새 영속 기록으로 남겨야 하고, 새 기록은 사용자 결정 사항이다. 보존 행의 회수는 [1.1.x 열린 항목](#11x-열린-항목-110-이월)에 있다. [설계와 상태표](dev/progress-1.1.19-ledger-edges.md), [위키 원장 상태표](dev/progress-1.1.18-wiki-ledger.md)
 - **의존.** 없음. **크기.** M. **불변.** 확인.
 - **합격.** 환경 재개 job이 반복 종료돼도 유료 재진입이 상한 안에 있고, 각 종결 사유가 원인별로 구분된다. 추가한 칸이 개수·상태 회귀 시험으로 남는다.
 
