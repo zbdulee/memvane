@@ -112,8 +112,20 @@ interface CheckoutNodeBase {
   slo: SloVerdict;
 }
 
+/** The last deterministic wiki lint; the counts are null before the first finished one. */
+export interface WikiLint {
+  missingRelated: number | null;
+  ambiguousRelated: number | null;
+  duplicatePairs: number | null;
+  unreadable: number | null;
+  checkedAt: IsoTime | null;
+  interrupted: boolean;
+}
+
 export interface MainCheckoutNode extends CheckoutNodeBase {
   kind: 'main';
+  /** Absent when the install is unproved; null when the lint is off. */
+  wikiLint?: WikiLint | null;
   /** Registry observation, with the UTC grace threshold when the first sighting is known. */
   pathLoss?: {status: 'pending'; recheckAt: IsoTime | null} | {status: 'detached'};
   indexCleanup?:
@@ -561,7 +573,8 @@ export interface WikiCardDetail {
     createdBy: string | null;
     sourceRevisions: Record<string, string>;
     sourceSpans: SourceSpan[];
-    related: string[];
+    /** `rel` is null unless the entry names exactly one card. */
+    related: {name: string; rel: string | null}[];
     aliases: string[];
   };
   blocks: WikiBlock[];

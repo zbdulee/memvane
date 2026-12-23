@@ -194,9 +194,15 @@ class WikiApiTests(WikiFixtureCase):
     def test_card_detail_resolves_related_and_refuses_a_symlinked_card(self):
         card = self.project.wiki / 'concepts' / 'gamma.md'
         card.write_text('---\ntitle: "Gamma"\nstatus: generated\ncreatedBy: memvane\naliases:\n  - "G"\n'
-                        'related:\n  - "alpha"\n  - "missing-card"\n---\n# Gamma\n', encoding='utf-8')
+                        'related:\n  - "alpha"\n  - "missing-card"\n  - "[[the drift key|Drift]]"\n'
+                        '---\n# Gamma\n', encoding='utf-8')
+        keyed = self.project.wiki / 'concepts' / 'keyed.md'
+        keyed.write_text('---\nstatus: generated\ncanonicalKey: "The Drift Key"\n---\n# K\n', encoding='utf-8')
         detail = wiki_adapters.wiki_card(self.id, 'concepts/gamma.md', home=self.home)
-        self.assertEqual(detail['frontmatter']['related'], ['concepts/alpha.md', 'missing-card'])
+        self.assertEqual(detail['frontmatter']['related'], [
+            {'name': 'alpha', 'rel': 'concepts/alpha.md'},
+            {'name': 'missing-card', 'rel': None},
+            {'name': 'the drift key', 'rel': 'concepts/keyed.md'}])
         self.assertEqual(detail['frontmatter']['aliases'], ['G'])
         self.assertEqual(detail['blocks'], [{'kind': 'manual', 'markdown': '# Gamma'}])
         outside = Path(tempfile.mkdtemp(dir=self.home)) / 'outside.md'

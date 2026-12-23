@@ -34,6 +34,7 @@ import type {RescanMode} from '../overviewRefresh';
 import {navigate, routeHash} from '../router';
 import {nodesInScope} from '../scope';
 import {formatClock, formatCount, formatMs, formatRelative, safeMultiline, safeText} from '../text';
+import {wikiLintText} from '../wikiLint';
 
 interface Props {
   overview: OverviewResponse;
@@ -85,6 +86,18 @@ function StateBadge({node}: {node: WorktreeNode}) {
         <div class="cell-sub">{cleanup.timeLabel} <time dateTime={cleanup.at}>{formatClock(cleanup.at)}</time></div>
       ) : null}
     </>
+  );
+}
+
+function WikiLintLine({node}: {node: WorktreeNode}) {
+  if (node.kind !== 'main' || node.wikiLint === undefined) return null;
+  const lint = node.wikiLint;
+  const at = lint?.checkedAt;
+  return (
+    <div class="cell-sub">
+      {wikiLintText(lint)}
+      {at ? <> · 점검 <time dateTime={at}>{formatClock(at)}</time></> : null}
+    </div>
   );
 }
 
@@ -251,6 +264,7 @@ function CheckoutTable({nodes, selected, tab, sloExceeded}: {
                   <Badge tone="muted" mono={!isDormant(node)}>{safeText(branchText(node))}</Badge>
                 </div>
                 <div class="cell-sub mono" title={safeText(node.displayRoot)}>{safeText(node.displayRoot)}</div>
+                <WikiLintLine node={node} />
               </td>
               <td>
                 <div class="cell-badges">

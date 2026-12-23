@@ -10,7 +10,7 @@ lifecycle 자식이 lifecycle run 뒤, dedup scan 앞에서 위키의 카드를 
 
 ### 카드 집합
 
-- 대상 파일은 `wiki_lifecycle.card_paths`가 내는 파일이다. wiki root 아래의 정규 `.md` 파일이며 symlink, dot 경로, 루트의 meta page를 뺀다. 상한은 없다.
+- 대상 파일은 lifecycle 도메인의 `card_paths`가 내는 파일이다. wiki root 아래의 정규 `.md` 파일이며 symlink, dot 경로, 루트의 meta page를 뺀다. 상한은 없다.
 - 삭제된 카드(`retired-wiki/` 보관본)는 wiki root 밖이라 집합에 없다.
 - **읽을 수 없는 카드**: 파일 읽기가 `OSError`로 실패하거나, 대시보드와 같은 파싱(`utf-8` `replace` decode, `normalize_newlines`, `parse_frontmatter`)이 `ok=False`인 카드다. frontmatter 없음, 닫히지 않음, 지원하지 않는 줄(중첩 매핑·들여쓰기), 중복 키, BOM이 여기에 든다. 앞 256KB만 읽고, frontmatter가 그 안에서 닫히지 않으면 읽을 수 없는 카드다. 나열 뒤 사라진 파일(`FileNotFoundError`)은 집합에서 뺀다.
 - **산 카드**: 읽을 수 있고 `status`가 `discarded`·`superseded`가 아닌 카드다(dedup scan의 제외 상태와 같다).
@@ -24,7 +24,7 @@ lifecycle 자식이 lifecycle run 뒤, dedup scan 앞에서 위키의 카드를 
 
 ### `related` 해석 (공용 규칙)
 
-규칙은 `memvane/wiki/card/related.py` 하나이고 대시보드 위키 상세와 lint가 함께 쓴다.
+규칙은 `memvane/wiki/card/types.py`의 `related_values`·`RelatedResolver` 하나이고 대시보드 위키 상세와 lint가 함께 쓴다.
 
 1. 정리: `strip`, `[[ ]]`와 `|label` 제거, `.memvane/wiki/` 접두 제거. 빈 값은 항목이 아니다.
 2. 해석 순서. 앞 단계에서 끝나면 뒤 단계를 보지 않는다.
@@ -54,8 +54,8 @@ writer(`wiki_compile.clean_related`)가 `related`에 형제 카드의 `canonical
 ### 대시보드 위키 상세
 
 - 서버는 전체 카드 집합으로 해석해 `related: [{name, rel|null}]`을 낸다. 화면은 `rel`만 쓰고, `null`이면 링크 없는 배지다. `WikiPage.tsx`의 `relatedRel`(목록 200장 안에서 다시 해석)은 없앤다. 목록이 걸러진 상태에서 다른 카드가 열리거나 여럿인 이름이 열리는 일이 없다.
-- `canonicalKey`와 산 카드 여부는 기존 메모리 캐시(`wiki_card_digest`)에 둔다. 전체 digest(`_card_digest`)가 `identity`를 담고, `CardDigests.identity(path)`는 캐시에 `identity`가 없는 카드만 읽어 frontmatter만 파싱한다(토큰 추정 없음). identity를 담은 항목은 `quick`을 함께 담아 목록의 `head` 조회가 그대로 쓴다. 한도 때문에 `head`로 줄인 항목에도 `identity`를 남긴다.
-- `commit`은 같은 change identifier의 저장된 항목과 합쳐 담는다. 빈 캐시에서 시작한 목록이 늦게 끝나도 상세가 채운 `identity`가 남는다.
+- `canonicalKey`와 산 카드 여부는 기존 메모리 캐시(`wiki_card_digest`)에 둔다. 전체 digest(`_card_digest`)가 `identity`를 담고, `CardDigests.full(field='identity')`는 캐시에 `identity`가 없는 카드만 읽어 frontmatter만 파싱한다(토큰 추정 없음). identity를 담은 항목은 `quick`을 함께 담아 목록의 `head` 조회가 그대로 쓴다. 한도 때문에 `head`로 줄인 항목에도 `identity`를 남긴다.
+- 빈 캐시에서 시작한 목록이 상세보다 늦게 `commit`하면 한도 뒤 카드의 `identity`가 빠지고, 다음 해석이 그 카드를 다시 읽는다. 결과는 같고 비용만 든다. 항목을 합치는 코드는 ui 도메인의 구조 한도(8,000줄)에 들어가지 않는다.
 - 해석은 `related`가 있는 카드를 열 때만 한다. 서버 수명의 첫 해석은 전 카드를 한 번 읽고(10,000장 Python 3.9 1.6초, 3.13 2.3–2.9초), 이후는 `lstat`만 한다. 전체 digest를 만들면 3.5–6초라 가벼운 경로를 둔다.
 - 대시보드는 카드 20,000장(`CARD_SCAN_LIMIT`)까지만 나열한다. 그보다 큰 위키에서는 lint의 대상 집합이 더 넓다.
 - 본문의 `[[링크]]`(`SafeMarkdown`의 `resolveCard`)는 이 항목이 바꾸지 않는다.
@@ -223,7 +223,7 @@ U:
 
 - 위키 상세가 `{name, rel}`을 낸다. 키로만 열리는 항목과 없는 항목을 포함한다.
 - 같은 카드를 두 번 열면 두 번째는 다른 카드를 읽지 않는다.
-- 상세를 연 뒤 한도를 넘는 목록 조회가 성공한다. 상세보다 늦게 `commit`한 목록이 `identity`를 잃지 않는다.
+- 상세를 연 뒤 한도를 넘는 목록 조회가 성공한다.
 - 화면: 걸러진 목록에 없는 `rel`은 그 카드로 연결하고, `rel: null`은 목록에 같은 stem이 하나 있어도 링크가 없다. 링크 판정을 `ui/src/relatedLink.ts`의 순수 함수로 두고 `memvane/ui/tests/related-link.test.mjs`가 단정한다.
 - Overview의 표시 상태, 이벤트 값과 DTO 값의 일치.
 
@@ -245,22 +245,23 @@ U:
 
 ## 바꾸는 파일
 
-새 파일: `memvane/wiki/card/related.py`, `memvane/wiki/lifecycle/wiki_lint.py`, `ui/src/relatedLink.ts`, 위 시험 파일.
+새 파일: `memvane/wiki/lifecycle/wiki_lint.py`, `ui/src/relatedLink.ts`, 위 시험 파일.
 
 공용 파일(`memvane/wiki/pipeline`·`memvane/wiki/verify`는 건드리지 않는다):
 
 | 파일 | 변경 |
 |---|---|
-| `memvane/wiki/card/api.py` | `related_values`, `card_identity`, `related_resolver` 노출 |
+| `memvane/wiki/card/types.py` | `stored_text`, `card_identity`, `related_values`, `RelatedResolver`. `card/api.py`의 공개 이름은 구조 한도(48개)에 차 있어 `types.py`에 둔다 |
 | `memvane/ui/wiki_adapters.py` | `_resolve_related`가 공용 규칙과 캐시의 `identity`를 쓰고 `{name, rel}` 반환. `ui/tests/wiki/test_wiki_api.py`의 문자열 단정 갱신 |
 | `memvane/ui/wiki_list_cards.py` | `_card_digest`의 두 분기에 `identity` |
-| `memvane/ui/wiki_card_digest.py` | `CardDigests.identity`, `head` 축약 항목에 `identity` 보존 |
-| `memvane/wiki/lifecycle/wiki_lifecycle.py` | `main`의 시작 시각과 lint 호출, `card_paths(onerror=)`, 모듈 docstring |
+| `memvane/ui/wiki_card_digest.py` | `full(field=)`, `head` 축약 항목에 `identity` 보존 |
+| `memvane/wiki/lifecycle/wiki_lifecycle.py` | `main`의 시작 시각과 lint 호출, `card_paths`를 `census_progress`에서 가져옴, 모듈 docstring |
+| `memvane/wiki/lifecycle/census_progress.py` | `card_paths(onerror=)`. `wiki_lifecycle.py`의 구조 한도(853줄) 안에 두려고 옮긴다 |
 | `memvane/wiki/lifecycle/types.py` | `LINT_SECONDS`, `LINT_RESERVE_SECONDS` |
 | `memvane/wiki/lifecycle/api.py` | `lint_summary(root)` |
 | `memvane/ui/read_adapters.py` | `main_node['wikiLint']` |
 | `ui/src/api/types.ts`, `ui/src/pages/WikiPage.tsx`, `ui/src/pages/OverviewPage.tsx`, `ui/dist/` | DTO 타입, `related` 링크, 점검 줄, 재빌드 |
-| `tests/structure/context-map.json` | 새 Python 모듈 2개 |
+| `tests/structure/context-map.json` | 새 Python 모듈 1개 |
 | `memvane/wiki/card/README.md`, `memvane/wiki/lifecycle/README.md`, `memvane/ui/README.md` | 현재 동작 |
 | `docs/dev/contexts/release.md` | `-wiki-lint.json` 형식 |
 | `skills/logs/SKILL.md` | `wiki.lint` 이벤트 |

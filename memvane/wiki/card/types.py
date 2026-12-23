@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 AUTO_SOURCE_TRIGGERS = frozenset(('post_tool_source', 'post_sync_source', 'session_start_source'))
+from pathlib import PurePosixPath
 import re
 
 MASS_DELETE_FRACTION = 0.25
@@ -78,3 +79,66 @@ def identity_values_from_meta(meta: dict) -> list[str]:
     elif isinstance(aliases, str) and aliases.strip():
         values.append(aliases.strip())
     return values
+
+
+# A card's `related` value names another card; the dashboard and the wiki lint share
+# this rule. A value is resolved as a card path, that path with ``.md``, the
+# ``canonicalKey`` of live cards (``normalize_identity`` equality), then the file stem.
+WIKI_PREFIX = '.memvane/wiki/'
+NOT_LIVE_STATUSES = ('discarded', 'superseded')
+
+
+def stored_text(value):
+    """``value`` with lone surrogates escaped, so a UTF-8 record can hold it."""
+    return value.encode('utf-8', 'backslashreplace').decode('utf-8')
+
+
+def card_identity(meta):
+    """``(live, canonicalKey)`` of parsed frontmatter; the key is normalized, '' without one."""
+    status = str(meta.get('status') or '').strip()
+    return status not in NOT_LIVE_STATUSES, stored_text(normalize_identity(meta.get('canonicalKey')))
+
+
+def _clean_related(value):
+    name = value.strip()
+    if name.startswith('[[') and name.endswith(']]'):
+        name = name[2:-2].split('|')[0].strip()
+    return name[len(WIKI_PREFIX):] if name.startswith(WIKI_PREFIX) else name
+
+
+def related_values(value):
+    """The entries of a ``related`` field: cleaned, non-empty, each once, in card order."""
+    values = [value] if isinstance(value, str) else value if isinstance(value, list) else []
+    names = (stored_text(_clean_related(item)) for item in values if isinstance(item, str))
+    return list(dict.fromkeys(name for name in names if name))
+
+
+class RelatedResolver:
+    def __init__(self, rels, keys, collections=()):
+        """``rels``: every card path; ``keys``: ``(rel, canonicalKey)`` of the live cards."""
+        self._rels = set(rels)
+        self._collections = frozenset(collections)
+        self._keys = {}
+        for rel, key in keys:
+            if key:
+                self._keys.setdefault(key, []).append(rel)
+        self._stems = {}
+        for rel in self._rels:
+            self._stems.setdefault(PurePosixPath(rel).stem, []).append(rel)
+
+    def _path(self, name):
+        head, _, rest = name.partition('/')
+        forms = [name, rest] if rest and head in self._collections else [name]
+        paths = (form + suffix for suffix in ('', '.md') for form in forms)
+        return next((path for path in paths if path in self._rels), None)
+
+    def candidates(self, name):
+        """The cards ``name`` names at the first step that finds any: none, one, or several."""
+        path = self._path(name)
+        if path is not None:
+            return [path]
+        keyed = self._keys.get(normalize_identity(name))
+        if keyed:
+            return sorted(keyed)
+        last = name.rsplit('/', 1)[-1]
+        return sorted(self._stems.get(last[:-3] if last.endswith('.md') else last, ()))

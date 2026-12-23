@@ -4,10 +4,40 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 from pathlib import Path
+import stat
+
+from memvane.settings import api as source_text
 
 # frontmatter만 보는 ineligible 집계의 읽기 창(실코퍼스 frontmatter는 수백 바이트).
 FRONTMATTER_READ_LIMIT = 16384
+
+
+def card_paths(wiki_root: Path, *, onerror=None) -> list[Path]:
+    """Regular `.md` cards under `wiki_root`; never follows symlinks or dot paths.
+
+    ``onerror`` receives the ``OSError`` of a directory or card that was skipped.
+    """
+    found = []
+    for directory, dirnames, filenames in os.walk(wiki_root, followlinks=False, onerror=onerror):
+        base = Path(directory)
+        dirnames[:] = sorted(name for name in dirnames
+                             if not name.startswith(".") and not (base / name).is_symlink())
+        for name in filenames:
+            if (not name.endswith(".md") or name.startswith(".")
+                    or source_text.is_wiki_meta_page(base / name, wiki_root)):
+                continue
+            path = base / name
+            try:
+                info = path.lstat()
+            except OSError as exc:
+                if onerror is not None:
+                    onerror(exc)
+                continue
+            if stat.S_ISREG(info.st_mode):
+                found.append(path)
+    return sorted(found)
 
 
 def _stamp(path):

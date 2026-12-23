@@ -331,6 +331,5 @@
   "ui/src/pages/OverviewPage.tsx:Function 'StateBadge'": [18],
   "ui/src/pages/RecallPage.tsx:Function 'PlaygroundResult'": [13],
   "ui/src/pages/RuntimePage.tsx:Function 'DiskCard'": [11],
-  "ui/src/pages/WikiPage.tsx:Function 'relatedRel'": [13],
   "ui/src/pages/WikiPage.tsx:Function 'WikiPage'": [22]
 }

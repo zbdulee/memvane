@@ -21,6 +21,7 @@ from __future__ import annotations
 import hashlib
 from pathlib import PurePosixPath
 
+from memvane.wiki.card.types import card_identity
 from memvane.ui import wiki_adapters as wa
 from memvane.ui.wiki_card_digest import CardDigests
 from memvane.ui.wiki_generated_summary import (
@@ -32,14 +33,28 @@ from memvane.ui.wiki_generated_summary import (
 )
 
 
+def _identity(raw, info):
+    identity = card_identity(wa._parse_card(raw[:wa.CARD_LIMIT])['meta'])
+    return {'quick': head_is_generated(raw), 'identity': identity}
+
+
+def live_keys(entries, root):
+    """``(rel, canonicalKey)`` of the live cards; a card is read only when its digest lacks them."""
+    digests = CardDigests(root)
+    found = [(rel, digests.full(path, _identity, limit=wa.CARD_LIMIT, field='identity')) for rel, path in entries]
+    digests.commit()
+    return [(rel, digest['identity'][1]) for rel, digest in found if digest is not None and digest['identity'][0]]
+
+
 def _card_digest(raw, info):
     """What the list derives from one card's bytes alone (``wiki_card_digest`` caches it)."""
     data = raw[:wa.CARD_LIMIT]
     parsed = wa._parse_card(data)
     status = parsed['scalars'].get('status')
+    identity = card_identity(parsed['meta'])
     if status not in wa.CARD_STATUSES:
-        return {'quick': head_is_generated(raw), 'status': None}
-    digest = {'quick': head_is_generated(raw), 'status': status}
+        return {'quick': head_is_generated(raw), 'status': None, 'identity': identity}
+    digest = {'quick': head_is_generated(raw), 'status': status, 'identity': identity}
     revisions = wa._revisions(parsed['block'])
     tokens = wa.estimate_tokens(parsed['body'])
     digest.update({
