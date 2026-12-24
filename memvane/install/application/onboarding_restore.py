@@ -28,8 +28,9 @@ def foreign_pointers(project):
     """``{name: sha256}`` of project pointers to an unavailable install, else None.
 
     Every pointer must identify the same 1.x install. A local install
-    additionally needs a cleanup receipt tied to the original root and the
-    exact route bytes. This includes resuming after removing just the route.
+    additionally needs a cleanup receipt tied to the recorded root, this
+    folder's inode and the exact route bytes; the folder may have moved since.
+    This includes resuming after removing just the route.
     """
     from memvane.journal.api import select_route
     from memvane.kernel import memvane_paths
@@ -75,7 +76,8 @@ def foreign_pointers(project):
     install_id, = installs
     if not os.path.lexists(memvane_paths.install_root(install_id)):
         return found if foreign else None
-    if any(record.get('projectRoot') != str(project) for record in records.values()):
+    recorded_root = next(iter(records.values())).get('projectRoot')
+    if any(record.get('projectRoot') != recorded_root for record in records.values()):
         return None
     route_sha = found.get('route.json')
     marker = records.get('selection.json')
@@ -85,7 +87,7 @@ def foreign_pointers(project):
             return None
         route_sha = marker['routeSha256']
     from memvane.install.project_cleanup import retired_project_route
-    return found if retired_project_route(project, install_id, route_sha) else None
+    return found if retired_project_route(project, install_id, route_sha, recorded_root) else None
 
 
 def _retire_foreign_pointer(path):

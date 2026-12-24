@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import uuid
 
+from memvane.kernel.paths import make_compile_folder
 from memvane.wiki.workspace import compile_paths as cp
 
 KINDS = {cp.SOURCE_QUEUE: 'source', cp.VERIFY_QUEUE: 'verify'}
@@ -30,7 +31,7 @@ def _store(queue: Path, *, readonly: bool = False):
     from memvane.wiki.pipeline import api as pipeline
     directory = Path(queue).parent
     if not readonly:
-        directory.mkdir(parents=True, exist_ok=True)
+        make_compile_folder(directory)
     return pipeline.open_pipeline_dir(directory, readonly=readonly)
 
 

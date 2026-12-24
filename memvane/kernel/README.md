@@ -4,4 +4,6 @@
 
 `bundle_paths.py`는 실행 중인 플러그인 루트와 그 아래 provider 파일의 상대 경로(provider·worker·chunker), `providerRelativePath` 접두사 검사를 정의한다. 이 값은 attestation과 artifact 기록에 그대로 들어가므로 다른 도메인은 문자열을 다시 쓰지 않고 이 이름을 쓴다.
 
+프로젝트 폴더 아래의 폴더는 `paths.py`의 `make_folder`(큐 경로만 알면 `make_compile_folder`)로 만든다. 한 단계씩 만들고 프로젝트 폴더 자체는 만들지 않으므로, 옮겨진 프로젝트의 옛 경로를 기억한 worker가 그 경로를 다시 만들지 않는다. 프로젝트 안에서 `mkdir(parents=True)`를 쓰지 않는다.
+
 구현: `atomic_rename.py`, `bundle_paths.py`, `cooldown.py`, `errors.py`, `hook_budget.py`, `memvane_execution_guard.py`, `memvane_paths.py`, `memvane_version.py`, `package.py`, `paths.py`, `persistent_identity.py`, `process.py`, `resource_deferred.py`, `safe_rmtree.py`.
