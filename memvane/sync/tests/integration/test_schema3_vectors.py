@@ -268,39 +268,6 @@ class SyncVectors(SyncCase):
         self.assertEqual(result['vector']['state'], 'published', result)
         self.assertEqual(seen[0], worker.SCHEMA3_RESUME_SECONDS)
 
-    # -- initial build priority ------------------------------------------------------
-    def test_vector_fill_yields_to_a_waiting_initial_build_before_a_provider_call(self):
-        start = self.head()
-        self.edit('falconprobe')
-        with mock.patch.object(worker, '_initial_build_waiting', return_value=True), \
-                self.provider_calls() as calls:
-            yielded = self.run_pass()
-            self.assertEqual((yielded['state'], yielded['reason'], yielded['vector']),
-                             ('deferred', 'laya_sync_yield_priority',
-                              {'state': 'deferred', 'reason': 'laya_sync_yield_priority'}), yielded)
-            self.assertEqual(self.head(), (yielded['generation'], start[1] + 1))
-            # The yield holds inside the vector window of an unchanged pass too.
-            window = self.run_pass()
-            self.assertEqual((window['state'], window['reason']), ('deferred', 'laya_sync_yield_priority'), window)
-        self.assertEqual(calls, [])
-
-    def test_a_yield_after_progress_reoffers_and_the_next_pass_repeats_no_embedding(self):
-        self.edit('falconprobe', 'hawkprobe', 'owlprobe')
-        wakes, recorded = self.wakes()
-        answers = iter([False])
-        with recorded, self.provider_calls() as calls, \
-                mock.patch.object(worker, '_initial_build_waiting',
-                                  side_effect=lambda *_a: next(answers, True)):
-            moved = self.run_pass()
-        self.assertEqual((moved['vector']['state'], moved['vector']['reason'], moved['vector']['progress'],
-                          moved.get('vectorReoffer')), ('pending', 'laya_sync_yield_priority', 1, True), moved)
-        self.assertEqual(len(calls), 1)
-        self.assertEqual(wakes, [('laya-sync', str(self.project), worker.SCHEMA3_VECTOR_REOFFER_SECONDS)])
-        with recorded, self.provider_calls() as calls:
-            done = self.run_pass()
-        self.assertEqual(done['vector']['state'], 'published', done)
-        self.assertEqual(len(calls), 2)
-
 
 if __name__ == '__main__':
     unittest.main()

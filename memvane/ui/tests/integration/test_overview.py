@@ -71,6 +71,9 @@ class OverviewTests(FixtureCase):
         self.assertEqual((main['targetId'], main['kind'], main['branch'], main['displayRoot']),
                          (self.id, 'main', 'main', str(self.project.root)))
         self.assertEqual((main['cards']['verified'], main['cards']['generated']), (1, 1))
+        # No lint has run for this checkout yet.
+        self.assertEqual(main['wikiLint'], {'missingRelated': None, 'ambiguousRelated': None, 'duplicatePairs': None,
+                                            'unreadable': None, 'checkedAt': None, 'interrupted': False})
         self.assertNotIn('wikiExtractor', view)
         inst = view['installs'][0]
         self.assertEqual(inst['recalls24h'], 2)

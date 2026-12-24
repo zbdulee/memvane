@@ -104,6 +104,26 @@ class PolicyDecisions(unittest.TestCase):
                 {'kind': 'learning', 'due': 1, 'id': 'a'}]
         self.assertEqual(policy.next_row(same), {'kind': 'learning', 'due': 1, 'id': 'a'})
 
+    def test_first_ids_go_before_every_kind_until_the_failure_cap(self):
+        rows = [{'id': 'a', 'kind': 'laya-compile', 'due': 1, 'attempts': 0},
+                {'id': 'b', 'kind': 'laya-sync', 'due': 9, 'attempts': policy.INITIAL_BUILD_FAILURE_CAP - 1},
+                {'id': 'c', 'kind': 'laya-sync', 'due': 8, 'attempts': policy.INITIAL_BUILD_FAILURE_CAP}]
+        first = policy.first_rows(rows, {'b', 'c'})
+        self.assertEqual(first, {'b'})
+        self.assertEqual(policy.next_row(rows, first)['id'], 'b')
+        self.assertEqual(policy.next_row(rows)['id'], 'a')
+
+    def test_first_index_progress_is_immediate_only_when_the_backlog_shrank(self):
+        failure = policy.DispatchFailure('target_deferred', detail='deferred:pending:schema3_progress_ingest')
+        settle = lambda progress, attempts=2: policy.settle(  # noqa: E731
+            attempts, done=False, error=failure, now=100, kind='laya-sync', progress=progress, initial=True)
+        self.assertEqual(settle(0), {'ack': False, 'due': 100, 'reason': 'dispatch:target_deferred',
+                                     'count': 0, 'reset': True})
+        for progress in (1, None):
+            self.assertEqual(settle(progress), {'ack': False, 'due': 120, 'count': 1,
+                                                'reason': 'dispatch:target_deferred'})
+        self.assertEqual(settle(1, policy.RETRY_CAP_ATTEMPTS - 1)['drop'], 'retry_cap')
+
     def test_idle_wait_never_passes_deadline(self):
         self.assertEqual([policy.idle_wait(r) for r in (60, 5, 2.5, 0, -1)], [5, 5, 2.5, 0, 0])
 

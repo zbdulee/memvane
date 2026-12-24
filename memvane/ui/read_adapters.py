@@ -19,6 +19,7 @@ import re
 import stat
 import time
 
+from memvane.wiki.lifecycle import api as lifecycle
 from memvane.ui.overview_alerts import (deferred_recalls, install_alerts, registry_alerts, row_codes,
                                         view_check_alerts, view_preparing_row, worktree_views)
 from memvane.ui.types import (BANNER_CODES, BANNER_PREFIXES, CARD_SCAN_LIMIT, HEAD_LIMIT, INSTALL_ID,
@@ -648,7 +649,7 @@ def overview(*, home=None, reconcile=False, now=None, max_installs=64, observe=N
         main = group['main']
         if main is None:
             continue
-        digest, pending, failure, proved_live = None, 0, None, False
+        digest, pending, failure, proved_live, linted = None, 0, None, False, {}
         if main['status'] == 'active' and main['present'] and index < max_installs:
             proved_live = True
             decision, state_root, failure = _proof(main['displayPath'], group['installId'], worktree=False)
@@ -659,11 +660,16 @@ def overview(*, home=None, reconcile=False, now=None, max_installs=64, observe=N
                 digest['_storePath'] = decision.get('storePath')
                 pending_info = pending_cards(main['displayPath'])
                 pending = pending_info['pending'] if isinstance(pending_info, dict) else 0
+                try:
+                    linted['wikiLint'] = lifecycle.lint_summary(main['displayPath'])
+                except Exception:  # noqa: BLE001 - one project's lint value is unknown, the Overview still loads
+                    linted['wikiLint'] = {'unavailable': True}
                 alerts.extend(install_alerts(group['installId'], digest))
                 for err in digest['_errors']:
                     recent_errors.append(_error_item(group['installId'], err))
         main_node = _node_view(main, digest=digest, pending=pending, failure=failure,
                                proved_live=proved_live)
+        main_node.update(linted)
         project_root = main['projectRoot']
         key = (group['installId'], project_root) if isinstance(project_root, str) else None
         cleanup = _cleanup_view(cleanup_entries.get(key))

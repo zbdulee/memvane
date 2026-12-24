@@ -627,26 +627,17 @@ def wiki_list(target_id, *, status='', q='', limit=200, home=None):
     }
 
 
-def _resolve_related(names, root):
+def _resolve_related(value, root, collections):
+    """``[{name, rel}]`` of a card's ``related``; ``rel`` is None unless it names exactly one card."""
+    from memvane.ui import wiki_list_cards
+    from memvane.wiki.card.types import RelatedResolver, related_values
+    names = related_values(value)
     if not names:
         return []
     entries, _ = _scan_cards(root)
-    rels = {rel for rel, _ in entries}
-    stems = {}
-    for rel in rels:
-        stems.setdefault(PurePosixPath(rel).stem, []).append(rel)
-    out = []
-    for name in names:
-        key = name[2:-2].strip() if name.startswith('[[') and name.endswith(']]') else name
-        if key in rels:
-            out.append(key)
-        elif key + '.md' in rels:
-            out.append(key + '.md')
-        elif len(stems.get(key, ())) == 1:
-            out.append(stems[key][0])
-        else:
-            out.append(key)
-    return out
+    resolver = RelatedResolver((rel for rel, _ in entries), wiki_list_cards.live_keys(entries, root), collections)
+    found = ((name, resolver.candidates(name)) for name in names)
+    return [{'name': name, 'rel': rels[0] if len(rels) == 1 else None} for name, rels in found]
 
 
 def read_card_below(target, rel):
@@ -714,7 +705,7 @@ def wiki_card(target_id, rel, *, home=None):
             'createdBy': created_by if isinstance(created_by, str) and created_by else None,
             'sourceRevisions': revisions,
             'sourceSpans': _spans(parsed['block']),
-            'related': _resolve_related(_string_list(parsed['meta'].get('related')), root),
+            'related': _resolve_related(parsed['meta'].get('related'), root, target.get('wikiCollections') or ()),
             'aliases': _string_list(parsed['meta'].get('aliases')),
         },
         'blocks': split_blocks(parsed['body']),

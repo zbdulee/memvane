@@ -75,7 +75,8 @@ DROP_DETAIL_MAX_ROWS=64
 MISSING_FILE='runtime-wake-missing.json'
 # Each wake's consecutive target_preparing streak and whether it was reported.
 PREPARING_FILE='runtime-wake-preparing.json'
-# Each compile wake's consecutive ``compile_progress`` passes (``COMPILE_PROGRESS_STREAK_CAP``).
+# Each measured wake's lowest backlog and its passes in a row that did not lower it
+# (``wake_policy.measured_progress``: compile passes and first-index passes).
 PROGRESS_FILE='runtime-wake-progress.json'
 TIMER_LOCK='runtime-wake-timer.lock'
 # Rows this host left untouched for a newer host (``OTHER_HOST_REASONS``):
@@ -183,18 +184,6 @@ class WakeQueue:
             _atomic_json(self.root/'runtime-wake-overflow.json',{'status':'deferred_queue_capacity',
                 'kind':kind,'key':key,'at':now,'limit':MAX_WAKES,'retained':retained})
             return 'retained' if retained else 'dropped'
-
-    def pull_first(self,kind,target):
-        """Make an existing pending row due at 0 (first within its kind class); never create one.
-
-        Its attempt count and last reason stay as recorded. True when it moved.
-        """
-        wake_policy.validate_wake(kind,target)
-        key=wake_policy.wake_key(kind,target)
-        with self.connect() as db:
-            db.execute('BEGIN IMMEDIATE')
-            return db.execute("UPDATE wakes SET due=0 WHERE id=? AND status='pending' AND due>0",
-                              (key,)).rowcount==1
 
     def put(self,kind,target,*,now=None):
         key=wake_policy.wake_key(kind,target)
@@ -316,15 +305,29 @@ def _settle_row(db,root,row,step,error,now):
         # Rule 1: a manual request arriving during the path check still owns its immediate wake.
         db.execute("UPDATE wakes SET status='pending',due=CASE WHEN :paths_wait AND revision!=:revision "
                    "AND reason=:path_recheck THEN MIN(due,:due) ELSE :due END,"
-                   "attempts=attempts+:count,reason=:reason WHERE id=:id",
-                   dict(step,id=row['id'],revision=row['revision'],
+                   "attempts=CASE WHEN :reset THEN 0 ELSE attempts+:count END,reason=:reason WHERE id=:id",
+                   dict(step,id=row['id'],revision=row['revision'],reset=step.get('reset',False),
                         paths_wait=step['reason']==wake_policy.COMPILE_PATHS_UNAVAILABLE,
                         path_recheck=RECHECK_PATHS_REASON))
         _record_failure_detail(root,row,error,now)
 
 
-def drain(queue,*,execute,on_drop=None,on_stall=None,ready=None,clock=time.monotonic,wall=time.time,
-          sleep=time.sleep,max_seconds=60,max_runs=8,lease_fd=None):
+def _initial_builds(rows,initial_build):
+    """Ids of the sync rows whose project is still building its first index.
+
+    ``initial_build(target)`` is the caller's predicate (this domain cannot read
+    install records). One that is absent or raises leaves the ordinary order.
+    """
+    found=set()
+    for row in rows if initial_build is not None else ():
+        try:
+            if row['kind']=='laya-sync' and initial_build(row['target']):found.add(row['id'])
+        except Exception:continue
+    return frozenset(found)
+
+
+def drain(queue,*,execute,on_drop=None,on_stall=None,initial_build=None,ready=None,clock=time.monotonic,
+          wall=time.time,sleep=time.sleep,max_seconds=60,max_runs=8,lease_fd=None):
     if not 0<max_seconds<=60 or not 1<=max_runs<=8:raise ValueError('invalid_runtime_budget')
     fd=_lock(queue.root/'runtime-worker.lock') if lease_fd is None else lease_fd
     try:
@@ -354,7 +357,8 @@ def drain(queue,*,execute,on_drop=None,on_stall=None,ready=None,clock=time.monot
             # on it; a hook, a request or the runtime monitor wakes a worker
             # again once one is due.
             if not due:return {'status':'pending','runs':runs}
-            row=wake_policy.next_row(due)
+            builds=_initial_builds(due,initial_build)
+            row=wake_policy.next_row(due,wake_policy.first_rows(due,builds));initial=row['id'] in builds
             try:can_run=(injected_ready() if injected_ready is not None else admitted(row))
             except (OSError,ValueError,TypeError,KeyError,ResourceDeferred):can_run=False
             if not can_run:
@@ -374,19 +378,18 @@ def drain(queue,*,execute,on_drop=None,on_stall=None,ready=None,clock=time.monot
             preparing=(isinstance(error,wake_policy.DispatchFailure)
                        and error.code in wake_policy.UNCOUNTED_DISPATCH_REASONS)
             waiting=_observe_preparing(queue.root,row,wall()) if preparing else None
-            progressing=wake_policy.compile_progress(row['kind'],error)
-            passes=_observe_progress(queue.root,row,wall(),getattr(error,'backlog',None)) if progressing else None
+            progressing=wake_policy.measured_progress(row['kind'],error,initial)
+            passes=_observe_progress(queue.root,row,wall(),error) if progressing else None
             with queue.connect() as db:
                 step=wake_policy.settle(row['attempts'],done=done,error=error,now=wall(),kind=row['kind'],
                                         missing=streak,preparing=waiting and waiting[:2],
-                                        reported=bool(waiting and waiting[2]),progress=passes)
+                                        reported=bool(waiting and waiting[2]),progress=passes,initial=initial)
                 if step.get('leave'):
                     _leave_for_other_host(db,queue.root,row,step,wall());continue
                 if step.get('drop'):_record_drop(queue.root,row,step,error,wall(),on_drop=on_drop)
                 if not missing or step['ack']:_clear_missing(queue.root,row['id'])
                 if not preparing or step['ack']:_clear_missing(queue.root,row['id'],PREPARING_FILE)
-                # An uncounted outcome in between (owner busy, target preparing) is no verdict on the backlog: the streak stays.
-                if step['ack'] or (not progressing and step['count']):_clear_missing(queue.root,row['id'],PROGRESS_FILE)
+                if wake_policy.ends_progress(step,progressing,initial):_clear_missing(queue.root,row['id'],PROGRESS_FILE)
                 if step.get('stalled'):_record_stall(queue.root,row,waiting,step,wall(),on_stall=on_stall)
                 _settle_row(db,queue.root,row,step,error,wall())
         return {'status':'pending' if queue.pending() else 'drained','runs':runs}
@@ -439,18 +442,21 @@ def _observe_missing(root,row,now,name=MISSING_FILE):
     return first,seen
 
 
-def _observe_progress(root,row,now,backlog):
-    """Consecutive ``compile_progress`` passes of this wake that did not lower its backlog floor.
+def _observe_progress(root,row,now,error):
+    """Consecutive measured passes of this wake that did not lower its backlog floor.
 
-    ``backlog`` is what the pass left to work off (None from a worker that
+    ``error.backlog`` is what the pass left to work off (None from a worker that
     does not report it: every such pass counts). A pass that leaves less than
     any pass of the streak before it sets the floor and starts the count
     over, so a backlog that keeps shrinking never reaches the cap, whatever
-    its size; one that is worked off and put back does.
+    its size; one that is worked off and put back does. ``error.backlog_of``
+    names the work a first index counts: another branch or a rescan of a
+    published index is other work and starts with its own floor.
     """
+    backlog,work=getattr(error,'backlog',None),getattr(error,'backlog_of',None)
     entry=_read_map(root/PROGRESS_FILE).get(row['id'])
     first,seen,floor=now,0,None
-    if (isinstance(entry,dict) and entry.get('target')==row['target']
+    if (isinstance(entry,dict) and entry.get('target')==row['target'] and entry.get('of')==work
             and type(entry.get('at')) in (int,float) and math.isfinite(entry['at'])
             and entry['at']<=now and type(entry.get('seen')) is int and entry['seen']>=0):
         first,seen=entry['at'],entry['seen']
@@ -458,9 +464,10 @@ def _observe_progress(root,row,now,backlog):
     known=type(backlog) is int and backlog>=0
     if known and (floor is None or backlog<floor):seen,floor=0,backlog
     else:seen+=1
-    _record_tail(root/PROGRESS_FILE,row['id'],{'at':first,'seen':seen,'target':row['target'],
-                 **({'floor':floor} if floor is not None else {})},limit=MAX_WAKES)
-    return seen
+    kept=_record_tail(root/PROGRESS_FILE,row['id'],{'at':first,'seen':seen,'target':row['target'],
+                 **({'floor':floor} if floor is not None else {}),**({'of':work} if work else {})},limit=MAX_WAKES)
+    # Checked for a first index: without a kept floor every pass would look like progress and run again at once.
+    return seen if kept or work is None else max(1,seen)
 
 
 def _observe_preparing(root,row,now):
@@ -647,12 +654,12 @@ def _handoff(*, background=False):
     finally:os.close(fd)
 
 
-def _handoff_worker(queue,handoff_fd,*,execute,on_drop=None,on_stall=None):
+def _handoff_worker(queue,handoff_fd,*,execute,**hooks):
     """Wait as the one handoff contender, then drain as an ordinary worker.
 
     The handoff lock only limits waiting contenders to one; it is released as
     soon as the lease is held, so a learning-state mover waiting for it is not
-    held for this worker's drain.
+    held for this worker's drain. ``hooks`` are ``drain``'s.
     """
     lease_path=queue.root/'runtime-worker.lock'
     lease=_lock(lease_path)
@@ -670,7 +677,7 @@ def _handoff_worker(queue,handoff_fd,*,execute,on_drop=None,on_stall=None):
         os.close(handoff_fd);handoff_fd=None
         # A queued kernel waiter gets the old owner's released lease before
         # that owner can self-rewake. drain preserves the shared revision ACK.
-        _drain_and_rewake(queue,lease,execute=execute,on_drop=on_drop,on_stall=on_stall)
+        _drain_and_rewake(queue,lease,execute=execute,**hooks)
     finally:
         if lease is not None:
             try:os.close(lease)
@@ -694,15 +701,16 @@ def request(kind,target='',*,start=True,pull_due=False,delay=0):
                       'dropped':'deferred_queue_capacity'}[offered]}
 
 
-def _drain_and_rewake(queue,fd,*,execute,on_drop=None,on_stall=None):
+def _drain_and_rewake(queue,fd,*,execute,**hooks):
     """Keep a pending durable wake live after this bounded owner exits.
 
     drain closes its passed lease before returning. The successor is spawned
     only if a row is due and the same kernel lock can be acquired;
     another owner or a concurrent request can win safely. Checking even after
-    a drained result closes the enqueue-versus-last-read race.
+    a drained result closes the enqueue-versus-last-read race. ``hooks`` are
+    ``drain``'s ``on_drop``, ``on_stall`` and ``initial_build``.
     """
-    try:return drain(queue,lease_fd=fd,execute=execute,on_drop=on_drop,on_stall=on_stall)
+    try:return drain(queue,lease_fd=fd,execute=execute,**hooks)
     finally:
         if _uninstalled():pass  # Nothing is left to run a successor from.
         elif not BACKGROUND_BUNDLE.intact():
@@ -758,7 +766,8 @@ def snapshot_readonly(root=None):
     return out
 
 
-def main(argv, *, execute, on_drop=None, on_stall=None, reconcile=None, recovery_pending=None):
+def main(argv, *, execute, on_drop=None, on_stall=None, initial_build=None, reconcile=None, recovery_pending=None):
+    hooks={'on_drop':on_drop,'on_stall':on_stall,'initial_build':initial_build}
     if argv==['wake']:
         hook_wake(recover=recovery_pending() if recovery_pending is not None else False);return 0
     if argv[:1]==['snapshot-readonly'] and len(argv) in (1,2):
@@ -766,7 +775,7 @@ def main(argv, *, execute, on_drop=None, on_stall=None, reconcile=None, recovery
     if argv[:1]==['worker'] and len(argv)==2:
         queue=WakeQueue();fd=int(argv[1]);info=os.fstat(fd);expected=(queue.root/'runtime-worker.lock').stat()
         if (info.st_dev,info.st_ino)!=(expected.st_dev,expected.st_ino):raise ValueError('runtime_lease_changed')
-        _drain_and_rewake(queue,fd,execute=execute,on_drop=on_drop,on_stall=on_stall);return 0
+        _drain_and_rewake(queue,fd,execute=execute,**hooks);return 0
     if argv[:1]==['timer'] and len(argv)==2:
         queue=WakeQueue();fd=int(argv[1]);info=os.fstat(fd)
         expected=(queue.root/TIMER_LOCK).stat()
@@ -783,5 +792,5 @@ def main(argv, *, execute, on_drop=None, on_stall=None, reconcile=None, recovery
         expected=(queue.root/'runtime-worker-handoff.lock').stat()
         if (info.st_dev,info.st_ino)!=(expected.st_dev,expected.st_ino):
             raise ValueError('runtime_handoff_lease_changed')
-        _handoff_worker(queue,fd,execute=execute,on_drop=on_drop,on_stall=on_stall);return 0
+        _handoff_worker(queue,fd,execute=execute,**hooks);return 0
     return 2
