@@ -237,11 +237,11 @@ L2 후속 ── L3
 ### 전역 Selector 일정의 남은 경계
 
 - **현재 동작.** 전역 Selector는 미정산 갱신 namespace를 `global_inventory_unverified`로 제외하고 나머지를 학습한다. 외부 변화가 없으면 timer tick은 같은 pass를 다시 열지 않는다.
-  - 정산되지 않는 갱신만 남으면 학습 없는 점검은 하루에 한 번만 열린다(`RENEWAL_HOLD_SECONDS`, 유료 호출·trainer 0). 새 gold가 오거나 갱신이 정산되면 다음 tick에 바로 풀린다. 새 대상을 기록한 날은 한 번 더 연다.
+  - 정산되지 않는 갱신만 남으면 학습 없는 점검은 하루에 한 번만 열린다(`RENEWAL_HOLD_SECONDS`, 유료 호출·trainer 0). 새 gold는 다음 tick에 보류를 푼다. 보류 중 갱신이 정산되면 그 프로젝트의 gold를 확인하는 pass를 바로 열고, I/O·잠금으로 inventory를 읽지 못한 pass는 60초부터 두 배로 재시도한다. 이 두 경우는 하루 한 번에 들지 않는다.
   - 미정산 namespace의 열린 job과 저널은 다른 namespace의 scan을 가리지 않는다. 그 저널이 열려 있는 동안 다른 배치는 학습을 마치고 `trained`로 적용 차례를 기다린다. 확정된 전환은 그 저널의 기여자를 다시 확인한 pass만 마무리한다.
 - **범위.** 갱신 진행 근거에 scan 유지를 묶고, 판정 없는 sweep 대상과 열린 job의 만기 계산을 고친다. 혼합 job·journal 상태(I24)의 전용 회귀 시험을 더하고, 시스템 Python 3.9의 J20 부하성 실패 지점(admission 단정 시점의 trainer 사유, 첫 process-group 표본)을 계측한다. [설계](dev/progress-1.1.19-global-selector.md)
 - **의존.** 없음. **크기.** M. **불변.** 확인.
-- **합격.** 정산되지 않는 갱신에서 학습 없는 pass가 하루 최대 한 번이고(새 대상을 기록한 날은 두 번), timer tick이 판정 없는 만기를 당기지 않으며, 다른 namespace의 scan 지연이 만기 계산상 0이다. I24가 회귀 시험으로 남는다.
+- **합격.** 정산되지 않는 갱신에서 학습 없는 pass가 하루 최대 한 번이고(정산을 확인하는 pass와 읽기 장애 재시도는 제외), timer tick이 판정 없는 만기를 당기지 않으며, 다른 namespace의 scan 지연이 만기 계산상 0이다. I24가 회귀 시험으로 남는다.
 
 ### 출시 smoke AGED 도구 보강
 

@@ -23,6 +23,7 @@ from memvane.learning.context_learning import global_selector_sweep as sweep
 from memvane.learning.context_learning import global_selector_wake as wake
 from memvane.learning.context_learning import host_inventory
 from memvane.learning.tests.integration.global_tick_fixture import FAILURE, UNREAD, TickFixture, sweeping
+from memvane.learning.tests.integration.global_admission_fixture import Interrupted
 from memvane.runtime.types import WakeRetry
 from tests.support.released_writer import ReleasedWriter
 
@@ -304,21 +305,88 @@ class RenewalHolds(TickFixture):
                 self.handoff()
         self.assertEqual((apply.read_schedule(self.selector)['scheduleSeq'], self.holds()), (sequence + 3, held))
 
-    def test_a_target_the_pass_records_is_looked_at_once_more(self):
-        self.settle_all()  # S24
-        self.scan_due()
+    def _recording(self, *news):
+        """An inventory that finds A unsettled and records it; each look then brings its own ``news``."""
+        left = list(news)
 
         def eligible(**kw):
             sweep.remember_target(self.root, self.project)
             kw['pending_renewals'].add(str(self.root))
+            if left:left.pop(0)()
             return []
-        with patch.object(selector, 'eligible_projects', side_effect=eligible), \
-                patch.object(sweep, '_request', return_value=True):
-            self.assertEqual(self.ticks(), ['no_eligible_projects'] * 2)
-        self.assertEqual(self.due_in(), DAY - 600 + 15)
+        return patch.object(selector, 'eligible_projects', side_effect=eligible)
+
+    def _rewrite_targets(self, change):
+        state = sweep.sweep_state(self.selector)
+        apply.put_private(self.selector / sweep.SWEEP_NAME, {**state, 'targets': change(state['targets'])})
+
+    def test_a_target_the_pass_records_waits_the_day(self):
+        self.settle_all()
+        self.scan_due()
+        with self._recording(), patch.object(sweep, '_request', return_value=True):  # S24
+            self.assertEqual(self.ticks(), ['no_eligible_projects'])
+            self.assertEqual(self.due_in(), DAY - 600)
+            self.assertEqual(self.ticks(95, 900), [])
+            self.assertEqual(self.ticks(4, 900), ['no_eligible_projects'])
+
+    def test_the_real_inventory_records_its_target_and_waits_the_day(self):
+        self.settle_all()  # S24 through the product's own inventory, judgement and record.
+        self.scan_due()
+        decision = {'projectRoot': str(self.project)}
+        with patch.object(read, '_verified_namespace', side_effect=ValueError('project_scope_renewal_pending')), \
+                patch.object(selector_maintenance, '_selected_route', return_value=decision), \
+                patch.object(default_enrollment, 'bound', return_value=True), \
+                patch.object(sweep, 'renewal_state', return_value=sweep.PENDING), \
+                patch.object(sweep, 'request_block', return_value='fixture'):
+            self.assertEqual(self.ticks(), ['no_eligible_projects'])
+            self.assertEqual(sweep.sweep_state(self.selector)['targets'], [[str(self.root), str(self.project)]])
+            self.assertEqual(self.ticks(95, 900), [])
+
+    def test_a_renewal_that_settles_around_the_record(self):
+        # S40: settled between the look and the record. The sweep that drops the target decides what comes next.
+        for swept, later in (('after', ['no_new_gold']), ('during', [])):
+            with self.subTest(sweep=swept):
+                self.settle_all() if swept == 'after' else self.watch()
+                self.scan_due()
+                news = [lambda: self._rewrite_targets(lambda _rows: [])] if swept == 'during' else []
+                with self._recording(*news), patch.object(sweep, '_request', return_value=True):
+                    self.assertEqual(self.ticks(1), ['no_eligible_projects'])
+                with patch.object(sweep, '_request', return_value=False):
+                    self.assertEqual(self.ticks(), later)
+                    # Dropped before the pass ended, the list never changed: the day's own pass reads the gold.
+                    self.assertEqual(self.ticks(97, 900), [] if later else ['no_new_gold'])
+                self.assertEqual((self.due_in(), len(self.train_calls)), (None, 1))
+
+    def test_other_news_beside_a_recorded_target_opens_the_next_pass(self):
+        self.settle_all()
+        for name, news in (
+                ('gold', lambda: apply.write_schedule(self.selector, next_check=self.now, input_digest='b' * 64)),  # S41
+                ('gone', lambda: self._rewrite_targets(lambda rows: [row for row in rows if row[0] != '/old'])),  # S42
+                ('unjudged', lambda: self._rewrite_targets(lambda rows: [*rows, ['/new', '/new']]))):  # S42
+            with self.subTest(news=name), self._recording(news), patch.object(sweep, '_request', return_value=True):
+                self.watch('/old')
+                self.scan_due()
+                self.assertEqual(self.ticks(), ['no_eligible_projects'] * 2)
+
+    def test_a_stop_after_recording_a_target_looks_once_more(self):
+        self.settle_all()  # S43
+        self.scan_due()
+
+        def stop():
+            raise Interrupted()
+        with self._recording(stop), patch.object(sweep, '_request', return_value=True):
+            with self.assertRaises(Interrupted):
+                self.ticks(1)
+            self.assertEqual(self.holds(), [])
+            self.advance(300)  # The queue takes the stopped wake back.
+            self.assertEqual(self.ticks(), ['no_eligible_projects'])
+            self.assertEqual(self.ticks(95, 900), [])
+
+    def test_an_unrecorded_target_is_retried(self):
+        self.settle_all()  # S23: unrecorded, nothing would release a day's hold.
         fd = os.open(self.selector / 'namespace-sweep.lock', os.O_RDWR | os.O_CREAT, 0o600)
         self.addCleanup(os.close, fd)
-        fcntl.flock(fd, fcntl.LOCK_EX)  # S23: unrecorded, nothing would release a day's hold.
+        fcntl.flock(fd, fcntl.LOCK_EX)
         with self.assertRaisesRegex(ResourceDeferred, 'global_inventory_unverified'):
             sweep.remember_target(self.root.with_name('other'), self.project)
 

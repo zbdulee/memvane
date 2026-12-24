@@ -82,7 +82,7 @@
  "memvane/learning/tests/globalrecovery/test_global_admission_released_1117.py": 154.8,
  "memvane/learning/tests/globalrecovery/test_global_selector_cursor_1118.py": 186.3,
  "memvane/learning/tests/globalrecovery/test_renewal_scan_settlement_1118.py": 8.4,
- "memvane/learning/tests/globalsettle/test_global_selector_settle_1119.py": 358,
+ "memvane/learning/tests/globalsettle/test_global_selector_settle_1119.py": 396,
  "memvane/learning/tests/globalsettle/test_selector_renewal_ticks_1119.py": 147,
  "memvane/learning/tests/globalwake/test_global_admission_handoff_1117.py": 139.6,
  "memvane/learning/tests/globalwake/test_global_admission_ledger_1117.py": 51.7,

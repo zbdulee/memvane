@@ -110,10 +110,22 @@ def _job_key(job_id):
 def evidence(groot, schedule):
     """What releases a hold early: a new gold generation or a change in the unsettled renewals."""
     from memvane.kernel.memvane_version import plugin_version
+    return [schedule.get('inputDigest'), rules.sha256_json([plugin_version(), watched(groot)])]
+
+
+def watched(groot):
     from .global_selector_hint import sweep_state
-    try:targets = sorted(sweep_state(groot).get('targets') or ())
-    except (OSError, ValueError):targets = None
-    return [schedule.get('inputDigest'), rules.sha256_json([plugin_version(), targets])]
+    try:return sorted(sweep_state(groot).get('targets') or ())
+    except (OSError, ValueError):return None
+
+
+def _own_records(groot, scan):
+    """The pass's evidence, with the targets it judged unsettled itself: recording them is no news to it."""
+    from memvane.kernel.memvane_version import plugin_version
+    before, now = scan.get('watched'), watched(groot)
+    if before is None or now is None or any(row not in now for row in before):return scan['evidence']
+    if any(row not in before and row[0] not in scan['pending_renewals'] for row in now):return scan['evidence']
+    return [scan['evidence'][0], rules.sha256_json([plugin_version(), now])]
 
 
 def _renewing(groot):
@@ -273,6 +285,7 @@ def settle_pass(groot, now, *, family, floor=0, registration=False, scan=None):
             db.execute('BEGIN IMMEDIATE')  # A handoff's release comes before this read or after the hold.
             schedule = owner._read_schedule(groot, strict=True) or {}
             if scan is not None:
+                scan = {**scan, 'evidence': _own_records(groot, scan)}
                 db.execute('INSERT OR REPLACE INTO global_wake_holds VALUES (?,?,0,0)', (SCANNED, scan['evidence'][1]))
             view = (now, family, journal, schedule.get('nextCheckAtEpoch'), evidence(groot, schedule))
             settled, due = _hold_due(groot, db, view, schedule, floor=floor, registration=registration, scan=scan)

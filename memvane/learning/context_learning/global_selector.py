@@ -647,7 +647,7 @@ def run_cycle(*, home=None, now=None, force_check=False, trainer_factory=None,
             return {'status': 'busy'}
         floor, schedule = 0, _read_schedule(groot) or {}
         scan = {'preserve': None, 'pending_renewals': set(), 'seq': schedule.get('scheduleSeq', 0),
-                'evidence': wake.evidence(groot, schedule), 'progress': _progress(groot)}
+                'watched': wake.watched(groot), 'evidence': wake.evidence(groot, schedule), 'progress': _progress(groot)}
         try:
             result = _execute_cycle_locked(
                 groot, home=home, now=now, scan=scan, live_clock=live_clock, force_check=force_check,
