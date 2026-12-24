@@ -11,84 +11,18 @@ import sys
 import time
 from unittest.mock import patch
 
-from memvane.wiki.compile.tests.release_tags import archived_tag
+from memvane.wiki.compile.tests.ledger_fixture import LedgerFixture
 from memvane.wiki.pipeline import api as pipeline, image_history as images, publish
 from memvane.wiki.verify import api as verify
 from memvane.wiki.workspace import api as workspace
-from tests.support.case import FixtureCase
 from tests.support.engines_fake import FakeEngines
-from tests.support.project import make_project
-from tests.support.settings_fake import expanded
 
 
-TAG = 'v1.1.17'
-TAG_SHA = '037b2200b3e5545566695227d04b1f52f2dbf7a8'
-REPO = Path(__file__).resolve().parents[5]
-SEED = Path(__file__).resolve().parents[1] / 'tagged_image_history.py'
 PASS = {'verdict': 'pass', 'claims': [{'claim': 'Decision', 'supported': True, 'sourcePath': 'decision.md',
                                      'quote': 'The source records the decision.'}], 'reasons': []}
 
 
-class WikiLedgerHistory(FixtureCase):
-    def setUp(self):
-        super().setUp()
-        self.start_project('project')
-
-    def start_project(self, name):
-        self.project = make_project(self.home, dirname=name, git=False)
-        self.root = self.project.root.resolve()
-        self.wiki = self.project.wiki.resolve()
-        self.config = expanded(self.project, compile={'semanticDedup': {'enabled': False}})
-        self.raw = self.project.write_note('decision.md', 'The source records the decision.')
-        self.rev = self.project.revision(self.raw)
-
-    def seed(self, name, mode, *, released=True):
-        if not released:
-            from memvane.wiki.compile.tests.tagged_image_history import run
-            return run(self.root, name, self.rev, mode, self.config)
-        command, options = self.writer_process(name, mode, released=released)
-        result = subprocess.run(command, **options, capture_output=True, text=True, timeout=30)
-        self.assertEqual(result.returncode, 41 if mode == 'interrupt' else 0, result.stderr)
-        return None if mode == 'interrupt' else json.loads(result.stdout.splitlines()[-1])
-
-    def writer_process(self, name, mode, *, released=True):
-        if released:
-            actual = subprocess.check_output(['git', 'rev-parse', TAG + '^{commit}'], cwd=REPO, text=True).strip()
-            self.assertEqual(actual, TAG_SHA)
-        bundle = archived_tag(REPO, self.tmp, TAG) if released else REPO
-        env = {**os.environ, 'PYTHONPATH': os.pathsep.join((str(bundle), str(REPO)))}
-        command = [sys.executable, '-B', str(SEED), str(bundle), str(self.root), name,
-                   json.dumps(self.rev), mode, json.dumps(self.config)]
-        return command, {'cwd': bundle, 'env': env}
-
-    def stop_writer(self, name, mode, released):
-        command, options = self.writer_process(name, mode, released=released)
-        result = subprocess.run(command, **options, capture_output=True, timeout=30)
-        self.assertEqual(result.returncode, 41, result.stderr)
-
-    def convert_history(self):
-        with pipeline.open_pipeline(self.root) as store:
-            return store.convert_image_history(self.wiki.relative_to(self.root).as_posix())
-
-    def history_complete(self):
-        with pipeline.open_pipeline(self.root, readonly=True) as store:
-            return store.image_history_complete()
-
-    def path(self, name):
-        return self.wiki / f'concepts/{name}.md'
-
-    def target(self, name):
-        return self.path(name).relative_to(self.root).as_posix()
-
-    def outcome(self, name):
-        key = self.target(name)
-        sha = hashlib.sha256(self.path(name).read_bytes()).hexdigest()
-        return verify.match_verify_outcome(verify.verify_outcome_index(self.root, target_paths=[key]), key, sha, [self.rev],
-                                           source_hash=self.rev['sha256'])
-
-    def run_verify(self):
-        return verify.run(self.root, self.config, self.config['compile'])
-
+class WikiLedgerHistory(LedgerFixture):
     def test_wiki_ledger_review_history_h01_h02_h16(self):
         self.seed('open', 'review', released=False)
         self.seed('disabled', 'disabled', released=False)
@@ -295,11 +229,11 @@ class WikiLedgerHistory(FixtureCase):
             ('paid-slots-exhausted', ('interrupt', 'interrupt', 'stall'), 2, 'dropped', 1),
             ('refund-other-engine', ('unavailable', 'interrupt-codex', stop, stop), 1, 'dropped', 1),
             ('refund-only', ('refund', stop, stop, stop), 0, 'dropped', 0),
-            ('returned-error', ('returned-error', 'returned-error', 'stall'), 0, 'dropped', 0),
-            ('same-engine-error', ('interrupt', 'returned-error', 'stall'), 1, 'dropped', 1),
-            ('same-engine-invalid', ('interrupt', 'invalid'), 1, 'dropped', 1),
-            ('done-invalid', ('interrupt', 'invalid-codex'), 1, 'done', 1),
-            ('returned-verdict', ('interrupt', 'settle'), 1, 'done', 0),
+            ('returned-error', ('returned-error', 'returned-error', 'stall'), 2, 'dropped', 0),
+            ('same-engine-error', ('interrupt', 'returned-error', 'stall'), 2, 'dropped', 1),
+            ('same-engine-invalid', ('interrupt', 'invalid'), 2, 'dropped', 1),
+            ('done-invalid', ('interrupt', 'invalid-codex'), 2, 'done', 1),
+            ('returned-verdict', ('interrupt', 'settle'), 2, 'done', 0),
             ('open-claim', ('interrupt', 'interrupt'), 2, 'claimed', 0),
         )
         for released in (True, False):

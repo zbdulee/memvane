@@ -125,19 +125,19 @@ Known limitations:
   applies. See [ROADMAP](ROADMAP.md#전역-selector-일정의-남은-경계).
 - A Hermes profile `config.yaml` that is a symbolic link is refused, and
   generation uses the Hermes default model.
-- A review job resumed after an engine environment change has no cap on
-  paid re-entries when its claim keeps dying.
-- Some closed reviews share a settlement reason across different causes. A
-  review whose receipts terminal retention (`TERMINAL_RETENTION_NS`) removed
-  and a transport-ended review of a 1.1.17 job can both close as
-  `review_no_unreturned_entry`, which means no unreturned entry was found,
-  not that none happened.
+- One card revision can take up to 4 paid review calls per engine when the
+  verifier CLI environment keeps changing and calls keep failing, and up to
+  16 when transport failures are mixed in. The count starts again after a
+  manual review, after a missing card returns, and after retention removes
+  the closed review jobs (`TERMINAL_RETENTION_NS`). A review resumed by an
+  environment change under 1.1.18 can add one more resumed review after the
+  update.
+- `review_no_unreturned_entry` means no unreturned entry was found in the
+  remaining records, not that none happened. A review with no job row left
+  (`TERMINAL_RETENTION_NS`) closes as `review_evidence_missing`.
 - Retained card-life transition and lineage rows accumulate with no pruning,
   and an old life's receipts stay unsettled while a new life at the same path
   is alive.
-- A SQLite error while reporting a busy ledger is not handled, and an
-  exception in `queue_recovered_reviews` skips that pass's supersession
-  settlement.
 
 ## After the release
 

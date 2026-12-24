@@ -29,7 +29,7 @@ from typing import Callable, Iterable
 from memvane.kernel import cooldown as kernel_cooldown
 from memvane.wiki.pipeline.decisions import supersession_proof_key
 from memvane.wiki.pipeline.image_history import LINEAGE, TRANSITION, UPGRADE_CURSOR
-from memvane.wiki.pipeline.review_recovery import RECOVERY
+from memvane.wiki.pipeline.review_recovery import RECOVERY, wait_superseded
 from memvane.wiki.pipeline.review_reload import revisions_digest_of, verdict_row_from_job, write_review_suppression
 from memvane.wiki.pipeline.types import (AUDIT_KINDS, AUDIT_RETENTION, CAPACITY_ANSWER_KIND,
                                          GENERATIONS_PER_CARD, PAID_ATTEMPT_KIND, PERMANENT_DELETION_KIND,
@@ -88,6 +88,11 @@ def _has_newer_settled_review(cur, target: str, created_ns: int, job_id: str,
     return False
 
 
+def _is_spent_wait(cur, row, proof, verdict):
+    return bool(verdict.get('engineEnvironment') and verdict.get('verdict') is None
+                and wait_superseded(cur, row, proof))
+
+
 def _promote_pruned_verify_verdicts(cur, job_ids: list[str], now_ns: int) -> None:
     """Migrate revision-proven review verdicts to durable ``verify_verdict`` before 30d pruning."""
     if not job_ids:
@@ -109,7 +114,7 @@ def _promote_pruned_verify_verdicts(cur, job_ids: list[str], now_ns: int) -> Non
         except ValueError:
             continue
         promoted = verdict_row_from_job(target, row['state'], row['reason'], payload)
-        if promoted is None:
+        if promoted is None or _is_spent_wait(cur, row, *promoted):
             continue
         proof, verdict_row = promoted
         identity = (target, proof, verdict_row.get('publishOrigin'))
@@ -547,7 +552,8 @@ def _obsolete_progress(store, item, cutoff, project_root, wiki_root, source_root
             return False
         table = 'compile_jobs' if match[1] == 'compile' else 'verify_jobs'
         record = store._conn.execute(f'SELECT state FROM {table} WHERE job_id=?', (match[2],)).fetchone()
-        return record is None or record['state'] in TERMINAL_JOB_STATES
+        # A closed review is judged by its receipts, so they live as long as its row.
+        return record is None or (match[1] == 'compile' and record['state'] in TERMINAL_JOB_STATES)
     if kind not in (VERIFY_PROOF_KIND, SUPERSESSION_PROOF_KIND) or project_root is None:
         return False
     try:

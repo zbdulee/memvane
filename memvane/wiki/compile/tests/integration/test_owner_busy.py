@@ -3,16 +3,19 @@ from contextlib import redirect_stdout
 import io
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from memvane.diagnostics import api as diagnostics
 from memvane.kernel.resource_deferred import ResourceDeferred
 from memvane.runtime import api as runtime
-from memvane.wiki.compile import selected_execution as execution, wiki_compile_worker as worker
+from memvane.wiki.compile import ledger_upgrade, selected_execution as execution, wiki_compile_worker as worker
 from memvane.wiki.intake import api as intake
+from memvane.wiki.pipeline import api as pipeline
 from memvane.wiki.workspace import api as workspace
 from tests.support.case import FixtureCase
 from tests.support.queue_files import pending_text, replace_queue
@@ -111,3 +114,45 @@ class OwnerBusy(FixtureCase):
                 worker._main_locked(SimpleNamespace(json=True, flush_all=True), self.root, {}, {}, queue, None)
         self.assertEqual(pending_text(queue), before)
         self.assertEqual(claimed_jobs(queue), [])
+
+    def busy_report(self):
+        output = io.StringIO()
+        with redirect_stdout(output):
+            worker._print_busy_report(self.root)
+        return json.loads(output.getvalue())
+
+    def test_x01_a_busy_report_survives_an_unreadable_ledger(self):
+        retry = {'processed': 0, 'remaining': 0, 'busy': True, 'wakeAfterSeconds': worker.RUN_LOCK_BUSY_RETRY_SECS}
+        with patch.object(worker, '_unsettled_refreshes', side_effect=sqlite3.OperationalError('locked')):
+            self.assertEqual(self.busy_report(), retry)
+        database = pipeline.pipeline_db_path(self.root)
+        database.write_bytes(b'not a database' * 512)
+        before = database.read_bytes()
+        self.assertEqual(self.busy_report(), retry)
+        self.assertEqual(database.read_bytes(), before)
+
+    def test_x02_x03_x04_one_failed_step_leaves_the_others_and_one_event(self):
+        steps = ('run', 'recover', 'settle')
+        for failing in steps:
+            calls = []
+
+            def step(name, answer=None):
+                def run(*_args, **_kwargs):
+                    calls.append(name)
+                    if name == failing:
+                        raise sqlite3.OperationalError('locked')
+                    return answer
+                return run
+
+            reviewed = {'processed': 2, 'remaining': 0, 'reviewRecoveryPending': True}
+            with self.subTest(failing=failing), \
+                    patch.object(worker.wiki_verify, 'run', step('run', reviewed)), \
+                    patch.object(ledger_upgrade, 'queue_recovered_reviews', step('recover')), \
+                    patch.object(worker.supersession, 'settle', step('settle')), \
+                    patch.object(diagnostics, 'emit') as emit:
+                report = worker._run_verify_pass(self.root, {}, {})
+                self.assertEqual(calls, ['run', 'settle'] if failing == 'run' else list(steps))
+                self.assertEqual([(call.args[0], call.kwargs['reason']) for call in emit.call_args_list],
+                                 [('compile.verify_pass', 'OperationalError')])
+                self.assertEqual((report.get('processed'), report.get('remaining')),
+                                 {'run': (None, None), 'recover': (2, 1), 'settle': (2, 0)}[failing])

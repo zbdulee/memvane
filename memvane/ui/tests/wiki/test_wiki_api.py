@@ -11,6 +11,7 @@ import hashlib
 import os
 from pathlib import Path
 import tempfile
+import time
 from unittest import mock
 
 from memvane.registry import api as registry
@@ -388,6 +389,20 @@ class WikiApiTests(WikiFixtureCase):
         halted_card = next(c for c in view['cards'] if c['rel'] == 'concepts/halted.md')
         self.assertEqual((halted_card['verifyJobState'], halted_card['verifyJobReason']),
                          ('dropped', 'requeue_exhausted'))
+
+        # The settled reason keeps the card in the same bucket, also after the job row expires.
+        from memvane.wiki.pipeline.types import DAY_NS
+
+        for expired in (False, True):
+            if expired:
+                with pipeline.open_pipeline(root) as store:
+                    store.prune_terminal(time.time_ns() + 31 * DAY_NS)
+            self.assertEqual(verify.reconcile_unreviewed(root, cfg)['queued'], 0)
+            view = self.list(status='generated')
+            self.assertEqual((view['generatedSummary']['haltedJobs'], view['generatedSummary']['reverifyEligible']),
+                             (1, 0))
+            card = next(c for c in view['cards'] if c['rel'] == 'concepts/halted.md')
+            self.assertEqual(card['verifyResult'], 'review_no_unreturned_entry')
 
     def test_wiki_list_separates_completed_retirement_receipts_from_archive_only_copies(self):
         import json

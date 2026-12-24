@@ -1679,6 +1679,11 @@
       "layer": "domain",
       "pinned": false
     },
+    "memvane/wiki/compile/verify_steps.py": {
+      "context": "wiki/compile",
+      "layer": "adapter",
+      "pinned": false
+    },
     "memvane/wiki/compile/wiki_compile.py": {
       "context": "wiki/compile",
       "layer": "adapter",
