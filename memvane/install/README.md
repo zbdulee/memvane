@@ -48,9 +48,11 @@ resident service가 소유한 유지보수에서 원래 프로젝트의 직접 �
 
 파일 합계 상한은 512 MiB다. UID 공유 sync owner와 reader·events 잠금 아래 원래 이미지를 봉인하고 이동 전후에 SHA-256을 대조하므로 한 거래가 잠금을 보유하며 읽는 양을 제한한다. 한 resident tick에서 해시·격리·삭제 또는 복원에 들어가는 설치는 최대 한 개다. DB·로그가 상한 안에 들고 arena를 더했을 때 초과하면 arena를 보존한다. 프로젝트 원문·위키, 학습, 공유 런타임·캐시, 기타 파일은 보존한다.
 
+macOS에서는 이름이 사라진 프로젝트의 inode를 부모 폴더의 볼륨에서 조회한다(`/.vol`). 폴더가 다른 위치나 휴지통에 남아 있으면 `project_relocated`로 보존하고 매 회차 다시 조회하며, 폴더가 지워지면 그때부터 24시간을 센다. `ENOENT`가 아닌 조회 오류는 `project_unobservable`로 보존한다. 보호 범위는 설치 상태 폴더와 같은 볼륨 안의 이동이다. Linux에는 이 조회가 없어 같은 부모 안의 이름 변경만 `project_moved`로 보존하고, 다른 부모로 옮긴 폴더는 소실로 센다. 다른 볼륨으로 옮긴 폴더는 새 inode를 받으므로 소실로 센다.
+
 삭제 전에 기존 레지스트리 reconcile이 해당 선택을 `detached/missing`으로 관측해야 한다. 파일을 삭제할 때마다 연결 체크아웃과 다른 설치의 참조를 다시 확인한다. 같은 경로의 이전 설치는 일치하는 설치 증거와 정리 기록이 복원할 수 없는 SQLite 이미지의 부재를 증명하는 경우 공유 참조로 세지 않는다. 다른 설치에 있는 빈 준비 폴더는 기존 install lock을 검사해 진행 중인 작업과 구분한다.
 
-원래 프로젝트나 같은 설치의 연결 체크아웃이 복귀하면 온전한 SQLite 이미지 전체를 복구한다. 구버전 writer가 먼저 만든 로그와 격리 로그가 충돌하면 둘을 보존하고 DB·저널을 복구한다. 필수 이미지가 삭제된 뒤 경로가 돌아오면 추가 삭제를 중단하고 남은 이미지와 정리 의도를 유지한다. 원래 프로젝트의 inode와 기존 경로 레코드가 복구 불가능한 설치의 정리 기록에 일치하면 새 온보딩 계획이 기존 선택 파일의 교체를 포함한다. 새 부팅에서 설치 manifest·디렉터리 inode와 프로젝트 부모가 일치하면 분리된 거래의 장치 번호를 재검증한다. 경로가 다시 없으면 새 관측으로 24시간을 센다.
+원래 프로젝트나 같은 설치의 연결 체크아웃이 복귀하면 온전한 SQLite 이미지 전체를 복구한다. 구버전 writer가 먼저 만든 로그와 격리 로그가 충돌하면 둘을 보존하고 DB·저널을 복구한다. 필수 이미지가 삭제된 뒤 경로가 돌아오면 추가 삭제를 중단하고 남은 이미지와 정리 의도를 유지한다. 폴더의 inode, 선택 파일에 적힌 경로와 route SHA가 복구 불가능한 설치의 정리 기록에 일치하면 새 온보딩 계획이 기존 선택 파일의 교체를 포함한다. 폴더가 옮겨져 현재 경로가 기록과 달라도 받아들인다. 복사본은 inode가 달라 거절한다. 새 부팅에서 설치 manifest·디렉터리 inode와 프로젝트 부모가 일치하면 분리된 거래의 장치 번호를 재검증한다. 경로가 다시 없으면 새 관측으로 24시간을 센다.
 
 `install.api.project_cleanup_status`는 소실 관측, 예약, 보존, 삭제 단계 미완료(`interrupted`)와 영수증이 있는 완료를 읽기 전용으로 노출한다. `vectorCache=removed`는 확인한 세 arena 파일의 제거까지 완료한 영수증을 뜻한다.
 
@@ -70,4 +72,4 @@ plan·prepare·finalize·activate·recover·restore는 모두 `install.api`에 �
 - `build-status`(`index-build-status`)의 `wake`는 빌드 wake의 `state`(`running`·`waiting`·`none`·`unknown`), 연속 실패 수, 우선 여부, 기한까지 남은 초와 앞선 작업의 종류별 수를 담는다. 프로젝트 이름은 담지 않는다. `ready`가 아닌데 `none`이면 `build-rescan`이 wake를 다시 요청한다.
 - `restore`는 활성화 전 설치를 버린다(abandon): journal을 `restored`로 바꾸고 build 포인터와 `build.json`을 지워 새 install id의 `prepare`가 시작되게 한다. 활성화 뒤에는 첫 선택 쓰기 여부와 관계없이 포인터를 거두고, 새 쓰기 뒤의 선택 해제는 `released`를 반환한다. 어느 경우에도 state root·store·journal·ledger는 남고 정리는 사용자 runbook·gc가 맡는다. `build.json`은 마지막에 지우므로, 그 뒤의 재실행은 `restored` journal을 읽고 `changesApplied: 0`을 낸다. 프로젝트 포인터가 더 낮거나 모르는 메이저의 것이면(hook의 `majorMismatch` `other`) `restore`는 state root를 읽지 않고 그 포인터만 지운 뒤(불일치를 가진 파일을 마지막에) `released`를 내고, 다음 plan이 새 온보딩을 시작한다. 더 높은 메이저의 포인터는 지우지 않는다.
 - `recover`(`recover-index-origin`)는 ledger가 있으면 멈춘 활성화나 restore를 끝낸다. ledger가 없으면(finalize 전) journal이 이미 `restored`인 abandon만 마무리하고, 그 밖에는 `initial_build_not_finalized`로 거절한다. 설치를 버리는 것은 승인된 `restore`만 한다.
-- `plan-fresh-wiki`는 프로젝트에 `route.json`·`selection.json`이 있으면 `project_selection_already_exists`로 거절한다. 단 hook이 `legacy`/`foreign_install`로 분류하고 모든 포인터가 이 기계에 state root가 없는 한 1.x 설치를 가리키면, plan은 그 바이트의 sha256을 `replacesForeignPointers`에 담고 `prepare`가 빌드 등록이 성공한 뒤 route, marker 순으로 지우고 그다음 빌드 wake를 요청한다. 등록이 거절되면 포인터 파일은 그대로 남는다. 이 기계에 있는 설치나 다른 메이저를 가리키는 포인터는 지우지 않는다. 두 파일 사이에서 멈추면 다시 plan한 뒤 `prepare`한다.
+- `plan-fresh-wiki`는 프로젝트에 `route.json`·`selection.json`이 있으면 `project_selection_already_exists`로 거절한다. 단 hook이 `legacy`/`foreign_install`로 분류하고 모든 포인터가 이 기계에 state root가 없는 한 1.x 설치를 가리키면, plan은 그 바이트의 sha256을 `replacesForeignPointers`에 담고 `prepare`가 빌드 등록이 성공한 뒤 route, marker 순으로 지우고 그다음 빌드 wake를 요청한다. 등록이 거절되면 포인터 파일은 그대로 남는다. 이 기계에 있는 설치는 위 정리 기록이 색인의 삭제를 증명할 때만 같은 방식으로 교체한다. 그 밖에 이 기계에 있는 설치나 다른 메이저를 가리키는 포인터는 지우지 않는다. 두 파일 사이에서 멈추면 다시 plan한 뒤 `prepare`한다.

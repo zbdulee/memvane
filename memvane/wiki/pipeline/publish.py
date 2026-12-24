@@ -16,6 +16,7 @@ import time
 import uuid
 
 from memvane.kernel.atomic_rename import fsync_dir, rename_exchange, rename_noreplace
+from memvane.kernel.paths import make_folder
 from memvane.wiki.pipeline.store import _ensure_compile_dir, open_pipeline
 from memvane.wiki.pipeline.types import (
     EXCHANGE_UNSUPPORTED,
@@ -116,8 +117,8 @@ def _card_locks(project_root: Path):
             os.close(card_fd)
 
 
-def _write_temp(target: Path, temp_name: str, payload: bytes, mode: int = 0o600) -> tuple[Path, int, str]:
-    target.parent.mkdir(parents=True, exist_ok=True)
+def _write_temp(root: Path, wiki: Path, target: Path, temp_name: str, payload: bytes, mode: int) -> tuple[Path, int, str]:
+    make_folder(root if root in wiki.parents else wiki, target.parent)  # A wiki may lie outside the project.
     temp_path = target.with_name(temp_name)
     flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, 'O_NOFOLLOW', 0)
     fd = os.open(temp_path, flags, 0o600)
@@ -353,7 +354,7 @@ def publish_card(project_root: Path | str, wiki_root: Path | str, target_path: P
             mode = stat.S_IMODE(target.lstat().st_mode)
         except FileNotFoundError:
             pass
-    temp_path, temp_ino, temp_sha = _write_temp(target, temp_name, payload, mode)
+    temp_path, temp_ino, temp_sha = _write_temp(root, wiki, target, temp_name, payload, mode)
 
     with open_pipeline(root) as store:
         store.begin_publish_txn(

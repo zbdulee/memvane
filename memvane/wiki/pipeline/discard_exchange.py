@@ -316,7 +316,7 @@ class DiscardExchangeMixin(DiscardRecoveryMixin):
             live_ino = _sha256_file(target)[0]
             mode = stat.S_IMODE(target.lstat().st_mode)
             temp_name = _temp_name_for(job_id)
-            temp_path, temp_ino, _ = _write_temp(target, temp_name, payload, mode)
+            temp_path, temp_ino, _ = _write_temp(root, wiki, target, temp_name, payload, mode)
             prepared = {
                 'state': 'prepared', 'targetPath': target_path, 'rel': rel, 'jobId': job_id,
                 'tempName': temp_name, 'tempIno': temp_ino, 'targetSha': target_sha,

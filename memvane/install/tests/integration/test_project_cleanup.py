@@ -9,7 +9,7 @@ from unittest.mock import patch
 from memvane.diagnostics import api as diagnostics
 from memvane.install import api as install_api
 from memvane.install import project_cleanup, project_cleanup_files
-from memvane.install.tests.support import InstallCase
+from memvane.install.tests.cleanup_support import ProjectCleanupCase
 from memvane.install.types import InstallBlocked
 from memvane.journal import api as journal
 from memvane.registry import api as registry
@@ -20,35 +20,7 @@ from tests.support.fake_provider import REVIEW_SHA
 from tests.support.project import make_project
 
 
-class ProjectCleanup(InstallCase):
-    def setUp(self):
-        super().setUp()
-        self.installation = build_install(self, self.fixture)
-        self.state = self.installation.state
-        registry.after_setup('activate-index-origin', str(self.project), str(self.state),
-                             {'status': 'selected', 'phase': 'selected'})
-        self.assertTrue(any(row['installId'] == self.installation.install_id for row in
-                            registry.snapshot(reconcile=False)['rows']))
-        self.wall = 1_800_000_000
-        self.tick = 3_600
-        self.boot = 'a' * 32
-        self.owner = project_cleanup.Maintenance(clock=lambda: (self.boot, self.wall, self.tick))
-
-    def pass_after(self, seconds=0, *, wall_seconds=None):
-        self.tick += seconds
-        self.wall += seconds if wall_seconds is None else wall_seconds
-        self.owner.run()
-        answer = install_api.project_cleanup_status()
-        self.assertEqual(answer['status'], 'ok')
-        self.assertEqual(len(answer['installs']), 1)
-        return answer['installs'][0]
-
-    def miss(self):
-        shutil.rmtree(self.project)
-        self.assertEqual(self.pass_after()['state'], 'observing')
-        self.assertEqual(self.pass_after(59)['state'], 'observing')
-        self.assertEqual(self.pass_after(1)['state'], 'scheduled')
-
+class ProjectCleanup(ProjectCleanupCase):
     def write_arena(self):
         cache = self.state / vectorcache.DIRECTORY
         route = json.loads((self.state / 'route.json').read_bytes())
@@ -142,16 +114,8 @@ class ProjectCleanup(InstallCase):
             with self.assertRaises(project_cleanup_files.Hold):
                 project_cleanup_files.read_file(fd, 'vector-cache/current.json')
 
-    def interrupt_rename(self, selected):
-        rename = project_cleanup.rename_noreplace
-
-        def interrupted(fd, source, target, **options):
-            rename(fd, source, target, **options)
-            if source == selected:
-                raise OSError(errno.EIO, 'synthetic interruption')
-        return interrupted
-
     def test_return_after_journal_unlink_reports_interrupted_and_keeps_remaining_images(self):
+        self.without_inode_lookup()
         parked = self.tmp / 'parked-after-purge'
         self.project.rename(parked)
         self.pass_after()
@@ -182,6 +146,7 @@ class ProjectCleanup(InstallCase):
         self.assertEqual(self.pass_after(86_400)['state'], 'completed')
 
     def test_returned_original_project_can_select_a_new_install_after_cleanup(self):
+        self.without_inode_lookup()
         parked = self.tmp / 'parked-until-complete'
         self.project.rename(parked)
         self.pass_after()
@@ -198,6 +163,7 @@ class ProjectCleanup(InstallCase):
         self.assertTrue((self.project / 'notes.md').exists())
 
     def test_regenerated_log_and_staged_log_do_not_block_intact_data_rollback(self):
+        self.without_inode_lookup()
         diagnostics.emit('sync.profile', state_root=self.state)
         previous = (self.state / 'events.jsonl').read_bytes()
         parked = self.tmp / 'parked-log-collision'
@@ -217,6 +183,7 @@ class ProjectCleanup(InstallCase):
         self.assertEqual(kept.read_bytes(), previous)
 
     def test_boot_device_renumber_with_same_inodes_keeps_staged_rollback_possible(self):
+        self.without_inode_lookup()
         cache = self.write_arena()
         parked = self.tmp / 'parked-boot'
         self.project.rename(parked)
@@ -397,6 +364,7 @@ class ProjectCleanup(InstallCase):
         self.assertEqual(self.pass_after(120), done)
 
     def test_original_project_returns_before_purge_and_the_staged_files_return(self):
+        self.without_inode_lookup()
         parked = self.tmp / 'parked'
         self.project.rename(parked)
         self.assertEqual(self.pass_after()['state'], 'observing')
