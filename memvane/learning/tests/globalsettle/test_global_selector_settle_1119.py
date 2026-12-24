@@ -368,6 +368,28 @@ class RenewalHolds(TickFixture):
                 self.scan_due()
                 self.assertEqual(self.ticks(), ['no_eligible_projects'] * 2)
 
+    def test_what_changed_before_the_record_is_not_the_passs_own(self):
+        self.settle_all()  # S48: the evidence is no digest of the list the pass started from.
+        version, read_evidence, started = ['1.1.19'], wake.evidence, []
+
+        def upgraded():
+            version[0] = '1.1.20'
+
+        def dropped(groot, schedule):
+            if self.passes and self.passes[-1] == 'raised' and not started:
+                started.append(self._rewrite_targets(lambda _rows: []))
+            return read_evidence(groot, schedule)
+        for name, news, evidence in (('version', [upgraded], read_evidence), ('gone between the reads', [], dropped)):
+            with self.subTest(change=name), patch.object(memvane_version, 'plugin_version', side_effect=lambda: version[0]), \
+                    patch.object(wake, 'evidence', side_effect=evidence), self._recording(*news), \
+                    patch.object(sweep, '_request', return_value=True):
+                with selector._db(self.selector) as db:db.execute('DELETE FROM global_wake_holds')
+                self.watch(self.root)  # The pass finds it unsettled, and records it again once it is gone.
+                self.scan_due()
+                self.assertEqual(self.ticks(1), ['no_eligible_projects'])
+                self.assertEqual(self.holds(), [])
+                self.assertEqual(self.ticks(1), ['no_eligible_projects'])
+
     def test_a_stop_after_recording_a_target_looks_once_more(self):
         self.settle_all()  # S43
         self.scan_due()
@@ -390,14 +412,102 @@ class RenewalHolds(TickFixture):
         with self.assertRaisesRegex(ResourceDeferred, 'global_inventory_unverified'):
             sweep.remember_target(self.root.with_name('other'), self.project)
 
-    def test_an_unreadable_retry_waits_beside_its_scan(self):
-        root = self.retrying_job()  # S31
-        (_, before), = self.calls('SELECT attempts,retry_at FROM global_jobs')
+    def _stopped_retry(self, hours=3):
+        """S31: a failed job of A whose retry is ``hours`` ahead beside a due scan, A unsettled: the row it keeps."""
+        root = self.retrying_job()
+        with selector._db(self.selector) as db:
+            db.execute('UPDATE global_jobs SET retry_at=?', (self.now + hours * 3600,))
         self.watch(root)
+        row = self.calls('SELECT attempts,failures,retry_at,reason,updated_at FROM global_jobs')
+        with self.unsettled(root), patch.object(sweep, '_request', return_value=True):
+            self.assertEqual(self.ticks(1), ['no_eligible_projects'])
+        return root, row
+
+    def test_an_unreadable_retry_waits_the_day_with_its_scan(self):
+        root, row = self._stopped_retry()
+        self.assertEqual(self.due_in(), DAY - 15)
+        with self.unsettled(root), patch.object(sweep, '_request', return_value=True):
+            for quiet in (96, 95, 95):
+                self.assertEqual(self.ticks(quiet, 900), [])
+                self.assertEqual(self.ticks(1, 900), ['no_eligible_projects'])
+        self.assertEqual(self.calls('SELECT attempts,failures,retry_at,reason,updated_at FROM global_jobs'), row)
+        self.assertEqual(self.train_calls, [])
+
+    def test_a_settled_renewal_gives_the_retry_its_own_due_back(self):
+        _, row = self._stopped_retry()  # S44
+        self.advance(3600 - 15)
+        with patch.object(sweep, '_request', return_value=False):  # The sweep drops the target.
+            self.assertEqual(self.ticks(8, 900), [])
+            self.assertEqual(self.due_in(), row[0][2] - self.now)
+            self.assertEqual((self.ticks(1), len(self.train_calls)), (['applied'], 1))
+
+    def test_a_renewal_settled_after_the_retry_trains_at_once(self):
+        self._stopped_retry()  # S44: two more failures still make the third, which blocks.
+        self.advance(6 * 3600)
+        with patch.object(sweep, '_request', return_value=False):
+            self.assertEqual(self.ticks(1, trainer_factory=self.failing()), ['failed'])
+            self.assertEqual(self.ledger()[0][1:], ('retry_failed', 2, 2))
+            self.advance(rules.CHECK_INTERVAL_SECONDS)
+            self.assertEqual(self.ticks(1, trainer_factory=self.failing()), ['failed'])
+        self.assertEqual((self.ledger()[0][1:], len(self.train_calls)), (('blocked', 3, 3), 2))
+
+    def _stopped_block(self):
+        root = self.retrying_job()  # S47: 12 hours of the block's day are left.
+        rearm = self.now + DAY / 2
+        with selector._db(self.selector) as db:
+            db.execute("UPDATE global_jobs SET status='blocked',failures=3,attempts=3,retry_at=?,updated_at=?",
+                       (rearm, rearm - rules.REARM_SECONDS))
+        self.watch(root)
+        return root
+
+    def test_a_stopped_block_opens_no_pass_at_its_rearm(self):
+        root = self._stopped_block()
+        with self.unsettled(root), patch.object(sweep, '_request', return_value=True):
+            self.assertEqual(self.ticks(96, 900), ['no_eligible_projects'])
+        self.assertEqual((self.ledger()[0][1:], self.train_calls), (('blocked', 3, 3), []))
+
+    def test_a_stopped_block_still_rearms_a_day_after_its_third_failure(self):
+        root = self._stopped_block()
+        with self.unsettled(root), patch.object(sweep, '_request', return_value=True):
+            self.assertEqual(self.ticks(24, 900), ['no_eligible_projects'])
+        with patch.object(sweep, '_request', return_value=False):
+            self.ticks(24, 900)
+            self.assertEqual((self.ledger()[0][1:], self.train_calls), (('blocked', 3, 3), []))
+            self.assertEqual(self.ticks(1), ['applied'])
+        self.assertEqual((self.ledger()[0][1:3], len(self.train_calls)), (('applied', 4), 1))
+
+    def test_new_gold_opens_a_pass_beside_a_stopped_retry(self):
+        root, row = self._stopped_retry()  # S45
+        apply.write_schedule(self.selector, next_check=self.now, input_digest='b' * 64)
         with self.unsettled(root), patch.object(sweep, '_request', return_value=True):
             self.assertEqual(self.ticks(), ['no_eligible_projects'])
-        self.assertEqual((self.calls('SELECT attempts,retry_at FROM global_jobs'), self.due_in()),
-                         ([(1, before)], before - self.now))
+            self.assertEqual(self.due_in(), DAY - 600)
+        self.assertEqual(self.calls('SELECT attempts,failures,retry_at,reason,updated_at FROM global_jobs'), row)
+
+    def test_only_a_job_whose_own_contributor_is_unsettled_waits_for_it(self):
+        # S46: a retry of a readable job keeps its due whatever it waits for, also behind A's journal.
+        job_id, root = self.release_job(self.now, FAILURE), str(self.root)
+        states = [('retry_failed', 'trainer_failed'), ('deferred_resource', 'cpu_pressure'),
+                  ('deferred_priority', 'learning_deferred_inference'), ('deferred_recovery', 'io'),
+                  ('trained', wake.REVOKED)]
+        journal = {'cycle_id': 'global-' + 'c' * 20, 'phase': 'prepared', 'apply_id': 'x',
+                   'source_refs': [{'namespaceRoot': '/a'}]}
+        for (status, reason), pending, opened in itertools.product(states, ('/a', root), (None, journal)):
+            with self.subTest(status=status, pending=pending, journal=opened is not None):
+                with selector._db(self.selector) as db:
+                    db.execute('DELETE FROM global_wake_holds')
+                    db.execute('UPDATE global_jobs SET status=?,reason=?,retry_at=?', (status, reason, self.now + 600))
+                self.watch('/a', root)
+                self.scan_due()
+                schedule = apply.read_schedule(self.selector)
+                scan = {'pending_renewals': {pending}, 'evidence': wake.evidence(self.selector, schedule),
+                        'watched': wake.watched(self.selector), 'seq': schedule['scheduleSeq'], 'floor': 0,
+                        'unread': False, 'progressed': False}
+                with patch.object(wake, '_open_journal', return_value=opened):
+                    wake.settle_pass(self.selector, self.now, family=None, scan=scan)
+                held = self.holds('job:' + job_id)
+                self.assertEqual([row[1] for row in held], [DAY] if pending == root else [])
+                self.assertEqual(self.calls('SELECT retry_at FROM global_jobs'), [(self.now + 600,)])
 
     def test_the_display_rows_change_no_due(self):
         self.release_job(self.now, FAILURE)

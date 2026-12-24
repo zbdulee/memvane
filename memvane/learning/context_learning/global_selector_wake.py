@@ -122,10 +122,11 @@ def watched(groot):
 def _own_records(groot, scan):
     """The pass's evidence, with the targets it judged unsettled itself: recording them is no news to it."""
     from memvane.kernel.memvane_version import plugin_version
-    before, now = scan.get('watched'), watched(groot)
+    before, now, version = scan.get('watched'), watched(groot), plugin_version()
     if before is None or now is None or any(row not in now for row in before):return scan['evidence']
+    if scan['evidence'][1] != rules.sha256_json([version, before]):return scan['evidence']  # Changed under the pass.
     if any(row not in before and row[0] not in scan['pending_renewals'] for row in now):return scan['evidence']
-    return [scan['evidence'][0], rules.sha256_json([plugin_version(), now])]
+    return [scan['evidence'][0], rules.sha256_json([version, now])]
 
 
 def _renewing(groot):
@@ -298,7 +299,7 @@ def _hold_due(groot, db, view, schedule, *, floor, registration, scan):
     """Hold each obligation due now, in due order: ``(settled, next due)``; unsettled asks for the hint."""
     now, _family, journal, _scan_due, seen = view
     while True:
-        found = min(_owed_db(groot, db, *view), default=None)
+        found = min(_owed(groot, db, view, scan, held=not _next_differs(scan, schedule, seen)), default=None)
         if found is None:return True, None
         if found[0] > now or _next_differs(scan, schedule, seen):return True, found[0]
         is_scan = found[1] == SCAN
@@ -310,6 +311,26 @@ def _hold_due(groot, db, view, schedule, *, floor, registration, scan):
             return False, None
         else:
             _hold(db, journal, found, now, max(floor, scan['floor'] if scan and is_scan else 0))
+
+
+def _owed(groot, db, view, scan, *, held):
+    """What the ledger owes, once each job a renewal alone stops (``held``) waits the day with the scan.
+
+    Its own due opens a pass that skips it: the hold lies over ``retry_at`` and ends with the renewal or new gold.
+    """
+    now, _family, journal, _scan_due, _seen = view
+    while True:
+        rows = _owed_db(groot, db, *view)
+        stopped = next((row for row in rows if held and row[0] < now + RENEWAL_HOLD_SECONDS
+                        and _stopped(db, row[1], scan)), None)
+        if stopped is None:return rows
+        _hold(db, journal, stopped, now, RENEWAL_HOLD_SECONDS, RENEWAL)
+
+
+def _stopped(db, key, scan):
+    """Whether a contributor of the job itself is unsettled: no pass classifies, trains or closes it until then."""
+    row = _job_row(db, key[4:]) if scan and key != SCAN else None
+    return row is not None and any(ref.get('namespaceRoot') in scan['pending_renewals'] for ref in job_refs(row[2]) or ())
 
 
 def _next_differs(scan, schedule, seen):
