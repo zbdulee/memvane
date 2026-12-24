@@ -549,7 +549,10 @@ def _resume_pending_commit(groot: Path, policy: dict, load_verifier, fault, now:
 
 
 def apply_held_by_renewal(groot, home, cycle_id, pending_renewals):
-    """Whether another batch owns the single apply slot while its renewal is unresolved."""
+    """Whether another batch owns the single apply slot: its renewal is unresolved, or its switch is committed.
+
+    Only a pass that rechecks a committed switch's own contributors may finish it.
+    """
     journal = wake._open_journal(groot)
     if journal is None or journal['cycle_id'] == cycle_id:return False
     roots = _namespace_roots(journal.get('source_refs'))
@@ -561,7 +564,7 @@ def apply_held_by_renewal(groot, home, cycle_id, pending_renewals):
     # Renewal can start while the current batch trains, after the inventory scan.
     for root in sorted(roots):
         _inspect_open_contributor(parent / Path(root).name, family, None, pending_renewals)
-    return bool(roots.intersection(pending_renewals))
+    return bool(roots.intersection(pending_renewals)) or apply_mod.read_pointer(groot) == ptr
 
 
 def apply_trained(groot, home, scan, anchor, cycle_id, artifact, trained_sha, trained_at,

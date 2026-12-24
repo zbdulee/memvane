@@ -1,5 +1,5 @@
 """No tick repeats a pass without an outside change, and new evidence releases what a pass held (1.1.19)."""
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import fcntl
 import itertools
 import json
@@ -469,9 +469,9 @@ class OtherObligations(TickFixture):
                 self.assertEqual((opened, len(self.train_calls) - trained), ((1, later), 0))
                 self.assertEqual((apply.read_journal(self.selector)['phase'], self.ledger()[0][1]), end)
 
-    def test_a_scan_hold_keeps_the_hold_of_an_open_journal_without_an_open_job(self):
-        # S38: a renewal settles between the two contributor checks of a pass, twice, while the other
-        # contributor is gone: the pass closes the job and leaves its committed switch open.
+    @contextmanager
+    def _settling_beside_a_gone_contributor(self):
+        """A committed switch of A and B, B gone: A's renewal settles between the two contributor checks of a pass."""
         self.add_second_project()
         self.capture_b()
         self.assertEqual(self.run_project(self.proj_b.root)['teacher']['outcomes'], ['gold'])
@@ -485,12 +485,19 @@ class OtherObligations(TickFixture):
                 renewed.add(len(self.passes))
                 raise read.NamespaceRenewalPending('renewing')
             return inspect(root, **kw)
+        with patch.object(sweep, '_request', return_value=True), \
+                patch.object(selector, '_inspect_namespace', side_effect=settles_after_one_look):
+            yield
+
+    def test_a_scan_hold_keeps_the_hold_of_an_open_journal_without_an_open_job(self):
+        # S38: a renewal settles between the two contributor checks of a pass, twice, while the other
+        # contributor is gone: the pass closes the job and leaves its committed switch open.
+        with self._settling_beside_a_gone_contributor():
+            self.offer()
+            self.dispatch()
+            self.advance(rules.CHECK_INTERVAL_SECONDS)
+            self.ticks(1, resource_probe=lambda _: self.pressure())
         with patch.object(sweep, '_request', return_value=True):
-            with patch.object(selector, '_inspect_namespace', side_effect=settles_after_one_look):
-                self.offer()
-                self.dispatch()
-                self.advance(rules.CHECK_INTERVAL_SECONDS)
-                self.ticks(1, resource_probe=lambda _: self.pressure())
             self.assertEqual((self.passes, [row[1] for row in self.ledger()]),
                              (['global_contributor_unverified', 'deferred_resource'], ['superseded']))
             self.assertNotIn(apply.read_journal(self.selector)['phase'], ('activated', 'rejected'))
@@ -502,6 +509,27 @@ class OtherObligations(TickFixture):
             self.advance(DAY)
             self.ticks(4)
         self.assertEqual((apply.read_journal(self.selector)['phase'], self.ledger()[0][1]), ('rejected', 'blocked'))
+
+    def test_a_new_batch_never_finishes_another_batchs_committed_switch(self):
+        # S39: S38 whose second pass trains. That batch is A's alone and says nothing about B, which is gone.
+        with self._settling_beside_a_gone_contributor():
+            self.offer()
+            self.dispatch()
+            self.advance(rules.CHECK_INTERVAL_SECONDS)
+            self.ticks(1)
+            self.assertEqual((self.passes, len(self.train_calls)), (['global_contributor_unverified', 'apply_deferred'], 1))
+            journal, (mixed, own) = apply.read_journal(self.selector), self.ledger()
+            self.assertEqual((journal['cycle_id'], mixed[1], own[1]), (mixed[0], 'superseded', 'trained'))
+            self.assertTrue(recovery.apply_held_by_renewal(self.selector, None, own[0], set()))
+            with patch.object(apply, 'read_pointer', return_value=journal['old_pointer']):  # Not switched yet.
+                self.assertFalse(recovery.apply_held_by_renewal(self.selector, None, own[0], set()))
+        # The switch's own contributors roll it back, then the trained batch applies without training again.
+        with patch.object(sweep, '_request', return_value=True):
+            self.ticks(40)
+        self.assertEqual([row[1] for row in self.ledger()], ['blocked', 'applied'])
+        self.assertEqual((len(self.train_calls), self.passes[2:]), (1, ['apply_blocked', 'applied']))
+        self.assertEqual(self.calls('SELECT DISTINCT project_root FROM global_consumption'), [(str(self.project),)])
+        self.assertEqual(apply.read_pointer(self.selector)['application']['id'], apply.read_journal(self.selector)['apply_id'])
 
     def test_a_job_settled_without_the_inventory_leaves_the_scan_retrying(self):
         self.release_receipt()  # S27
