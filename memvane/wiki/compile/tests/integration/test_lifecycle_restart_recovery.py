@@ -131,7 +131,7 @@ class LifecycleRestartRecovery(FixtureCase):
             self.assertTrue(cards[0].exists())
 
             # Pass 2: resident timer/restart pulls due wake automatically (ZERO new user trigger).
-            self.assertTrue(queue.pull_first('laya-compile', str(root)))
+            self.assertEqual(queue.offer('laya-compile', str(root), pull_due=True), 'queued')
             with mock.patch.object(workspace, 'request_sync', return_value=True), \
                     mock.patch.object(runtime, 'request', side_effect=fixture_request):
                 run_worker_drain()

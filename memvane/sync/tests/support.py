@@ -13,6 +13,8 @@ from __future__ import annotations
 from contextlib import contextmanager
 import hashlib
 import json
+import time
+from types import SimpleNamespace
 from unittest import mock
 
 from memvane.sync import product_sync_worker as worker
@@ -29,10 +31,24 @@ def sha(raw):
     return hashlib.sha256(raw).hexdigest()
 
 
+def ingest_at_most(cards):
+    """End each ingest inside the block after ``cards`` cards, as its time limit would."""
+    from memvane.sync import view_ingest
+    real = view_ingest.ingest_members
+
+    def limited(*args, **kwargs):
+        asked = []
+
+        def monotonic():
+            asked.append(1)
+            return time.monotonic() if len(asked) <= cards else float('inf')
+        with mock.patch.object(view_ingest, 'time', SimpleNamespace(monotonic=monotonic)):
+            return real(*args, **kwargs)
+    return mock.patch.object(view_ingest, 'ingest_members', side_effect=limited)
+
+
 class Coordinator:
     """A runtime coordinator recording provider lanes; ``refuse`` defers every lane."""
-
-    root = None
 
     def __init__(self, refuse=None, on_activity=None):
         self.refuse, self.on_activity, self.lanes, self.active = refuse, on_activity, [], False

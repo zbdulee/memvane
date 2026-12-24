@@ -14,7 +14,6 @@ from contextvars import ContextVar
 import hashlib
 from pathlib import Path
 import re
-import sqlite3
 import time
 import uuid
 
@@ -144,66 +143,6 @@ def _embed_with_budget(provider, body, path):
     if _large_initial_document(body):
         return provider.embed_document_chunks(body, path, timeout=270)
     return provider.embed_document_chunks(body, path)
-
-
-# An initial build is small and bounded, but it takes the same per-user sync
-# owner as every selected sync. A selected sync yields to another project's
-# initial build only while that build is retrying and its last attempt ended
-# normally deferred on a busy owner, recently. A build whose last attempt
-# raised (the record then keeps its earlier reason and adds
-# ``lastAttemptReason``), a build failing for any other reason, or an old
-# record no wake retries never holds a long sync back.
-INITIAL_BUILD_YIELD_PHASES = ('registered', 'building')
-INITIAL_BUILD_YIELD_RECENT_SECONDS = 600
-
-
-def _owner_blocked(progress, now_ns):
-    attempted = progress.get('lastAttemptNs')
-    return (progress.get('state') == 'deferred' and progress.get('reason') == 'owner_busy'
-            and progress.get('lastAttemptClass') == 'other'
-            and 'lastAttemptReason' not in progress
-            and type(attempted) is int
-            and 0 <= now_ns - attempted <= INITIAL_BUILD_YIELD_RECENT_SECONDS * 1_000_000_000)
-
-
-def _initial_build_waiting(controller, project):
-    """Another project's initial build is waiting and blocked on the owner.
-
-    On True the waiting build's existing wake is pulled before every due row
-    (never re-created), so the yielded owner goes to it rather than to
-    whichever row is due next. Selected syncs only, between rounds: initial
-    builds never yield to each other.
-    """
-    from memvane.install import api as initial_build
-    from memvane.runtime.api import wake_queue as WakeQueue
-    try:
-        queue = WakeQueue(controller.root)
-        rows = queue.pending()
-    except (OSError, ValueError, sqlite3.Error):
-        # Only an optimization: an unreadable queue never defers the sync.
-        return False
-    now_ns = time.time_ns()
-    waiting = []
-    for row in rows:
-        target = row.get('target')
-        if (row.get('kind') != 'laya-sync' or row.get('status') != 'pending' or
-                not isinstance(target, str) or not target or target == str(project)):
-            continue
-        try:
-            record = initial_build.build_lookup(target)
-        except Exception:  # An unreadable pointer is no reason to yield.
-            continue
-        if not isinstance(record, dict) or record.get('phase') not in INITIAL_BUILD_YIELD_PHASES:
-            continue
-        progress = record.get('progress')
-        if isinstance(progress, dict) and _owner_blocked(progress, now_ns):
-            waiting.append(target)
-    for target in waiting:
-        try:
-            queue.pull_first('laya-sync', target)
-        except (OSError, ValueError, sqlite3.Error):
-            pass
-    return bool(waiting)
 
 
 def _selected_service(decision, manifest, admit, start_service):
@@ -343,7 +282,8 @@ def _run_cold_build(decision, *, coordinator=None, report=None,
                         raise IndexContractError('schema3_store_changed')
                     result = _publish_schema3_view(store, writer, decision, proof,
                         info['worktree_id'], info['worktree_binding'],
-                        time.monotonic() + SCHEMA3_PASS_SECONDS, {}, vectors, window=True)
+                        time.monotonic() + SCHEMA3_PASS_SECONDS, {}, vectors, window=True,
+                        cold_build=True)
                 finally:
                     store.close()
             complete = (result.get('state') in ('indexed', 'unchanged')
@@ -936,7 +876,7 @@ def _staged_vector_result(store, writer, proof, marks, handle, baseline, vectors
 
 
 def _publish_schema3_view(store, writer, decision, proof, worktree_id, binding, deadline, marks,
-                          vectors=None, *, raw_scan=None, window=False):
+                          vectors=None, *, raw_scan=None, window=False, cold_build=False):
     """One view's pass: ingest changed cards and recheck observed source revisions.
 
     ``binding`` is the main worktree's journal-recorded binding (None for a
@@ -950,6 +890,9 @@ def _publish_schema3_view(store, writer, decision, proof, worktree_id, binding, 
     generation; otherwise the lexical generation is published and the
     result's ``vector`` names why the vectors wait. An unchanged lexical head
     gets its vector generation from the same manifest.
+
+    ``cold_build`` is the project's first index (``_run_cold_build``): time
+    alone bounds its ingest, and a pass with cards left reports its backlog.
     """
     from memvane.store import api as v
     from memvane.store.api import regular as _regular
@@ -993,8 +936,9 @@ def _publish_schema3_view(store, writer, decision, proof, worktree_id, binding, 
         if same_observation and not (cards.changed or cards.removed or cards.excluded):
             return _fill_unchanged_view(store, writer, decision, proof, marks, handle, head, baseline,
                                          cards, observed, skipped, vectors, deadline, window=window)
-        return _publish_changed_view(store, writer, decision, proof, worktree_id, marks, handle, head,
-                                     baseline, cards, observed, skipped, vectors, deadline, window=window)
+        result = _publish_changed_view(store, writer, decision, proof, worktree_id, marks, handle, head, baseline,
+                                       cards, observed, skipped, vectors, deadline, window=window, cold_build=cold_build)
+        return _with_backlog(result, handle, cold) if cold_build else result
     except store_types.BlobStoreError as exc:
         if exc.reason in SCHEMA3_BINDING_REASONS or exc.reason == 'stage_skip_policy_changed':
             return {'state': 'deferred', 'reason': 'schema3_binding_changed',
@@ -1047,19 +991,46 @@ def _fill_unchanged_view(store, writer, decision, proof, marks, handle, head, ba
             'provenance': provenance, 'ingestProgress': {'done': len(cards.paths), 'total': len(cards.paths)}}
 
 
+def _with_backlog(result, handle, cold):
+    """``result`` with the cards a first-index pass left and the work they belong to, for the wake queue.
+
+    The view names the install and the branch. Another branch, or a rescan of
+    an index that already has a head, is other work with its own backlog.
+    """
+    if not result.get('pending'):
+        return result
+    return {**result, 'backlog': result['pending'],
+            'backlogOf': ('first_' if cold else 'rescan_') + handle.view_id}
+
+
+def _ingest_pass(store, worktree_id, decision, scan, baseline, cards, deadline, cold_build):
+    """``ingest_members`` within this pass's limits, then the deadline to prepare and publish by.
+
+    A first index has no card limit: it ingests for one pass length less the
+    publish reserve counted from here, however long the scan took, and then
+    gets a whole pass length to prepare and publish.
+    """
+    from memvane.sync.view_ingest import ingest_members
+    limit = SCHEMA3_MAX_INGEST
+    if cold_build:
+        limit, deadline = len(cards.paths), time.monotonic() + SCHEMA3_PASS_SECONDS
+    counted = ingest_members(store, worktree_id, decision, scan, baseline, cards, limit=limit,
+                             deadline=deadline - SCHEMA3_PUBLISH_RESERVE)
+    return (*counted, time.monotonic() + SCHEMA3_PASS_SECONDS if cold_build else deadline)
+
+
 def _publish_changed_view(store, writer, decision, proof, worktree_id, marks, handle, head, baseline,
-                          cards, observed, skipped, vectors, deadline, *, window):
+                          cards, observed, skipped, vectors, deadline, *, window, cold_build=False):
     """Ingest and stage this view before publishing its eligible generations."""
-    from memvane.sync.view_ingest import ingest_members, manifest_sources
+    from memvane.sync.view_ingest import manifest_sources
 
     cold = head['gen_id'] is None
     profile = vectors.get('profile')
     # First store write of this pass: the journal fence comes first.
     _mark_schema3_write(writer, proof, marks)
     scan = {'id': uuid.uuid4().hex, 'observed_ns': time.time_ns()}
-    members, pending, ingested, held = ingest_members(
-        store, worktree_id, decision, scan, baseline, cards, limit=SCHEMA3_MAX_INGEST,
-        deadline=deadline - SCHEMA3_PUBLISH_RESERVE)
+    members, pending, ingested, held, deadline = _ingest_pass(
+        store, worktree_id, decision, scan, baseline, cards, deadline, cold_build)
     if pending and not ingested and not cards.removed and not cards.excluded:
         return {'state': 'deferred', 'reason': 'schema3_pass_budget', 'storeFormat': 'schema3'}
     provenance = _consume_compile_intents(store, writer, proof, marks, decision, handle, members, cards.current)
@@ -1232,12 +1203,8 @@ SCHEMA3_PROVIDER_DEFECTS = frozenset(('provider_manifest_invalid', 'selected_pro
                                       'worker_runtime_files_invalid', 'worker_provider_unapproved'))
 
 
-def _schema3_vector_context(decision, proof, lane, *, coordinator, report, start_service,
-                            yield_to_builds=True):
+def _schema3_vector_context(decision, proof, lane, *, coordinator, report, start_service):
     """Per-pass vector state: the install provider's spec and a lazily admitted provider.
-
-    ``yield_to_builds`` is False for an initial build's own pass: only a
-    selected sync yields its provider calls to a waiting initial build.
 
     ``acquire()`` takes the provider lane (``controller.activity``) and the
     warm service on first use and keeps both in ``lane`` until the pass
@@ -1298,12 +1265,6 @@ def _schema3_vector_context(decision, proof, lane, *, coordinator, report, start
             raise
 
         def call(method, *args):
-            # At each provider-call boundary, as the v6 capacity path does
-            # between rounds: another project's initial build waiting on the
-            # owner this pass holds. Sets already committed stay (a pass that
-            # added some reports progress and is re-offered).
-            if yield_to_builds and _initial_build_waiting(controller, Path(decision['projectRoot'])):
-                raise ResourceDeferred('laya_sync_yield_priority')
             context['calls'] += 1
             try:
                 return method(*args)

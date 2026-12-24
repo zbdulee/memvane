@@ -25,24 +25,25 @@ def wake_queue(root=None, *, wall=None):
     args = (root,) if root is not None else ()
     return implementation(*args, **({'wall': wall} if wall is not None else {}))
 
-def runtime_main(argv, *, execute, on_drop=None, on_stall=None, reconcile=None, recovery_pending=None):
+def runtime_main(argv, *, execute, on_drop=None, on_stall=None, initial_build=None, reconcile=None,
+                 recovery_pending=None):
     if argv == ['wake-resources-readonly']:
         from memvane.runtime.resource_report import wake_resources
         execute(wake_resources())
         return 0
     from memvane.runtime.runtime_work import main as implementation
     given = {key: value for key, value, default in (
-        ('on_drop', on_drop, None), ('on_stall', on_stall, None), ('reconcile', reconcile, None),
-        ('recovery_pending', recovery_pending, None)) if value is not default}
+        ('on_drop', on_drop, None), ('on_stall', on_stall, None), ('initial_build', initial_build, None),
+        ('reconcile', reconcile, None), ('recovery_pending', recovery_pending, None)) if value is not default}
     return implementation(argv, execute=execute, **given)
 
 def handler_done(status):
     from memvane.runtime.runtime_wake_policy import handler_done as implementation
     return implementation(status)
 
-def wake_cancel_status(kind, target, *, queue=None):
+def wake_cancel_status(kind, target, *, queue=None, initial_build=None):
     from memvane.runtime.wake_cancel import status as implementation
-    given = {'queue': queue} if queue is not None else {}
+    given = {key: value for key, value in (('queue', queue), ('initial_build', initial_build)) if value is not None}
     return implementation(kind, target, **given)
 
 # Sync owner.

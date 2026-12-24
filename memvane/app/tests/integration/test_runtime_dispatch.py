@@ -231,10 +231,10 @@ class Results(DispatchCase):
                 self.assertEqual(self.failure().code, 'target_result_invalid')
 
     def test_a_deferral_detail_is_fixed_codes_only(self):
-        stdout = json.dumps({'state': 'deferred', 'reason': 'laya_sync_yield_priority',
+        stdout = json.dumps({'state': 'deferred', 'reason': 'wiki_binding_changed',
                              'detail': 'Private Path/x.md'}).encode()
         with self.dispatch_target(), self.child(completed(stdout)):
-            self.assertEqual(self.failure().detail, 'deferred:deferred:laya_sync_yield_priority:_rivate__ath_x.md')
+            self.assertEqual(self.failure().detail, 'deferred:deferred:wiki_binding_changed:_rivate__ath_x.md')
 
     def test_a_preparing_owner_is_an_uncounted_wait(self):
         for reason, code in (('laya_service_preparing', 'target_preparing'),
