@@ -405,7 +405,6 @@ function DashboardTabs(props: {
   rescanMode: RescanMode | null;
   reconcile: () => void;
   refresh: () => void;
-  refreshAfterWikiAction: () => void;
   session: SessionMeta;
   preferences: UiPreferences;
   idle: number | null;
@@ -420,22 +419,6 @@ function DashboardTabs(props: {
     return (
       <OverviewRoute overview={overview} selected={selected} loadError={props.loadError} rescanMode={props.rescanMode}
         readOnly={session.readOnly} onReconcile={props.reconcile} onRefresh={props.refresh} />
-    );
-  }
-  if (tab === 'wiki') {
-    return (
-      <WikiPage
-        selected={selected}
-        refreshToken={props.eventsRefreshToken}
-        readOnly={session.readOnly}
-        loadList={getWikiList}
-        loadCard={getWikiCard}
-        loadSource={getWikiSource}
-        previewRecompile={previewWikiRecompile}
-        applyRecompile={applyWikiRecompile}
-        onRecompiled={props.refreshAfterWikiAction}
-        reverify={{preview: previewWikiReverify, apply: applyWikiReverify, onQueued: props.refreshAfterWikiAction}}
-      />
     );
   }
   if (tab === 'recall') {
@@ -457,6 +440,19 @@ function DashboardTabs(props: {
     );
   }
   return null;
+}
+
+function LoadProblems({error, targetMissing}: {error: string | null; targetMissing: boolean}) {
+  return (
+    <>
+      {error !== null
+        ? <div class="inline-error" role="alert">현황을 불러오지 못했습니다: {safeText(error)}</div>
+        : null}
+      {targetMissing
+        ? <div class="inline-error" role="alert">선택한 대상을 찾지 못했습니다. 전체 현황을 표시합니다.</div>
+        : null}
+    </>
+  );
 }
 
 function Dashboard({session}: {session: SessionMeta}) {
@@ -598,6 +594,50 @@ function Dashboard({session}: {session: SessionMeta}) {
       </div>
     );
   }
+  const overviewLoading = overview === null && loadError === null;
+  const notices = (
+    <>
+      {pickBanner}
+      {drainBanner}
+      <AlertBanner
+        alerts={alerts}
+        snapshot={overview?.snapshot ?? null}
+        sse={sse}
+        onReconcile={manualRescan}
+        rescanMode={rescanMode}
+        rescanNotice={rescanNotice}
+        showStaleNotice={autoRescanFailed && rescanMode !== 'automatic'}
+      />
+      <LoadProblems error={loadError} targetMissing={route.target !== null && overview !== null && selected === null} />
+    </>
+  );
+  if (route.tab === 'wiki') {
+    return (
+      <div class="app-shell app-shell-wiki">
+        {topbar}
+        <WikiPage
+          projects={projects}
+          selected={selected}
+          overviewLoading={overviewLoading}
+          refreshToken={eventsRefreshToken}
+          readOnly={session.readOnly}
+          readOnlyReason={session.readOnlyReason ?? null}
+          onSynced={refresh}
+          onRestored={refresh}
+          loadList={getWikiList}
+          loadCard={getWikiCard}
+          loadSource={getWikiSource}
+          previewRecompile={previewWikiRecompile}
+          applyRecompile={applyWikiRecompile}
+          onRecompiled={refreshAfterWikiAction}
+          reverify={{preview: previewWikiReverify, apply: applyWikiReverify, onQueued: refreshAfterWikiAction}}
+        >
+          {notices}
+        </WikiPage>
+        {drawer}
+      </div>
+    );
+  }
   return (
     <div class="app-shell">
       {topbar}
@@ -609,27 +649,11 @@ function Dashboard({session}: {session: SessionMeta}) {
         readOnlyReason={session.readOnlyReason ?? null}
         onSynced={refresh}
         onRestored={refresh}
-        loading={overview === null && loadError === null}
+        loading={overviewLoading}
       />
       <main class="main-wrap">
         <div class="main-scroll">
-          {pickBanner}
-          {drainBanner}
-          <AlertBanner
-            alerts={alerts}
-            snapshot={overview?.snapshot ?? null}
-            sse={sse}
-            onReconcile={manualRescan}
-            rescanMode={rescanMode}
-            rescanNotice={rescanNotice}
-            showStaleNotice={autoRescanFailed && rescanMode !== 'automatic'}
-          />
-          {loadError !== null
-            ? <div class="inline-error" role="alert">현황을 불러오지 못했습니다: {safeText(loadError)}</div>
-            : null}
-          {route.target !== null && overview !== null && selected === null
-            ? <div class="inline-error" role="alert">선택한 대상을 찾지 못했습니다. 전체 현황을 표시합니다.</div>
-            : null}
+          {notices}
           <DashboardTabs
             tab={route.tab}
             overview={overview}
@@ -638,7 +662,6 @@ function Dashboard({session}: {session: SessionMeta}) {
             rescanMode={rescanMode}
             reconcile={manualRescan}
             refresh={refresh}
-            refreshAfterWikiAction={refreshAfterWikiAction}
             session={session}
             preferences={preferences}
             idle={idle}

@@ -171,19 +171,25 @@ function LatencyBar({timings, totalMs}: {timings: RecallStageTimings; totalMs: n
   });
   const staged = parts.reduce((sum, part) => sum + part.ms, 0);
   const scale = Math.max(staged, totalMs ?? 0);
-  if (parts.length === 0 || scale <= 0) return <span class="muted nowrap">단계 시간 없음</span>;
+  const total = <><span class="muted">전체</span> <strong class="mono">{formatMs(totalMs)}</strong></>;
+  if (parts.length === 0 || scale <= 0) {
+    return <>{total}<div class="cell-sub nowrap">단계 시간 없음</div></>;
+  }
   // Time the stages do not account for (hook start-up, I/O, rendering) as its own segment.
   const rest = totalMs === null ? 0 : totalMs - staged;
   if (rest >= 1) parts.push({id: 'overhead', label: '기타/오버헤드', ms: rest});
   const longest = Math.max(...parts.map(part => part.ms));
   return (
-    <div class="recall-latency">
-      <div class="recall-latency-bar" aria-hidden="true">
-        {parts.map(part => (
-          <span key={part.id} class={part.ms === longest ? 'longest' : undefined} title={`${part.label} ${formatMs(part.ms)}`}
-            ref={styled({width: `${((part.ms / scale) * 100).toFixed(2)}%`})} />
-        ))}
-      </div>
+    <details class="recall-latency">
+      <summary>
+        {total}
+        <span class="recall-latency-bar" aria-hidden="true">
+          {parts.map(part => (
+            <span key={part.id} class={part.ms === longest ? 'longest' : undefined} title={`${part.label} ${formatMs(part.ms)}`}
+              ref={styled({width: `${((part.ms / scale) * 100).toFixed(2)}%`})} />
+          ))}
+        </span>
+      </summary>
       <dl class="recall-latency-legend" aria-label="단계별 소요 시간">
         {parts.map(part => (
           <div key={part.id} class={part.ms === longest ? 'longest' : undefined}>
@@ -192,7 +198,7 @@ function LatencyBar({timings, totalMs}: {timings: RecallStageTimings; totalMs: n
           </div>
         ))}
       </dl>
-    </div>
+    </details>
   );
 }
 
@@ -302,7 +308,6 @@ function TimelineRow({item, onOpenCard}: {item: RecallEventItem; onOpenCard: (pa
         </div>
       </td>
       <td>
-        <div class="recall-latency-total"><span class="muted">전체</span> <strong class="mono">{formatMs(item.totalMs)}</strong></div>
         <LatencyBar timings={item.timings} totalMs={item.totalMs} />
         <SourceDrops timings={item.timings} />
       </td>

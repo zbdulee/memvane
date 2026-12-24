@@ -97,10 +97,6 @@ export function branchText(node: WorktreeNode): string {
   return isDormant(node) ? CHECKOUT_STATE[node.viewState].label : node.branch;
 }
 
-export function dotTone(node: WorktreeNode): Tone {
-  return CHECKOUT_STATE[node.viewState].tone;
-}
-
 /**
  * The rows of `nodes` that show: every non-dormant row, the selected row, and a dormant
  * main that still has a shown worktree (as its group header); with `showDormant`, all.

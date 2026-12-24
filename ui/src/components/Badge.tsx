@@ -1,9 +1,9 @@
 import type {ComponentChildren} from 'preact';
 
 /** Only `red` (failed, over its limit) and `amber` (worth a look) carry a mark and a color. */
-export type Tone = 'green' | 'amber' | 'red' | 'blue' | 'purple' | 'muted';
+export type Tone = 'amber' | 'red' | 'muted';
 
-export function Dot({tone}: {tone: Tone}) {
+function Dot({tone}: {tone: Tone}) {
   if (tone !== 'red' && tone !== 'amber') return null;
   return <span class={`dot ${tone}`} aria-hidden="true">{tone === 'red' ? '●' : '▲'}</span>;
 }

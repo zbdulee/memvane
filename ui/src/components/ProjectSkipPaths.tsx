@@ -116,7 +116,7 @@ function MainSkipPaths(props: SettingsProps) {
     {error && <p class="inline-error" role="alert">{error}</p>}
     <SkipPathsStatus settings={settings} />
     {settings && <>
-      <textarea aria-label="원문 제외 패턴" rows={4} value={lines} disabled={!editable || busy}
+      <textarea class="textarea-code" aria-label="원문 제외 패턴" rows={4} value={lines} disabled={!editable || busy}
         onInput={event => edit(event.currentTarget.value)} />
       {editable && <button class="btn btn-sm" type="button" disabled={busy} onClick={() => void submit()}>
         {preview === null ? '영향 미리보기' : '설정 저장'}

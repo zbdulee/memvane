@@ -80,7 +80,7 @@ interface BadgeInfo {
 function openJobBadge(jobState: string, jobReason: string | null | undefined): BadgeInfo {
   const why = reasonLabel(jobReason);
   if (jobState === 'claimed') {
-    return {tone: 'blue', label: '검수 처리 중', title: '백그라운드 worker가 이 카드를 검수하고 있습니다.'};
+    return {tone: 'muted', label: '검수 처리 중', title: '백그라운드 worker가 이 카드를 검수하고 있습니다.'};
   }
   if (jobState === 'deferred' || (jobState === 'queued' && why !== null)) {
     const suffix = why === null ? '' : ` · ${why}`;
@@ -90,7 +90,7 @@ function openJobBadge(jobState: string, jobReason: string | null | undefined): B
       title: `일시 보류 상태(${why ?? '재시도 대기'})이며 조건이 회복되면 자동으로 재개됩니다.${suffix}`,
     };
   }
-  return {tone: 'blue', label: '검수 대기', title: '위키 원장 검수 대기열에 등록되어 백그라운드 처리를 기다리고 있습니다.'};
+  return {tone: 'muted', label: '검수 대기', title: '위키 원장 검수 대기열에 등록되어 백그라운드 처리를 기다리고 있습니다.'};
 }
 
 function isHaltedVerify(fields: VerifyFields): boolean {
@@ -175,14 +175,14 @@ interface StatusChip {
   title: string;
 }
 
-function generatedChips(summary: WikiGeneratedSummary): StatusChip[] {
+export function generatedChips(summary: WikiGeneratedSummary): StatusChip[] {
   const running = summary.runningJobs ?? 0;
   const queued = summary.queuedJobs ?? 0;
   const deferred = summary.deferredJobs ?? 0;
   const openFallback = running + queued + deferred === 0 ? summary.openJobs : 0;
   const rows: readonly [string, Tone, string, number | undefined, string][] = [
-    ['running', 'blue', '검수 처리 중', running, 'worker가 현재 검수 중인 generated 카드'],
-    ['queued', 'blue', '검수 대기', queued + openFallback, '원장 검수 대기열에 등록된 generated 카드'],
+    ['running', 'muted', '검수 처리 중', running, 'worker가 현재 검수 중인 generated 카드'],
+    ['queued', 'muted', '검수 대기', queued + openFallback, '원장 검수 대기열에 등록된 generated 카드'],
     ['deferred', 'amber', '검수 보류', deferred, '엔진 식힘·일시 오류 등으로 자동 재시도 대기 중인 카드'],
     ['publishHeld', 'muted', '게시 보류', summary.publishHeld, '검수는 통과했으나 검수 중 원문 변경으로 게시가 보류된 정상 상태(원문 복귀 시 무과금 자동 게시)'],
     ['awaiting', 'muted', '큐 등록 전', summary.awaitingQueue, '열린 작업이 없으며 다음 자동 유지보수 주기에서 검수 적격 여부를 확인하는 카드'],
@@ -198,26 +198,6 @@ function generatedChips(summary: WikiGeneratedSummary): StatusChip[] {
   return rows
     .filter((entry): entry is [string, Tone, string, number, string] => (entry[3] ?? 0) > 0)
     .map(([key, tone, label, count, title]) => ({key, tone, label, count, title}));
-}
-
-export function WikiGeneratedStatusBar(props: {summary: WikiGeneratedSummary | undefined}) {
-  const {summary} = props;
-  if (!summary || summary.total === 0) return null;
-  const chips = generatedChips(summary);
-  return (
-    <div class="wiki-status-bar" role="region" aria-label="generated 카드 자동 처리 상태">
-      <div class="cell-badges">
-        <Badge tone="muted" title="현재 체크아웃에 있는 generated 상태 카드 총수">
-          generated {formatCount(summary.total)}건
-        </Badge>
-        {chips.map(item => (
-          <Badge key={item.key} tone={item.tone} title={item.title}>
-            {item.label} {formatCount(item.count)}
-          </Badge>
-        ))}
-      </div>
-    </div>
-  );
 }
 
 // ---------------------------------------------------------------- detail status panel
@@ -304,7 +284,7 @@ function formatOutcomeJobState(state: string | null, reason: string | null): str
   return why === null ? state : `${state} · ${why}`;
 }
 
-function OutcomeRows({outcome}: {outcome: WikiVerifyOutcome | null}) {
+export function OutcomeRows({outcome}: {outcome: WikiVerifyOutcome | null}) {
   if (outcome === null) return null;
   const rows: readonly [string, string][] = [
     ['verdict', outcome.verdict ?? '—'],
@@ -315,28 +295,36 @@ function OutcomeRows({outcome}: {outcome: WikiVerifyOutcome | null}) {
   ];
   return (
     <div class="table-wrap wiki-frontmatter">
-      <table>
+      <table aria-label="검수 기록">
         <tbody>
           {rows.map(([label, value]) => <tr key={label}><th>{label}</th><td class="mono">{safeText(value)}</td></tr>)}
           {outcome.inconclusiveReasonClass ? <tr><th>판정 사유 분류</th><td>{safeText(outcome.inconclusiveReasonClass)}</td></tr> : null}
           {outcome.autoReverifyReason ? <tr><th>자동 재검수</th><td>{safeText(reasonLabel(outcome.autoReverifyReason) ?? outcome.autoReverifyReason)}</td></tr> : null}
-          <tr>
-            <th>reasons</th>
-            <td>{outcome.reasons.length === 0 ? '—' : outcome.reasons.map((reason, index) => <div key={index}>{safeText(reasonLabel(reason) ?? reason)}</div>)}</td>
-          </tr>
         </tbody>
       </table>
     </div>
   );
 }
 
-function outcomeFields(outcome: WikiVerifyOutcome | null): VerifyFields {
+export function outcomeFields(outcome: WikiVerifyOutcome | null): VerifyFields {
   return {
     verdict: outcome?.verdict ?? null,
     result: outcome?.result ?? null,
     jobState: outcome?.jobState ?? null,
     jobReason: outcome?.jobReason ?? null,
   };
+}
+
+function OutcomeReasons({outcome}: {outcome: WikiVerifyOutcome | null}) {
+  if (outcome === null || outcome.reasons.length === 0) return null;
+  return (
+    <div>
+      판정 사유
+      <ul class="md-list">
+        {outcome.reasons.map((reason, index) => <li key={index}>{safeText(reasonLabel(reason) ?? reason)}</li>)}
+      </ul>
+    </div>
+  );
 }
 
 export interface DiscardedRecompileHandlers {
@@ -385,6 +373,7 @@ function DiscardedRecompileBar(props: {
 function DiscardedStatusPanel(props: {
   detail: WikiCardDetail;
   recompile?: DiscardedRecompileHandlers | undefined;
+  lockReason: string | null;
 }) {
   const {detail, recompile} = props;
   const [state, setState] = useState<RecompileState>({kind: 'idle'});
@@ -412,8 +401,8 @@ function DiscardedStatusPanel(props: {
       </div>
       {recompile?.canRecompile
         ? <DiscardedRecompileBar state={state} onRun={() => void runRecompile()} />
-        : null}
-      <OutcomeRows outcome={detail.verifyOutcome} />
+        : <p class="card-sub">{props.lockReason}</p>}
+      <OutcomeReasons outcome={detail.verifyOutcome} />
     </section>
   );
 }
@@ -493,20 +482,20 @@ export function WikiVerifyStatusPanel(props: {
   detail: WikiCardDetail;
   discardedRecompile?: DiscardedRecompileHandlers | undefined;
   legacyReverify?: LegacyReverifyHandlers | undefined;
+  /** Why this checkout offers no recompile or re-verify; null when it does. */
+  lockReason: string | null;
 }) {
   const {detail} = props;
   if (detail.frontmatter.status === 'discarded') {
-    return <DiscardedStatusPanel detail={detail} recompile={props.discardedRecompile} />;
+    return <DiscardedStatusPanel detail={detail} recompile={props.discardedRecompile} lockReason={props.lockReason} />;
   }
   if (detail.frontmatter.status !== 'generated') return null;
   return (
     <section class="wiki-block" aria-label="자동 검수 상태">
-      <div class="wiki-block-label">
-        <WikiVerifyBadge status={detail.frontmatter.status} fields={outcomeFields(detail.verifyOutcome)} />
-      </div>
       <div class="muted">{statusGuidance(detail)}</div>
       {props.legacyReverify ? <LegacyReverifyButton review={props.legacyReverify} /> : null}
-      <OutcomeRows outcome={detail.verifyOutcome} />
+      {detail.legacyReverifyEligible && props.lockReason !== null ? <p class="card-sub">{props.lockReason}</p> : null}
+      <OutcomeReasons outcome={detail.verifyOutcome} />
     </section>
   );
 }

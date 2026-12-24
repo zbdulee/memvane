@@ -217,7 +217,7 @@ flowchart TD
 #### 2) Recall 인스펙터 & 라이브 Query Playground
 - **최근 Recall 타임라인 (`installId` 기준 필터링 + `targetId` worktree 구분)**:
   - `events.jsonl`의 `recall` · `recall.edit` 이벤트 시간 역순 뷰(호스트, 세션 ID, `outcome`/`reason`/`notes`, `semantic` 상태 `complete`/`partial`/`lexical_only`/`provider_absent`, `vectorCoveredMembers`/`vectorEligibleMembers`, `fullCoverage`·`arenaFullCoverage` SLO, `laya_vector_selected_provider_start_failed`, `store_format`, `degraded: worktree|reader_endpoint`, `sessionExcluded`/`sessionState`, `injectedCosine`, `semanticOnlyInjected`).
-  - 단계별 지연 분해 바(`pinMs`, `lexicalMs`, `stillCurrentMs`, `checkoutMs`, `queryEmbeddingMs`, `semanticMs`, `selectorResidentSeconds`)와 SLO 기준선 대비.
+  - 단계별 지연 분해 바(`pinMs`, `lexicalMs`, `stillCurrentMs`, `checkoutMs`, `queryEmbeddingMs`, `semanticMs`, `selectorResidentSeconds`)와 SLO 기준선 대비. 행에는 막대와 총 시간을 보이고 단계별 시간은 펼치면 보인다.
   - 주입된 카드 경로 클릭 시 `Wiki Browser` 탭의 해당 카드로 즉시 이동. 프롬프트는 `sha256`·`chars`만 표시([privacy.md](privacy.md)).
 - **라이브 Query Playground (전용 무오염 `dry_run_recall` 경로, `N-03` 반영)**:
   - 기존 `serve_endpoint_recall` / `query_endpoint`는 중간 lexical/RRF 점수를 버리고(`_fuse_verified_lists`가 `1/rank`로 덮어씀, `ReaderResult` 8슬롯 고정), `_wake_provider`·`ensure_running`·`ensure_service`·전역 `hook_budget._deadline`·`sys.stderr` 출력을 유발하므로 재사용하지 않는다.
