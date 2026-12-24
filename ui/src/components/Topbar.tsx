@@ -58,7 +58,7 @@ function ReadOnlyBadge({session}: {session: SessionMeta | null}) {
     return <span class="topbar-mode" title="설치된 플러그인 캐시가 아닌 개발 체크아웃에서 실행 중">Read-Only (Dev Checkout)</span>;
   }
   if (session.readOnly) {
-    return <span class="topbar-mode" title="쓰기 제어가 잠겨 있습니다 (Runtime 탭에서 변경 가능)">Read-Only</span>;
+    return <span class="topbar-mode" title="변경 기능이 잠겨 있습니다 (이유는 Runtime 탭에서 확인)">Read-Only</span>;
   }
   return null;
 }
@@ -71,9 +71,9 @@ function TopbarUpgradeButton({version, upgrading, onUpgrade}: {version: string |
       class="btn btn-sm btn-primary"
       disabled={upgrading}
       onClick={onUpgrade}
-      title="새로 설치된 번들로 대시보드 서버를 재기동합니다"
+      title="새로 설치된 번들로 대시보드 서버를 다시 시작합니다"
     >
-      {upgrading ? '전환 중…' : `v${safeText(version)} 재기동`}
+      {upgrading ? '전환 중…' : `v${safeText(version)} 재시작`}
     </button>
   );
 }
@@ -95,7 +95,7 @@ function TopbarCommentControls(props: {
         data-ui-comments-chrome="true"
         onClick={props.onTogglePick}
       >
-        {props.picking ? '찍기 취소' : '요소 찍기'}
+        {props.picking ? '선택 취소' : '요소 선택'}
       </button>
       <button
         type="button"

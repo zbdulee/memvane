@@ -72,7 +72,7 @@ function StateBadge({node}: {node: WorktreeNode}) {
   const loss = pathLossDetails(node);
   const cleanup = indexCleanupDetails(node);
   const note = cleanup?.label ?? loss?.retention;
-  const label = node.viewState === 'ready' ? (node.kind === 'main' ? 'main' : 'linked') : (loss?.label ?? info.label);
+  const label = node.viewState === 'ready' ? (node.kind === 'main' ? 'main' : '연결') : (loss?.label ?? info.label);
   return (
     <>
       <Badge tone={info.tone} title={stateTitle(node)}>{label}</Badge>
@@ -151,7 +151,7 @@ function Kpis({scoped, overview}: {scoped: readonly WorktreeNode[]; overview: Ov
         <div class="kpi-value num">{formatCount(nodes.length)}</div>
         <div class="kpi-foot">
           <span>프로젝트 {formatCount(mains.length)}</span>
-          <span>워크트리 {formatCount(worktrees)}</span>
+          <span>worktree {formatCount(worktrees)}</span>
           {dormant > 0 ? <span title={DORMANT_TOGGLE_TITLE}>해제·없음 {formatCount(dormant)}</span> : null}
         </div>
       </div>
@@ -177,7 +177,7 @@ function Kpis({scoped, overview}: {scoped: readonly WorktreeNode[]; overview: Ov
         </div>
       </div>
       <div class="kpi-box">
-        <div class="kpi-label"><span>마지막 wake.sync</span></div>
+        <div class="kpi-label"><span>마지막 색인 게시</span></div>
         <div class="kpi-value">{formatRelative(lastSync)}</div>
         <div class="kpi-foot mono"><span>{formatClock(lastSync)}</span></div>
       </div>
@@ -202,7 +202,7 @@ function CheckoutInstallCells({node, showInstallStats, breaches}: {
   if (!showInstallStats) {
     return (
       <>
-        <td><span class="muted" title="recall 수치는 main checkout과 같은 설치 단위로 집계됩니다">설치 공유</span></td>
+        <td><span class="muted" title="recall 수치는 main checkout과 묶어 설치 단위로 집계합니다">설치 공유</span></td>
         <td><span class="muted" title="SLO는 설치 단위로 판정됩니다">설치 공유</span></td>
       </>
     );
@@ -234,11 +234,11 @@ function CheckoutTable({nodes, selected, tab, sloExceeded}: {
       <table class="checkout-table">
         <thead>
           <tr>
-            <th>프로젝트 / 워크트리</th>
+            <th>프로젝트 / worktree</th>
             <th>호스트</th>
             <th>상태</th>
             <th>위키 카드<Figures values={['verified', 'generated', 'pending']} /></th>
-            <th>마지막 wake.sync</th>
+            <th>마지막 색인 게시</th>
             <th>24h Recall<Figures values={['건수', 'p50', 'p95']} /></th>
             <th>SLO</th>
             <th><span class="sr-only">바로 가기</span></th>
@@ -330,7 +330,7 @@ type ErrorKind = 'all' | 'refused' | 'error';
 
 const ERROR_FILTERS: readonly {id: ErrorKind; label: string; title: string}[] = [
   {id: 'all', label: '전체', title: '모든 오류·거절 이벤트'},
-  {id: 'refused', label: '거절', title: 'recall이 거절·축소된 이벤트(recall*)'},
+  {id: 'refused', label: '거절', title: 'recall이 거절되거나 축소된 이벤트(recall*)'},
   {id: 'error', label: '오류', title: 'recall 밖의 오류 이벤트(색인·위키·런타임 등)'},
 ];
 
@@ -462,7 +462,7 @@ function ErrorList({errors, projectName, totals}: ErrorListProps) {
     return `표시된 최근 오류 중 같은 이벤트 ${formatCount(group.count)}건${suffix}`;
   };
 
-  if (errors.length === 0) return <div class="empty-note">최근 24시간 오류·거부 이벤트가 없습니다.</div>;
+  if (errors.length === 0) return <div class="empty-note">최근 24시간 동안 오류·거절 이벤트가 없습니다.</div>;
   return (
     <>
       <div class="card-actions filter-row">
@@ -598,11 +598,11 @@ export function OverviewPage({overview, selected, tab, rescanMode, readOnly = tr
   return (
     <>
       <Kpis scoped={scoped} overview={overview} />
-      <section class="card" aria-label="프로젝트와 워크트리 현황">
+      <section class="card" aria-label="프로젝트와 worktree 현황">
         <SectionHead
-          title="온보딩 프로젝트 & 연결 Git Worktree 현황"
+          title="온보딩된 프로젝트와 연결 worktree 현황"
           help={<>
-            <p>SLO는 최근 24시간 설치 기준입니다. 기준 초과를 펼치면 해당 지표와 기준을 볼 수 있습니다.</p>
+            <p>SLO는 최근 24시간의 설치 단위 기록으로 판정합니다. 기준 초과를 펼치면 해당 지표와 기준을 볼 수 있습니다.</p>
             {ready ? <ProjectSyncHelp /> : null}
           </>}
         >
@@ -617,7 +617,7 @@ export function OverviewPage({overview, selected, tab, rescanMode, readOnly = tr
           : <CheckoutTable nodes={nodes} selected={selected} tab={tab} sloExceeded={sloExceeded} />}
       </section>
       <section class="card" aria-label="최근 오류">
-        <SectionHead title="최근 오류·거부 이벤트" help={<p>기본은 요약만 보여 주고, 상세 진단은 요청할 때만 불러옵니다.</p>} />
+        <SectionHead title="최근 오류·거절 이벤트" help={<p>기본은 요약만 보여 주고, 상세 진단은 요청할 때만 불러옵니다.</p>} />
         <ErrorCodeGuide observed={errors.map(item => item.reason)} />
         <ErrorList errors={errors} projectName={projectName} totals={totals} />
       </section>

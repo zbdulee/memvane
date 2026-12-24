@@ -554,7 +554,7 @@ export function WikiPage(props: WikiPageProps) {
               <div class="empty-note">
                 {props.overviewLoading
                   ? '불러오는 중…'
-                  : '왼쪽에서 프로젝트 또는 워크트리를 선택하면 그 체크아웃의 위키 카드를 보여 줍니다.'}
+                  : '왼쪽에서 프로젝트나 worktree를 선택하면 그 체크아웃의 위키 카드를 보여 줍니다.'}
               </div>
             </section>
           ) : activeCard === null ? (

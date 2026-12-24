@@ -7,13 +7,13 @@ export type LearningWorkState = WakeState | 'idle' | 'unknown';
 const WORK: Record<LearningWorkState, {label: string; tone: Tone}> = {
   running: {label: '학습 작업 실행 중', tone: 'muted'},
   waiting: {label: '학습 작업 대기', tone: 'muted'},
-  deferred_for_resources: {label: '자원 부족으로 대기', tone: 'amber'},
+  deferred_for_resources: {label: '자원 부족으로 보류', tone: 'amber'},
   idle: {label: '대기열에 학습 작업 없음', tone: 'muted'},
   unknown: {label: '대기열 상태 확인 불가', tone: 'muted'},
 };
 
 const RESULT: Record<SelectorTrainingHistory['status'], string> = {
-  trained: '학습 완료', evaluated: '검증 완료', applied: '적용', failed: '실패', rejected: '미적용',
+  trained: '학습 완료', evaluated: '검증 완료', applied: '적용됨', failed: '실패', rejected: '미적용',
 };
 
 export function SelectorTrainingStatus({state, progress}: {state: LearningWorkState; progress: SelectorTrainingProgress | null}) {
@@ -21,7 +21,7 @@ export function SelectorTrainingStatus({state, progress}: {state: LearningWorkSt
   return (
     <div class="selector-training-status">
       <Badge tone={tone}>{label}</Badge>
-      {state === 'running' && progress === null ? <span class="card-sub">확정된 학습 단계가 아직 없습니다.</span> : null}
+      {state === 'running' && progress === null ? <span class="card-sub">학습 진행률을 아직 확인할 수 없습니다.</span> : null}
       {state === 'running' && progress !== null ? (
         <div class="selector-training-meter">
           <span class="mono">{Math.floor(progress.completedGroups * 100 / progress.totalGroups)}%</span>

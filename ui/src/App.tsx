@@ -550,7 +550,7 @@ function Dashboard({session}: {session: SessionMeta}) {
       () => setDrainNotice('새 버전으로 전환 중입니다. 새로 열린 대시보드 탭을 사용하세요.'),
       () => {
         setUpgrading(false);
-        setDrainNotice(notice => notice ?? '새 탭을 확인하지 못했습니다. 새 버전 번들 디렉터리의 터미널에서 python3 -B entry/run.py ui open --no-open을 실행하세요. SSH에서는 안내된 포트를 포워딩한 뒤 수동 접속 주소를 여세요.');
+        setDrainNotice(notice => notice ?? '새 탭이 열렸는지 확인하지 못했습니다. 터미널에서 새 버전 번들 디렉터리로 이동해 python3 -B entry/run.py ui open --no-open을 실행하세요. SSH로 접속 중이라면 안내된 포트를 포워딩한 뒤 수동 접속 주소를 여세요.');
       },
     );
   }, [route.tab, selected?.targetId]);

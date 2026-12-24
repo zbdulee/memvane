@@ -8,7 +8,7 @@ import {
 test('resource, priority, inventory and training failure have distinct Selector retry labels', () => {
   const statuses = ['deferred_resource', 'deferred_priority', 'deferred_recovery', 'retry_failed'];
   const labels = statuses.map(globalSelectorRetryLabel);
-  assert.deepEqual(labels, ['자원 보류', '우선 작업 대기', '상태 확인 대기', '학습 실패 · 재시도 대기']);
+  assert.deepEqual(labels, ['자원 부족으로 보류', '우선 작업 대기', '상태 확인 대기', '학습 실패 · 재시도 대기']);
   assert.equal(new Set(labels).size, 4);
   assert.deepEqual(['applied', 'blocked', 'superseded', undefined].map(globalSelectorRetryLabel),
                    [undefined, undefined, undefined, undefined]);

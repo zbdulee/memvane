@@ -189,7 +189,7 @@ flowchart TD
 - **좌측 사이드바 (`S1-sidebar-tree`, 오르카 스타일 프로젝트·워크트리 트리)**:
   - 최상단 고정 항목: **`All Projects` (전체 현황판)**
   - 검색 필터 입력(프로젝트명/워크트리/브랜치).
-  - **온보딩된 프로젝트 그룹(`main` checkout 단위)** → 프로젝트 이름과 함께 **현재 체크아웃의 git 브랜치명**을 2행 서브라인으로 명시한다(`main` checkout도 작업 중 다른 브랜치나 detached HEAD로 전환될 수 있으므로 고정 라벨로 가정하지 않는다). 그룹을 펼치면 하위 **연결 git worktree 목록**(디렉터리/표시명, **현재 git 브랜치명**, 정상이 아닌 체크아웃 상태)이 트리 노드로 표시된다. 노드에는 정상이 아닌 체크아웃 상태(`viewState`)만 기호와 글자로 적는다(준비 중·확인 불가·알 수 없음은 황색 `▲`, 증명 실패·경로 없음·충돌은 적색 `●`, 해제됨·이동됨은 무채색 글자). 정상 노드에는 기호가 없다. SLO는 Overview의 SLO 칸에만 있다. Wiki 탭에서는 이 자리에 프로젝트 선택과 카드 목록이 온다. 경로 없음·해제됨·이동됨·충돌 행은 기본으로 숨기고 "해제·없는 체크아웃 n개 보기" 토글(Overview와 공용, localStorage 저장)로 펼친다. 토글 툴팁은 경로 없음 main이 최초 소실 뒤 24시간과 60초 이상 떨어진 관측 2회를 거쳐 등록 해제되고 전용 색인은 별도 확인(연결 체크아웃·다른 설치의 참조와 증거 확인)을 통과하면 자동 정리된다고 적는다(숫자는 `memvane/registry/memvane_registry.py`의 `MISSING_GRACE_SECONDS`·`OBSERVATION_GAP_SECONDS`·`MISSING_OBSERVATIONS`). 선택된 행과 보이는 worktree가 남은 숨김 main은 늘 보인다. 토글이 꺼진 채 검색어가 숨긴 행과만 맞으면 "숨긴 체크아웃에서 n개 일치, 펼치기"를 보인다. 정상·준비 중이 아닌 노드는 선택할 수 없고 툴팁에 상태와 이유 코드를 적는다.
+  - **온보딩된 프로젝트 그룹(`main` checkout 단위)** → 프로젝트 이름과 함께 **현재 체크아웃의 git 브랜치명**을 2행 서브라인으로 명시한다(`main` checkout도 작업 중 다른 브랜치나 detached HEAD로 전환될 수 있으므로 고정 라벨로 가정하지 않는다). 그룹을 펼치면 하위 **연결 git worktree 목록**(디렉터리/표시명, **현재 git 브랜치명**, 정상이 아닌 체크아웃 상태)이 트리 노드로 표시된다. 노드에는 정상이 아닌 체크아웃 상태(`viewState`)만 기호와 글자로 적는다(준비 중·확인 불가·알 수 없음은 황색 `▲`, 연결 확인 실패·경로 없음·충돌은 적색 `●`, 해제됨·이동됨은 무채색 글자). 정상 노드에는 기호가 없다. SLO는 Overview의 SLO 칸에만 있다. Wiki 탭에서는 이 자리에 프로젝트 선택과 카드 목록이 온다. 경로 없음·해제됨·이동됨·충돌 행은 기본으로 숨기고 "해제되었거나 없는 체크아웃 n개 보기" 토글(Overview와 공용, localStorage 저장)로 펼친다. 토글 툴팁은 경로 없음 main이 최초 소실 뒤 24시간과 60초 이상 떨어진 관측 2회를 거쳐 등록 해제되고 전용 색인은 별도 확인(연결 체크아웃·다른 설치의 참조와 증거 확인)을 통과하면 자동 정리된다고 적는다(숫자는 `memvane/registry/memvane_registry.py`의 `MISSING_GRACE_SECONDS`·`OBSERVATION_GAP_SECONDS`·`MISSING_OBSERVATIONS`). 선택된 행과 보이는 worktree가 남은 숨김 main은 늘 보인다. 토글이 꺼진 채 검색어가 숨긴 행과만 맞으면 "숨긴 체크아웃에서 n개 찾음 · 펼치기"를 보인다. 정상·준비 중이 아닌 노드는 선택할 수 없고 툴팁에 상태와 이유 코드를 적는다.
   - *(사용자 피드백 반영)* 미활성·원격 초기 빌드 섹션(`Initial Builds`)은 좌측 사이드바에 별도 고정 항목으로 두지 않는다(로컬에서 진행 중인 초기 빌드가 관측되면 Overview 상단 알림으로만 선택 표시).
   - 사용자가 사이드바에서 `All Projects`, 특정 프로젝트(main), 또는 특정 worktree 노드를 클릭하면 URL hash(`#tab?target=<targetId>`)가 갱신되고, 4개 탭이 해당 컨텍스트에 맞춰 즉시 전환된다.
 - **상단 글로벌 상태바 (`T1-topbar`) & 경고 배너 (`O1-alert-banner`)**:
@@ -229,8 +229,8 @@ flowchart TD
 #### 3) Wiki 카드 브라우저 & 출처 검증 뷰어 (`targetId` 컨텍스트, `N-06` 반영)
 - **소유권 구분 (Main vs Linked Worktree)**:
   - **체크아웃(`targetId`) 단위 읽기**: `.memvane/wiki/*.md`, 원문 파일(`wiki/source`), schema3 view 상태는 선택된 main 또는 worktree 체크아웃 자체의 디렉터리에서 읽는다.
-  - **설치(`installId`) 단위 읽기**: `.memvane/compile/wiki-pipeline.sqlite3`·`edit-inbox.jsonl`, `wiki.backfill`, `wiki.card` 이벤트는 main checkout(`installId`)에만 존재하므로([host_response.py](../memvane/host/host_response.py) `_serve_worktree`, [.gitignore](../.gitignore#L17)), worktree 선택 시 화면에 `"Compile·Backfill·위키 원장 기록은 main checkout 기준"`임을 명확히 안내하고 main에서 조회한다. `wiki/pipeline/api.py` read-only 요약 파사드로 `compile_jobs`·`verify_jobs`·`publish_txns`·`refresh_events`·`dedup_pairs` 집계를 조회하며, SQLite 원장이 아직 없는 미이관 1.x 프로젝트에서도 `v1PendingMigration`과 `v1VerifyQueueCount`를 먼저 계산해 1.x 검수 큐 이관 배너를 표시한다.
-- **목록 & 필터**: `verified` / `generated` / 검수·교체 대기(`verify_jobs` · 진행 중 `publish_txns`) / 원문 불일치(`stale`) / `skipPaths` 숨김 / `over_budget`(700토큰 목표 초과) 필터 및 전문 검색. `generated` 카드마다 최신 검수 상태(`검수 대기`·`검수 보류`·`검수 실패`·`원장 불일치`·`검수 이력 없음`)를 함께 표시한다.
+  - **설치(`installId`) 단위 읽기**: `.memvane/compile/wiki-pipeline.sqlite3`·`edit-inbox.jsonl`, `wiki.backfill`, `wiki.card` 이벤트는 main checkout(`installId`)에만 존재하므로([host_response.py](../memvane/host/host_response.py) `_serve_worktree`, [.gitignore](../.gitignore#L17)), worktree 선택 시 화면에 `"Compile·Backfill·위키 원장 기록은 main checkout 기준"`임을 명확히 안내하고 main에서 조회한다. `wiki/pipeline/api.py` read-only 요약 파사드로 `compile_jobs`·`verify_jobs`·`publish_txns`·`refresh_events`·`dedup_pairs` 집계를 조회하며, SQLite 원장이 아직 없는 미이관 1.x 프로젝트에서도 `v1PendingMigration`과 `v1VerifyQueueCount`를 먼저 계산해 1.x 검수 대기열 이관 배너를 표시한다.
+- **목록 & 필터**: `verified` / `generated` / 검수·교체 대기(`verify_jobs` · 진행 중 `publish_txns`) / 원문 불일치(`stale`) / `skipPaths` 숨김 / `over_budget`(700토큰 목표 초과) 필터 및 전문 검색. `generated` 카드마다 최신 검수 상태(`검수 대기`·`검수 보류`·`검수 실패`·`기록 불일치`·`검수 이력 없음`)를 함께 표시한다.
 - **카드 상세 + 원문 나란히 대조 + 수동 검수/재추출 제어**:
   - Frontmatter(`status`, `createdBy`, `sourceRevisions`, `sourceSpans`, `related`, `aliases`), 안전 마크다운 렌더, auto 블록(`<!-- qmd:auto:start -->` ~ `<!-- qmd:auto:end -->`)과 관리 블록 밖 내용 시각 구분, `related` 카드 인라인 링크.
   - `generated` 카드 상세는 최신 `verifyOutcome`(verdict, result, jobState, engine, ts, reasons)을 표시한다. 쓰기 가능한 main 체크아웃의 「이전 이력 미확인」 카드에 현재 원문 증명이 있고 열린 검수 작업이 없으면 **다시 검수** 버튼을 표시한다. 확인 창은 이전 버전에서 검수했을 가능성과 검수 1회 비용을 안내한다. `previewSha256`이 카드와 원문 바이트를 승인에 묶는다.
@@ -240,7 +240,7 @@ flowchart TD
 - **Resident & Wake 큐 (`L1-resident-and-wakes`)**:
   - 임베딩/학습 resident 상태(실행 여부, PID, 번들 버전, 중립 `accelerator`, socket 가용 상태)와 **`resident/api.py` 순수 read-only 스냅샷 파사드**를 통한 공유 Embed Worker 상태(`w-<24 hex>.sock.resident.state`) vs 설치별 provider 증명 상태(`.resident.state` + `.proof-*`, `attestation_invalid` 시 1시간 자동 재증명 남은 시간) 분리 표시(`failure_decision` 쓰기 부작용 회피).
   - `runtime-wakes.sqlite3` 대기 큐는 `WakeQueue`를 타지 않는 `runtime_main(['snapshot-readonly', ...], execute=collector)` 순수 read-only 경로로 조회한다.
-  - **사용자 언어 UI 규약**: 내부 용어(`kind`, `attempt`, `due`)를 날것으로 노출하지 않고, 컬럼을 **`작업 종류` (예: `색인 동기화 (laya-sync)`, `위키 생성 (laya-compile)`, `학습 사이클 (learning)`) | `대상 프로젝트` | `현재 상태` (`실행 중` / `실행 대기` / `자원 부족 보류`) | `다음 실행 / 재시도` (예: `1회차 진행 중`, `18초 뒤 시작 예정`, `약 7분 뒤 재시도 (3회 미룸)`)**로 표시하며, 하단에 상태 의미 범례 1줄을 제공한다.
+  - **사용자 언어 UI 규약**: 내부 용어(`kind`, `attempt`, `due`)를 날것으로 노출하지 않고, 컬럼을 **`작업 종류` (예: `색인 동기화 (laya-sync)`, `위키 생성 (laya-compile)`, `학습 사이클 (learning)`) | `대상 프로젝트` | `현재 상태` (`실행 중` / `실행 대기` / `자원 부족으로 보류`) | `다음 실행 / 재시도` (예: `1회차 진행 중`, `18초 뒤 시작 예정`, `약 7분 뒤 재시도 (3회 미룸)`)**로 표시하며, 하단에 상태 의미 범례 1줄을 제공한다.
 - **학습(Selector) 모니터 (`L2-learning-monitor`)**:
   - **단계·지표 설명 내장**: 카드 상단에 1줄 요약(*"새 Selector 후보 모델을 평가·자동 승격하기 위한 4가지 최소 데이터 조건입니다. 모두 충족되면 기존 모델과 비교해 더 나을 때만 자동 적용합니다."*)을 표시하고, 4종 승격 임계치([logs.py](../skills/logs/scripts/logs.py#L548-L549)) 각각에 **한글 제목 + 코드명 + 1줄 의미 설명 + 진행 바**를 함께 노출한다:
     1. **학습용 편집 사례 (`candidateTrain` / 100)**: 후보 모델 학습에 사용할 Teacher 정답 사례
@@ -261,7 +261,7 @@ Phase 2에서도 **UI 백엔드가 index/journal/route/learning/settings 파일�
 2. **제어 액션 목록**:
    - **수동 Sync Wake 큐잉**: `entry/run.py wake`(포그라운드 worker 실행기)를 호출하지 않고, 전용 서브커맨드 **`entry/run.py ui action-sync --target <targetId>`**가 선택된 route 증명 + `require_cached_plugin_for_live_write()` 통과 후 `runtime.api.request('laya-sync', main_root)`만 호출해 즉시 `queued` 반환.
    - **정리(GC)**: `state-cleanup`, `gc-index-runtime`, 중복 카드(`1.0.x-14`, 원장 `dedup_pairs`) 검토 및 정리.
-   - **학습 제어**: Teacher on/off, 직전 selector 모델 롤백(미리보기 후 실행).
+   - **학습 제어**: Teacher on/off, 직전 Selector 모델로 되돌리기(미리보기 후 실행).
    - **설정 편집 및 체크아웃 연결 해제**: `.memvane/settings.json` minimal schema(허용 5키) 검증, `skipPaths` 변경 시 숨겨질 카드 미리보기, 연결 해제(`restore`) 확인. 새 프로젝트 온보딩은 `memvane:setup` 스킬이나 에이전트에 대한 자연어 요청으로 진행한다.
    - **읽기 전용 안전 스위치**: `preferences.json`의 `readOnlyDefault: true` 및 `--read-only` CLI 플래그 지원.
    - **위키 카드 수동 복구**: `entry/run.py ui action-wiki-reverify` / `action-wiki-recompile`로 `previewSha256` 검증 후 main checkout 카드의 단건 재검수·원문 재추출을 원장에 등록하고 `laya-compile` wake를 요청한다.
@@ -408,7 +408,7 @@ http://127.0.0.1:<port>/#code=<one_time_code>&target=<targetId>&tab=overview
 | `PUT /api/preferences` | 세션 쿠키 + Origin/Header | `preferences.json` 갱신 |
 | `POST /api/upgrade` | 세션 쿠키 + Origin/Header | 감지된 상위 설치 번들로 대시보드 서버 재기동 |
 | `POST /api/shutdown` | 세션 쿠키 + Origin/Header | UI 내 "서버 종료" 버튼 |
-| `GET /api/comments`, `POST /api/comments`, `.../update`, `.../delete` | 세션 쿠키 + Origin/Header | 요소 찍기·현재 뷰 컨텍스트 기반 UI 피드백 코멘트 (`comments.json`, 기본값 `feedbackCommentsEnabled: false` 꺼짐 / `Runtime` 설정 또는 `ui pref --comments on\|off`로 활성화, CLI `ui comments` 연동) |
+| `GET /api/comments`, `POST /api/comments`, `.../update`, `.../delete` | 세션 쿠키 + Origin/Header | 요소 선택·현재 뷰 컨텍스트 기반 UI 피드백 코멘트 (`comments.json`, 기본값 `feedbackCommentsEnabled: false` 꺼짐 / `Runtime` 설정 또는 `ui pref --comments on\|off`로 활성화, CLI `ui comments` 연동) |
 
 ### 6.4 SSE 실시간 스트림 · `fetch` 스트림 & Web Locks 리더 선출 (`N-07` 반영)
 
@@ -424,7 +424,7 @@ http://127.0.0.1:<port>/#code=<one_time_code>&target=<targetId>&tab=overview
   - `event: session_started` (`{"targetId": "...", "installId": "...", "host": "claude|codex|hermes", "ts": "..."}`)
   - `event: events_updated` (`{"installIds": ["..."]}`) — 대상 파일 감시는 `(st_ino, st_size, st_mtime_ns)` 튜플 비교로 로테이션과 브랜치 전환을 감지하며, 감시 대상은 현재 보고 있는 프로젝트 + 최근 활성 N개의 `events.jsonl` 및 proved 체크아웃 `<gitdir>/HEAD`로 제한한다.
   - `event: runtime_updated` (`{"ts": "..."}`)
-  - `event: bundle_update_available` (`{"installedVersion": "..."}`) — 상위 번들 설치 감지 시 상단 `재기동` 버튼 활성화.
+  - `event: bundle_update_available` (`{"installedVersion": "..."}`) — 상위 번들 설치 감지 시 상단 `재시작` 버튼 활성화.
   - `event: comments_updated` (`{"ts": "..."}`) — UI 피드백 코멘트 목록 갱신.
   - `event: server_draining` (`{"reason": "bundle_upgraded|bundle_uninstalled|user_stop|idle"}`) — 수신 시 프론트엔드 재연결 중단 및 안내 배너 표시.
 

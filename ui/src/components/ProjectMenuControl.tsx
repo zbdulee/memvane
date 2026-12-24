@@ -105,7 +105,7 @@ function useProjectActions(
       const result = await syncTarget(node.targetId);
       if (token !== requestId.current) return;
       const text = result.status === 'queued'
-        ? 'laya-sync 예약을 등록했습니다(게시 완료 전 · 완료 시 마지막 동기화 시각 갱신).'
+        ? 'laya-sync를 예약했습니다. 아직 게시된 것은 아닙니다. 색인이 실제로 게시되면 마지막 색인 게시 시각이 바뀝니다.'
         : `동기화 상태: ${result.status}`;
       onFeedback({kind: 'notice', text});
       onSynced();
@@ -270,7 +270,7 @@ export function ProjectMenuControl({
             class="tree-menu-item"
             role="menuitem"
             disabled={disabled}
-            title={lock ?? '같은 설치의 main 기준으로 원문·위키 변경 반영 laya-sync wake를 예약합니다.'}
+            title={lock ?? '원문과 위키에서 바뀐 내용을 색인에 반영하도록 laya-sync 작업을 예약합니다. 같은 설치의 main을 기준으로 합니다.'}
             onClick={event => {
               event.stopPropagation();
               closeAndReturnFocus();
@@ -284,7 +284,7 @@ export function ProjectMenuControl({
             class="tree-menu-item"
             role="menuitem"
             disabled={disabled}
-            title={lock ?? '작업 폴더와 기존 색인은 보존하고 이 프로젝트의 MemVane 설정을 해제합니다.'}
+            title={lock ?? '작업 폴더와 기존 색인은 그대로 두고 이 프로젝트의 MemVane 설정만 해제합니다.'}
             onClick={event => {
               event.stopPropagation();
               closeAndReturnFocus();

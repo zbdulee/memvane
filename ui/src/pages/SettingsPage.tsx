@@ -49,8 +49,8 @@ function ModelCatalogStatus({cli, catalog, onRetry}: {
     <>
       {activeProvider && <span class="card-sub">현재 공급자 {safeText(activeProvider)}</span>}
       {catalog.status === 'unavailable' && <>
-        <span class="card-sub" role="status">모델 목록을 불러올 수 없습니다.</span>
-        <button class="btn btn-sm" type="button" onClick={onRetry}>다시 조회</button>
+        <span class="card-sub" role="status">모델 목록을 불러오지 못했습니다.</span>
+        <button class="btn btn-sm" type="button" onClick={onRetry}>다시 불러오기</button>
       </>}
     </>
   );
@@ -204,7 +204,7 @@ function WikiExtractorModelPanel({settings, saving, onSave}: {
     <>
       {rows.some(row => row.choice === 'host') && (
         <p class="card-sub" id="wiki-host-mode-note">
-          호스트 따라가기에서는 생성은 작업을 등록한 CLI가, 검수는 카드를 생성한 CLI가 맡으며 각 호스트의 기본 모델·effort를 자동 적용합니다.
+          호스트 따라가기를 쓰면 생성은 작업을 등록한 CLI가, 검수는 카드를 만든 CLI가 맡습니다. 모델과 effort는 각 호스트의 기본값을 자동으로 적용합니다.
           {hostSummary ? ` (${safeText(hostSummary)})` : ''}
         </p>
       )}
@@ -308,7 +308,7 @@ function WikiExtractorSettingsCard() {
         return {status: 'ready', settings: applySettingsChange(current.settings, updated)};
       });
     } catch {
-      setNotice('위키 설정을 저장할 수 없습니다.');
+      setNotice('위키 설정을 저장하지 못했습니다.');
     } finally {
       setSaving(false);
     }
@@ -320,8 +320,8 @@ function WikiExtractorSettingsCard() {
       {load.status === 'loading' && <div class="empty-note" role="status">설정을 불러오는 중…</div>}
       {load.status === 'failed' && (
         <div class="setting-row">
-          <span class="card-sub" role="status">위키 설정을 불러올 수 없습니다.</span>
-          <button class="btn btn-sm" type="button" onClick={retry}>다시 조회</button>
+          <span class="card-sub" role="status">위키 설정을 불러오지 못했습니다.</span>
+          <button class="btn btn-sm" type="button" onClick={retry}>다시 불러오기</button>
         </div>
       )}
       {load.status === 'ready' && (

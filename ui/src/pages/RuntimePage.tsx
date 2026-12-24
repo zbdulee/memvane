@@ -56,7 +56,7 @@ function failure(error: unknown): string {
 const WAKE_STATE: Record<WakeState, {label: string; tone: Tone}> = {
   running: {label: '실행 중', tone: 'muted'},
   waiting: {label: '실행 대기', tone: 'muted'},
-  deferred_for_resources: {label: '자원 부족 보류', tone: 'amber'},
+  deferred_for_resources: {label: '자원 부족으로 보류', tone: 'amber'},
 };
 
 function untilText(iso: string | null, now: number): string | null {
@@ -86,7 +86,7 @@ function WakeTable({wakes}: {wakes: readonly WakeQueueItem[]}) {
       <SectionHead title="백그라운드 작업 대기열" help={(
         <>
           <p>색인·위키·학습 작업이 지금 무엇을 하고 언제 다시 도는지 보여 줍니다.</p>
-          <p>실행 중: 지금 처리하는 작업 · 실행 대기: 예정 시각이 되면 시작 · 자원 부족 보류: CPU·메모리 여유가 생길 때까지 미룸</p>
+          <p>실행 중: 지금 처리하는 작업 · 실행 대기: 예정 시각이 되면 시작 · 자원 부족으로 보류: CPU·메모리 여유가 생길 때까지 미룸</p>
         </>
       )} />
       <WakeResourceStatus />
@@ -246,7 +246,7 @@ function DiskCard({loadDisk, readOnly}: {loadDisk: RuntimePageProps['loadDisk'];
   const total = disk.state === 'ready' ? disk.value.reduce((sum, item) => sum + item.bytes, 0) : null;
   return (
     <section class="card" aria-label="디스크 사용량">
-      <SectionHead title="디스크 사용량" help="MemVane가 이 계정에 둔 상태와 런타임의 크기입니다. 링크는 따라가지 않습니다.">
+      <SectionHead title="디스크 사용량" help="MemVane이 이 계정에 저장한 상태와 런타임의 크기입니다. 링크가 가리키는 곳은 세지 않습니다.">
         {total !== null && total > 0 ? <span class="card-sub mono">합계 {formatBytes(total)}</span> : null}
         <button type="button" class="btn btn-sm" disabled={disk.state === 'loading'} onClick={() => run(true)}>
           {disk.state === 'loading' ? '계산 중…' : '다시 계산'}
@@ -304,7 +304,7 @@ function CommentsModeControl({preferences, savePreferences, onError}: {
         {saving ? <span class="muted">저장 중…</span> : null}
       </div>
       <p class="card-sub">
-        켜면 상단에 요소 찍기·코멘트 드로어가 표시되어 MemVane UI 수정 요청을 남기고 에이전트(ui comments)가 읽어 반영할 수 있습니다. 기본값은 꺼짐입니다.
+        켜면 상단에 요소 선택 버튼과 코멘트 창이 나타납니다. 여기에 MemVane UI 수정 요청을 남기면 에이전트(ui comments)가 읽어 반영할 수 있습니다. 기본값은 꺼짐입니다.
       </p>
     </>
   );
@@ -340,7 +340,7 @@ function SettingsCard(props: {
 
   return (
     <section class="card" aria-label="대시보드 설정">
-      <SectionHead title="대시보드 설정" help="이 계정의 MemVane 대시보드 동작입니다." />
+      <SectionHead title="대시보드 설정" help="이 계정에서 MemVane 대시보드가 어떻게 동작할지 정합니다." />
       <div class="setting-row">
         <label title="autoOpenOnSessionStart">
           <input
@@ -354,7 +354,7 @@ function SettingsCard(props: {
         {saving ? <span class="muted">저장 중…</span> : null}
       </div>
       <p class="card-sub">
-        온보딩된 프로젝트의 세션이 시작될 때 대시보드가 닫혀 있으면 한 창만 엽니다. 쿨다운
+        온보딩된 프로젝트에서 세션이 시작될 때 대시보드가 닫혀 있으면 창을 하나만 엽니다. 자동으로 열었거나 직접 닫은 뒤 대기 시간
         {props.preferences === null ? '' : ` ${formatCount(props.preferences.autoOpenCooldownMinutes)}분`} 안에는 다시 열지 않습니다.
       </p>
       {props.idleSecondsRemaining === null ? null : (
@@ -377,9 +377,9 @@ function SettingsCard(props: {
 
 const GATE_TEXT: Record<PromotionGate['code'], {title: string; meaning: string}> = {
   candidateTrain: {title: '학습용 편집 사례', meaning: '후보 모델 학습에 쓰는 Teacher 정답 사례'},
-  candidateEval: {title: '검증용 편집 사례', meaning: '학습에 쓰지 않고 정확도 평가에만 쓰는 홀드아웃 사례'},
+  candidateEval: {title: '검증용 편집 사례', meaning: '학습에 쓰지 않고 정확도 평가에만 쓰는 사례(홀드아웃)'},
   candidateEvalNonEmpty: {title: '카드 선택 정답 사례', meaning: '관련 카드 주입이 정답인 검증 사례'},
-  candidateEvalEmpty: {title: '비선택 정답 사례', meaning: '카드를 넣지 않는 것이 정답인 검증 사례(과주입 방지)'},
+  candidateEvalEmpty: {title: '비선택 정답 사례', meaning: '카드를 넣지 않는 것이 정답인 검증 사례(불필요한 카드를 넣지 않는지 확인)'},
 };
 
 function percent(value: number | null): string {
@@ -434,8 +434,8 @@ function GoldCollectionProgress({goldCases}: {goldCases: number}) {
       <progress max={FIRST_TRAIN_TARGET} value={collected} aria-label="정답 사례 수집 진행도" />
       <div class="kpi-foot">
         <span>{targetMet
-          ? `현재 프로젝트 기본 정책의 유효 학습 사례 ${formatCount(FIRST_TRAIN_TARGET)}건 기준을 충족했습니다. 모델 교체에는 별도 평가 기준이 적용됩니다.`
-          : `현재 프로젝트 기본 정책은 유효한 학습용 편집 Recall 정답 사례 ${formatCount(FIRST_TRAIN_TARGET)}건을 기준으로 첫 학습을 시작합니다. 모델 교체에는 별도 평가 기준이 적용됩니다.`}</span>
+          ? `현재 프로젝트 기본 정책이 정한 유효 학습 사례 ${formatCount(FIRST_TRAIN_TARGET)}건을 모았습니다. 모델을 교체할 때는 평가 기준을 따로 적용합니다.`
+          : `현재 프로젝트 기본 정책에서는 학습에 쓸 수 있는 편집 Recall 정답 사례가 ${formatCount(FIRST_TRAIN_TARGET)}건 모이면 첫 학습을 시작합니다. 모델을 교체할 때는 평가 기준을 따로 적용합니다.`}</span>
       </div>
     </div>
   );
@@ -448,13 +448,13 @@ function CaptureFunnelSummary({summary, partial = false}: {
   if (!summary) return partial ? <div class="cell-sub">최근 7일 편집 사례 기록을 읽을 수 없습니다.</div> : null;
   const chips: {label: string; count: number; tone: Tone; title: string}[] = [
     {label: '저장됨', count: summary.stored, tone: 'muted', title: '편집 학습 사례로 저장된 건수'},
-    {label: 'worktree 분기', count: summary.editViewDiverged, tone: summary.editViewDiverged > 0 ? 'amber' : 'muted',
-     title: 'edit_view_diverged: worktree view가 main 게시 head와 달라 제외됨'},
-    {label: 'view 준비 중', count: summary.viewPreparing, tone: 'muted', title: 'view_preparing: worktree view 미준비로 제외됨'},
-    {label: 'throttle', count: summary.throttled, tone: 'muted', title: 'skip_throttled: 짧은 간격 연속 편집 제외'},
-    {label: 'dot 경로', count: summary.dotPath, tone: 'muted', title: 'skip_dot_path: 숨김/설정 경로 편집 제외'},
-    {label: '짧은 편집', count: summary.shortEdit, tone: 'muted', title: 'skip_short_edit: 최소 길이 미만 편집 제외'},
-    {label: '프로젝트 밖', count: summary.outsideProject, tone: 'muted', title: 'skip_outside_project: 프로젝트 외부 경로 편집 제외'},
+    {label: 'worktree 색인 다름', count: summary.editViewDiverged, tone: summary.editViewDiverged > 0 ? 'amber' : 'muted',
+     title: 'edit_view_diverged: worktree의 색인이 main에 게시된 색인과 달라 제외됨'},
+    {label: '색인 준비 중', count: summary.viewPreparing, tone: 'muted', title: 'view_preparing: worktree의 색인이 아직 준비되지 않아 제외됨'},
+    {label: 'throttle', count: summary.throttled, tone: 'muted', title: 'skip_throttled: 짧은 간격으로 이어진 편집이라 제외됨'},
+    {label: '숨김 경로', count: summary.dotPath, tone: 'muted', title: 'skip_dot_path: 숨김 경로나 설정 경로의 편집이라 제외됨'},
+    {label: '짧은 편집', count: summary.shortEdit, tone: 'muted', title: 'skip_short_edit: 편집 길이가 최소 기준보다 짧아 제외됨'},
+    {label: '프로젝트 밖', count: summary.outsideProject, tone: 'muted', title: 'skip_outside_project: 프로젝트 밖 경로의 편집이라 제외됨'},
     {label: '기타 제외', count: summary.otherSkipped, tone: 'muted', title: '그 밖의 사유로 수집에서 제외된 건수'},
   ];
   return (

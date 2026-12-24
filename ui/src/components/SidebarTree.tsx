@@ -204,12 +204,12 @@ export function SidebarTree({projects, tab, selected, loading = false, readOnly,
   };
 
   return (
-    <aside class="sidebar" aria-label="프로젝트·워크트리">
+    <aside class="sidebar" aria-label="프로젝트·worktree">
       <div class="sidebar-search">
         <input
           type="search"
-          placeholder="프로젝트 / 워크트리 / 브랜치 검색"
-          aria-label="프로젝트, 워크트리, 브랜치 검색"
+          placeholder="프로젝트 / worktree / 브랜치 검색"
+          aria-label="프로젝트, worktree, 브랜치 검색"
           value={query}
           onInput={event => setQuery(event.currentTarget.value)}
         />
@@ -265,7 +265,7 @@ export function SidebarTree({projects, tab, selected, loading = false, readOnly,
         {!loading && hiddenMatches > 0
           ? (
             <button type="button" class="btn btn-sm sidebar-dormant" onClick={() => setShowDormant(true)}>
-              숨긴 체크아웃에서 {hiddenMatches}개 일치, 펼치기
+              숨긴 체크아웃에서 {hiddenMatches}개 찾음 · 펼치기
             </button>
           )
           : null}

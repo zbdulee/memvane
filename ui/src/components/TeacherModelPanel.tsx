@@ -40,10 +40,10 @@ export function TeacherModelPanel() {
       setSettings(current => current && {...current, [host]: {...current[host], model: result.model}});
     } catch (error) {
       if (error instanceof ApiError && error.code === 'teacher_model_unavailable') {
-        setNotice('모델을 사용할 수 없어 목록을 다시 조회합니다.');
+        setNotice('선택한 모델을 사용할 수 없어 저장하지 못했습니다. 목록을 다시 불러옵니다.');
         retry();
       } else {
-        setNotice('정답지 생성 모델을 저장할 수 없습니다.');
+        setNotice('정답지 생성 모델을 저장하지 못했습니다.');
       }
     } finally {
       setSaving(false);
@@ -60,7 +60,7 @@ export function TeacherModelPanel() {
         [host]: {...current[host], effort: result.effort, options: result.options},
       });
     } catch {
-      setNotice('정답지 생성 effort를 저장할 수 없습니다.');
+      setNotice('정답지 생성 effort를 저장하지 못했습니다.');
     } finally {
       setSaving(false);
     }
@@ -69,11 +69,11 @@ export function TeacherModelPanel() {
   return (
     <section class="card" aria-label="정답지 생성 모델 설정">
       <SectionHead title="정답지 생성 모델 설정"
-        help="각 사례를 수집한 호스트에서 정답지를 생성합니다. 모델과 effort 선택은 모든 프로젝트에 적용됩니다." />
+        help="정답지는 각 사례를 수집한 호스트에서 만듭니다. 모델과 effort 선택은 모든 프로젝트에 적용됩니다." />
       {loadFailed
         ? <div class="setting-row">
-          <span class="card-sub" role="status">정답지 생성 모델 설정을 불러올 수 없습니다.</span>
-          <button type="button" class="btn btn-sm" onClick={retry}>다시 조회</button>
+          <span class="card-sub" role="status">정답지 생성 모델 설정을 불러오지 못했습니다.</span>
+          <button type="button" class="btn btn-sm" onClick={retry}>다시 불러오기</button>
         </div>
         : settings === null && <div class="empty-note" role="status">설정을 불러오는 중…</div>}
       {settings !== null && (

@@ -46,7 +46,7 @@ function ElementPreview({element, onClear}: {element: UiCommentElement | null; o
       <div class="comment-anchor-head">
         <span class="mono">{safeText(element.selector)}</span>
         {onClear ? (
-          <button type="button" class="btn btn-sm" onClick={onClear}>해제</button>
+          <button type="button" class="btn btn-sm" onClick={onClear}>선택 해제</button>
         ) : null}
       </div>
       {element.ariaLabel ? <div class="cell-sub">{safeText(element.ariaLabel)}</div> : null}
@@ -84,7 +84,7 @@ function CommentRow(props: {
         ) : null}
         <button type="button" class="btn btn-sm" disabled={props.busy}
           onClick={() => props.onToggleStatus(item.id, nextStatus)}>
-          {item.status === 'open' ? '해결 표시' : '다시 열기'}
+          {item.status === 'open' ? '해결됨으로 표시' : '다시 열기'}
         </button>
         <button type="button" class="btn btn-sm btn-danger" disabled={props.busy}
           onClick={() => props.onDelete(item.id)}>
@@ -116,7 +116,7 @@ function DrawerComposer(props: {
       <div class="card-actions">
         <button type="button" class={`btn btn-sm${props.picking ? ' btn-primary' : ''}`}
           onClick={props.onTogglePick}>
-          {props.picking ? '요소 선택 취소 (Esc)' : '화면 요소 찍기'}
+          {props.picking ? '요소 선택 취소 (Esc)' : '화면 요소 선택'}
         </button>
         <span class="cell-sub">{where ? safeText(where) : '현재 화면'}</span>
       </div>
@@ -125,7 +125,7 @@ function DrawerComposer(props: {
         class="comment-textarea"
         rows={3}
         maxLength={2000}
-        placeholder="어디가 어떻게 이상하거나 불편한지 적어 두세요 (Cmd/Ctrl+Enter 저장)"
+        placeholder="어디가 어떻게 이상하거나 불편한지 적어 주세요 (Cmd/Ctrl+Enter로 저장)"
         value={body}
         onInput={event => setBody((event.currentTarget as HTMLTextAreaElement).value)}
         onKeyDown={event => {
@@ -177,7 +177,7 @@ export function UiCommentsDrawer(props: UiCommentsDrawerProps) {
       <div class="card-header">
         <div>
           <h2 class="card-title">UI 피드백 코멘트</h2>
-          <div class="cell-sub">열림 {formatCount(props.openCount)}건 · 해결 {formatCount(props.resolvedCount)}건</div>
+          <div class="cell-sub">열림 {formatCount(props.openCount)}건 · 해결됨 {formatCount(props.resolvedCount)}건</div>
         </div>
         <button type="button" class="btn btn-sm" onClick={props.onClose}>닫기</button>
       </div>
@@ -198,7 +198,7 @@ export function UiCommentsDrawer(props: UiCommentsDrawerProps) {
           </button>
         ))}
         <button type="button" class="btn btn-sm" disabled={props.openCount === 0} onClick={copyOpen}>
-          {copied ? '복사됨' : '에이전트용 복사'}
+          {copied ? '복사됨' : '에이전트용으로 복사'}
         </button>
       </div>
       {props.error ? <div class="inline-error">{safeText(props.error)}</div> : null}

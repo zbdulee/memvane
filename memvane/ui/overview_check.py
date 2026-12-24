@@ -40,8 +40,8 @@ from memvane.route.types import INCARNATION
 from memvane.ui.types import VIEW_PROBE_LIMIT, VIEW_PROBE_PASS_SECONDS, VIEW_PROBE_SECONDS, VIEW_STATE_TTL_SECONDS
 
 HOT_JOURNAL_MESSAGE = ('SQLite 쓰기가 중간에 멈춘 흔적(-journal·-wal)이 있어 재스캔하지 않았습니다. '
-                       '그 프로젝트의 다음 동기화가 정리한 뒤 다시 시도하세요.')
-UNVERIFIED_MESSAGE = '설치 디렉터리의 SQLite 중단 흔적(-journal·-wal) 여부를 확인할 수 없어 재스캔하지 않았습니다.'
+                       '그 프로젝트의 다음 동기화가 흔적을 정리한 뒤 다시 시도하세요.')
+UNVERIFIED_MESSAGE = '설치 디렉터리에 SQLite 쓰기가 중간에 멈춘 흔적(-journal·-wal)이 있는지 확인할 수 없어 재스캔하지 않았습니다.'
 RUNNING_MESSAGE = '다른 상태 재스캔이 진행 중입니다. 끝난 뒤 다시 시도하세요.'
 SIDECARS = ('-journal', '-wal')
 INSTALL_DATABASES = ('store.sqlite', 'journal.sqlite')

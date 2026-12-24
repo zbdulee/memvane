@@ -146,9 +146,9 @@ const STAGES: readonly {key: keyof RecallStageTimings; label: string; seconds?: 
 
 const SOURCE_DROPS = [
   ['sourceCurrentnessDropped', '원문 검사 탈락'],
-  ['sourceRevisionAbsent', '부재'],
-  ['sourceRevisionChanged', '변경'],
-  ['sourceRevisionUnverified', '검증 불능'],
+  ['sourceRevisionAbsent', '원문 없음'],
+  ['sourceRevisionChanged', '원문 변경'],
+  ['sourceRevisionUnverified', '원문 확인 불가'],
   ['sourceRevisionOverBudget', '카드 예산 초과'],
   ['sourceRevisionTooLarge', '원문 크기 초과'],
   ['sourceRevisionTotalTooLarge', '원문 합계 초과'],
@@ -377,7 +377,7 @@ function Timeline({selected, loadRecalls, onOpenCard, refreshToken}: {
       <SectionHead
         title="최근 Recall 타임라인"
         meta={safeText(selected.name)}
-        help={`${safeText(selected.name)} · ${selected.kind === 'main' ? 'main checkout' : 'linked worktree'} 기준. 프롬프트는 sha256·글자 수만 표시합니다.`}
+        help={`${safeText(selected.name)} · ${selected.kind === 'main' ? 'main checkout' : '연결 worktree'} 기준. 프롬프트는 sha256과 글자 수만 표시합니다.`}
       >
         <select aria-label="기간" value={String(hours)} onChange={event => setHours(Number(event.currentTarget.value))}>
           {HOURS.map(value => <option key={value} value={String(value)}>{value < 24 ? `${value}시간` : `${value / 24}일`}</option>)}
@@ -560,7 +560,7 @@ function PlaygroundResult({result, onOpenCard}: {result: DryRunRecallResponse; o
     <div ref={styled(STACK)}>
       <div class="cell-badges">
         <Badge tone="muted" mono>route: {safeText(result.route) || '—'}</Badge>
-        {result.linked ? <Badge tone="muted">linked view</Badge> : null}
+        {result.linked ? <Badge tone="muted">연결 worktree</Badge> : null}
         <OutcomeBadge outcome={result.outcome} />
         <Badge tone="muted" mono>reason: {safeText(result.reason) || '—'}</Badge>
         <SemanticBadge status={result.semanticStatus} covered={result.vectorCoveredMembers} eligible={result.vectorEligibleMembers} />
@@ -620,7 +620,7 @@ function Playground({selected, runPlayground, onOpenCard}: {
   return (
     <section class="card" aria-label="Query Playground">
       <SectionHead title="Query Playground"
-        help="부작용 없는 dry run: 이벤트 기록·wake·provider/selector 기동 없이 4단계 결과를 비교합니다." />
+        help="실제 상태를 바꾸지 않는 dry run입니다. 이벤트를 기록하거나 백그라운드 작업을 깨우지 않고 provider와 Selector도 새로 시작하지 않은 채 4단계 결과를 비교합니다." />
       <div ref={styled(STACK)}>
         <textarea
           aria-label="질의 프롬프트"
@@ -643,7 +643,7 @@ function Playground({selected, runPlayground, onOpenCard}: {
             <input type="checkbox" checked={useSelector} onChange={event => setUseSelector(event.currentTarget.checked)} />
             카드 Selector 적용
           </label>
-          <label ref={styled(ROW)} title="프롬프트 검색 게이트: 짧은 맞장구·단순 지시에서 위키 검색 생략 여부를 확인하거나 적용합니다">
+          <label ref={styled(ROW)} title="프롬프트 검색 게이트: 짧은 맞장구나 단순 지시에서 위키 검색을 생략할지 확인만 하거나 실제로 적용합니다">
             <span>프롬프트 검색 게이트</span>
             <select aria-label="프롬프트 검색 게이트 모드" value={searchNeed}
               onChange={event => setSearchNeed(event.currentTarget.value as SearchNeedMode)}>
@@ -671,7 +671,7 @@ export function RecallPage({selected, loadRecalls, runPlayground, onOpenCard, re
     return (
       <section class="card placeholder" aria-label="Recall 인스펙터">
         <h2 class="card-title">Recall 인스펙터 & Query Playground</h2>
-        <p class="card-sub">왼쪽에서 프로젝트나 워크트리를 선택하면 그 체크아웃의 recall 타임라인과 Playground가 열립니다.</p>
+        <p class="card-sub">왼쪽에서 프로젝트나 worktree를 선택하면 그 체크아웃의 recall 타임라인과 Playground가 열립니다.</p>
       </section>
     );
   }

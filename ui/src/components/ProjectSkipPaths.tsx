@@ -11,7 +11,7 @@ function VisibilityPreview({preview}: {preview: ProjectSettingsPreview}) {
     {preview.changes.skipPathsOrderChanged && <p>패턴 순서가 바뀝니다.</p>}
     {capacity && <p>게시 {formatCount(capacity.members)}장, {formatCount(capacity.bytes)}바이트
       {' '}· 용량 보류 {formatCount(capacity.unselectedMembers)}장, {formatCount(capacity.unselectedBytes)}바이트</p>}
-    {preview.visibilityCountsTruncated && <p>읽기 한도에 도달했습니다. 위 집계는 확인한 카드만 포함합니다.</p>}
+    {preview.visibilityCountsTruncated && <p>읽기 한도에 도달해 일부 카드만 확인했습니다. 위 집계에는 확인한 카드만 들어 있습니다.</p>}
   </div>;
 }
 
@@ -81,9 +81,9 @@ type Discovery = NonNullable<ProjectSettingsState['wikiDiscovery']>;
 
 function DiscoveryCounts({discovery}: {discovery: Discovery}) {
   return <>
-    {discovery.rediscoveredRevisions != null && ` · 재발견 ${formatCount(discovery.rediscoveredRevisions)}건`}
-    {discovery.receiptHits != null && ` · 무료 처리 ${formatCount(discovery.receiptHits + (discovery.workerFreeKeys ?? 0))}건`}
-    {discovery.pendingRevisions != null && ` · 미처리 ${formatCount(discovery.pendingRevisions)}건`}
+    {discovery.rediscoveredRevisions != null && ` · 다시 훑은 원문 ${formatCount(discovery.rediscoveredRevisions)}건`}
+    {discovery.receiptHits != null && ` · 유료 호출 없이 처리 ${formatCount(discovery.receiptHits + (discovery.workerFreeKeys ?? 0))}건`}
+    {discovery.pendingRevisions != null && ` · 처리 대기 ${formatCount(discovery.pendingRevisions)}건`}
   </>;
 }
 
@@ -92,8 +92,8 @@ function DiscoveryStatus({discovery}: {discovery: Discovery}) {
   return <p role="status">
     최근 동기화 · {safeText(discovery.mode ?? discovery.state)}
     <DiscoveryCounts discovery={discovery} />
-    {discovery.cursorWrite && ` · 커서 ${safeText(discovery.cursorWrite)}`}
-    {discovery.cursorArchive && ` · 커서 보관 ${safeText(discovery.cursorArchive)}`}
+    {discovery.cursorWrite && ` · 진행 위치 저장 ${safeText(discovery.cursorWrite)}`}
+    {discovery.cursorArchive && ` · 손상된 진행 위치 파일 보관 ${safeText(discovery.cursorArchive)}`}
     {reason && ` · ${safeText(reason)}`}
   </p>;
 }
@@ -112,7 +112,7 @@ function MainSkipPaths(props: SettingsProps) {
   const {settings, lines, editable, busy, error, preview, edit, submit} = useProjectSkipPaths(props);
   const uncertain = settings?.skipPathsUncertain ?? 0;
   return <details class="card-sub">
-    <summary>원문 경로 제외{uncertain > 0 ? ` · 판정 불가 ${formatCount(uncertain)}건` : ''}</summary>
+    <summary>원문 경로 제외{uncertain > 0 ? ` · 확인이 필요한 항목 ${formatCount(uncertain)}건` : ''}</summary>
     {error && <p class="inline-error" role="alert">{error}</p>}
     <SkipPathsStatus settings={settings} />
     {settings && <>

@@ -24,10 +24,10 @@ function CleanupModal(props: {
   return (
     <ActionConfirmModal
       title={preview.scope === 'default' ? '해제된 상태·런타임 정리 확인' : '임베딩 런타임 세대 정리 확인'}
-      description="활성 프로젝트나 증명된 세대는 건드리지 않고, 회수 대상으로 판정된 항목만 제거합니다."
+      description="활성 프로젝트와 사용이 확인된 런타임 세대는 건드리지 않습니다. 정리 대상으로 판정된 항목만 지웁니다."
       items={[
         {label: '제거 대상 수', value: `${formatCount(preview.removableCount)}개`},
-        {label: '회수 예정 용량', value: formatBytes(preview.reclaimableBytes)},
+        {label: '확보할 수 있는 용량', value: formatBytes(preview.reclaimableBytes)},
       ]}
       previewSha256={preview.previewSha256}
       warning={props.readOnly ? '읽기 전용 모드에서는 실행할 수 없습니다.' : null}
@@ -66,7 +66,7 @@ export function CleanupActionPanel({readOnly, onCleaned}: Props) {
         setBusy(false);
         setPreview(null);
         const applied = res.result.changesApplied;
-        setNotice(`정리가 완료되었습니다 (변경 ${typeof applied === 'number' ? formatCount(applied) : '0'}건).`);
+        setNotice(`정리를 완료했습니다 (변경 ${typeof applied === 'number' ? formatCount(applied) : '0'}건).`);
         onCleaned();
       },
       err => { setBusy(false); setError(err instanceof Error ? err.message : '정리 실행에 실패했습니다.'); },

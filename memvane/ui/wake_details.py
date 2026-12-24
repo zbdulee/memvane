@@ -9,25 +9,25 @@ _WAKE_DEFERRED = re.compile(
 _FINDING_CODE = re.compile(r'[a-z][a-z0-9_]{0,63}')
 _COMPILE_HOLDS = {
     'worker_busy': '다른 위키 워커가 작업 중입니다.',
-    'extractor_budget': '이번 회차의 추출 호출 예산에 도달했습니다.',
+    'extractor_budget': '이번 회차의 추출 호출 예산을 다 썼습니다.',
 }
 _WAKE_REASONS = {
-    'compile_paths_unavailable': '위키 또는 compile 경로 복구 대기. 프로젝트 안의 관리 디렉터리를 복원하고 다시 요청하면 저장된 응답으로 재개합니다.',
+    'compile_paths_unavailable': '위키 폴더나 compile 폴더가 복구되기를 기다립니다. 프로젝트 안의 관리 디렉터리를 복원하고 다시 요청하면 저장된 응답으로 이어서 처리합니다.',
     'writer_retry_wait': '저장된 응답으로 카드 쓰기를 다시 시도할 예정입니다.',
     'compile_backlog_not_reduced': '이번 회차가 끝났지만 남은 위키 원문·갱신 대기가 줄어들지 않았습니다.',
     'compile_backlog_unmeasured': '이번 회차가 끝났지만 원문·갱신 대기 수를 측정하지 못해 진행 여부를 확인할 수 없습니다.',
-    'compile_extractor_budget': '이번 회차의 추출 호출 예산에 도달해 남은 작업을 다음 회차로 넘겼습니다.',
-    'compile_verify_pending': '원문 추출 대기는 비었지만 카드 검수 대기열에 남은 작업이 있습니다.',
-    'compile_work_remaining': '원문 추출 대기는 비었지만 남은 위키 파이프라인 작업이 있습니다.',
+    'compile_extractor_budget': '이번 회차의 추출 호출 예산을 다 써서 남은 작업을 다음 회차로 넘겼습니다.',
+    'compile_verify_pending': '추출을 기다리는 원문은 없지만 카드 검수 대기열에 남은 작업이 있습니다.',
+    'compile_work_remaining': '추출을 기다리는 원문은 없지만 위키에서 처리할 작업이 남아 있습니다.',
     'schema3_progress_ingest': '변경된 위키 문서를 색인에 반영 중입니다.',
     'schema3_progress_vector': '의미 검색 벡터를 채우는 중입니다.',
-    'schema3_ingest_backlog': '변경된 위키 문서를 색인에 순차 반영하는 중입니다.',
-    'schema3_view_preparing': '초기 색인 뷰를 준비하는 중입니다.',
-    'schema3_vector_budget': '이번 회차의 벡터 생성 시간 예산에 도달해 다음 회차에서 이어서 처리합니다.',
-    'schema3_vector_deadline': '벡터 생성 제한 시간에 도달해 다음 회차에서 이어서 처리합니다.',
+    'schema3_ingest_backlog': '변경된 위키 문서를 색인에 차례로 반영하는 중입니다.',
+    'schema3_view_preparing': '첫 색인을 준비하는 중입니다.',
+    'schema3_vector_budget': '이번 회차의 벡터 생성 시간 예산을 다 써서 다음 회차에 이어서 처리합니다.',
+    'schema3_vector_deadline': '벡터 생성 제한 시간이 다 되어 다음 회차에 이어서 처리합니다.',
     'schema3_vector_content_busy': '다른 작업이 같은 문서의 벡터를 생성 중이라 다음 회차에 다시 시도합니다.',
-    'schema3_pass_budget': '이번 색인 동기화 회차의 처리 예산을 모두 사용해 다음 회차에서 이어서 처리합니다.',
-    'owner_busy': '다른 작업자가 같은 색인을 사용 중입니다.',
+    'schema3_pass_budget': '이번 색인 동기화 회차의 처리 예산을 다 써서 다음 회차에 이어서 처리합니다.',
+    'owner_busy': '다른 작업이 같은 색인을 사용 중입니다.',
 }
 _WORK_STATES = {
     'pending': '미완료',

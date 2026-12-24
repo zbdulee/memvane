@@ -24,16 +24,16 @@ const COVERED_BY_SNAPSHOT: Partial<Record<SnapshotMeta['state'], string>> = {
 
 const CODE_TEXT: Record<string, string> = {
   laya_vector_selected_provider_preparing: '임베딩 provider를 준비하는 중이라 일부 recall이 키워드 검색만 사용했습니다.',
-  laya_vector_selected_provider_start_failed: '임베딩 provider를 시작하지 못해 recall이 키워드 검색으로 대체되었습니다.',
-  needs_extractor: '문서 추출기가 없어 일부 원문을 색인하지 못했습니다.',
-  candidate_storage_full: '학습 후보 저장 공간이 가득 차 새 사례를 보관하지 못했습니다.',
-  selected_recall_settings_changed: 'recall 설정이 바뀌어 선택된 색인을 다시 봉인해야 합니다.',
-  reader_settings_resealing: 'reader 설정을 다시 봉인하는 중입니다.',
-  worker_attestation_unavailable: '임베딩 워커 증명을 확인할 수 없습니다.',
-  attestation_invalid: '임베딩 provider 증명이 맞지 않아 자동 재증명을 기다립니다.',
-  view_preparing: '연결 worktree의 위키 view를 준비하는 중이라 그 체크아웃의 recall은 아직 컨텍스트를 주지 않습니다.',
+  laya_vector_selected_provider_start_failed: '임베딩 provider를 시작하지 못해 recall이 키워드 검색만 사용했습니다.',
+  needs_extractor: '위키 카드를 만들 CLI를 쓸 수 없어 일부 원문을 카드로 만들지 못했습니다.',
+  candidate_storage_full: '디스크 공간이 부족해 색인을 저장하지 못했습니다.',
+  selected_recall_settings_changed: 'recall 설정이 바뀌어 색인에 새 설정을 적용해야 합니다.',
+  reader_settings_resealing: '바뀐 recall 설정을 색인에 적용하는 동안에는 recall이 컨텍스트를 주지 않습니다.',
+  worker_attestation_unavailable: '임베딩 워커가 등록된 정보와 맞는지 확인할 수 없습니다.',
+  attestation_invalid: '임베딩 provider가 등록된 정보와 맞지 않습니다. 자동으로 다시 확인할 때까지 기다립니다.',
+  view_preparing: '연결 worktree의 위키 색인을 준비하는 중이라 그 체크아웃의 recall은 아직 컨텍스트를 주지 않습니다.',
   laya_vector_resource_deferred: '머신 부하가 높아 일부 recall이 벡터 대신 키워드 검색만 사용했습니다.',
-  view_preparing_unchecked: '연결 worktree의 recall이 위키 view 준비 중이라 컨텍스트 없이 끝났습니다.',
+  view_preparing_unchecked: '위키 색인을 준비하는 중이라 연결 worktree의 recall이 컨텍스트 없이 끝났습니다.',
   view_check_partial: '상태 재스캔이 연결 worktree 일부만 확인했습니다.',
 };
 
@@ -43,7 +43,7 @@ export function describeAlertCode(code: string): string | null {
   if (code.startsWith('laya_vector_') && code.endsWith('_resource_deferred')) {
     return CODE_TEXT.laya_vector_resource_deferred ?? null;
   }
-  if (code.startsWith('laya_vector_')) return '벡터 검색 경로에 문제가 있어 일부 recall이 축소된 경로로 동작했습니다.';
+  if (code.startsWith('laya_vector_')) return '벡터 검색에 문제가 있어 일부 recall이 검색 단계를 줄여 동작했습니다.';
   return null;
 }
 

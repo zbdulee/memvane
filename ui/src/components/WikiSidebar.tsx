@@ -25,8 +25,8 @@ import {WikiVerifyBadge, generatedChips} from './WikiCardActions';
 export const LIST_LIMIT = 200;
 
 export const OVER_BUDGET_HINT =
-  '700토큰은 Selector의 카드 본문 목표입니다. 예산을 넘으면 Selector는 본문 앞부분으로 채점할 수 있습니다. '
-  + '카드 생성·갱신 때 분할을 한 차례 요청하며, 남아 있는 긴 카드는 자동으로 소급 분할하지 않습니다.';
+  '700토큰은 Selector에 맞춘 카드 본문의 목표 길이입니다. 이를 넘으면 Selector가 본문 앞부분만 보고 채점할 수 있습니다. '
+  + '카드를 만들거나 갱신할 때 본문이 길면 나누도록 한 차례 요청합니다. 긴 채로 남아 있는 카드를 나중에 자동으로 나누지는 않습니다.';
 
 const FILTERS: readonly {id: WikiListFilter; label: string; title?: string}[] = [
   {id: 'all', label: '전체'},
@@ -43,7 +43,7 @@ const FILTERS: readonly {id: WikiListFilter; label: string; title?: string}[] = 
   {
     id: 'discarded',
     label: '휴지통',
-    title: '연속 검수 부정으로 보류된 카드입니다. 원문 편집 또는 재컴파일로 회복할 수 있습니다.',
+    title: '검수에서 연속으로 부정 판정을 받아 휴지통으로 옮긴 카드입니다. 원문을 편집하거나 재컴파일하면 되살릴 수 있습니다.',
   },
 ];
 
@@ -199,7 +199,7 @@ function ProjectPicker({selected, projects, readOnly, readOnlyReason, onSynced, 
     <>
       <div class="wiki-project">
         <select
-          aria-label="프로젝트·워크트리"
+          aria-label="프로젝트·worktree"
           value={selected?.targetId ?? ''}
           onChange={event => navigate({tab: 'wiki', target: event.currentTarget.value || null})}
         >
