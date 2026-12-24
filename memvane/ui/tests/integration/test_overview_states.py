@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import contextlib
 from datetime import datetime, timezone
+import errno
 import os
 from pathlib import Path
 import shutil
@@ -309,6 +310,27 @@ class OverviewStateTests(FixtureCase):
                          ('ready', 'main', str(project.root)))
         self.assertFalse((project.root / '.git').exists())
         self.assertEqual(Path(main['displayRoot']).parent, mono)
+
+    def test_a_lint_state_that_cannot_be_read_hides_only_that_projects_lint_value(self):
+        broken, first, _ = self.onboard('broken', '8' * 32, worktrees=('linked',))
+        _, second, _ = self.onboard('sound', '9' * 32)
+        read = read_adapters.lifecycle.lint_summary
+        now = datetime.now(timezone.utc)
+        expected = read_adapters.overview(home=self.home, now=now)
+        values = [self.nodes(expected)[one.install_id]['wikiLint'] for one in (first, second)]
+        self.assertEqual([value['interrupted'] for value in values], [False, False])
+
+        def fail_first(root):
+            if root == str(broken.root):
+                raise OSError(errno.EACCES, 'unreadable lint state')
+            return read(root)
+
+        with patch.object(read_adapters.lifecycle, 'lint_summary', side_effect=fail_first) as called:
+            view = read_adapters.overview(home=self.home, now=now)
+        self.assertEqual(called.call_count, 2)
+        self.assertEqual(self.nodes(view)[first.install_id]['wikiLint'], {'unavailable': True})
+        self.nodes(expected)[first.install_id]['wikiLint'] = {'unavailable': True}
+        self.assertEqual(view, expected)
 
 
 class ViewStateMappingTests(FixtureCase):

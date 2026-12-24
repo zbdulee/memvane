@@ -33,7 +33,20 @@ compile worker도 같은 삭제 writer(`retire_card`)를 쓴다. 원문의 새 r
 - 원문 삭제에 따른 카드 삭제(`retire_deleted_source`)의 위키 스캔은 카드·위키 잠금 아래 `SCAN_SECONDS`(60초)와 호출자의 남은 시간 중 짧은 예산을 쓴다. 시간이 다하면 `retire_scan_deadline`을 반환한다. compile은 행을 남기며, 다음 run은 같은 위키 서명일 때 마지막 판정 위치부터 잇는다. 공유 원문의 대체 카드는 선택 route와 게시의 `skipPaths`에 따라 찾는다. 캐시의 양성 결과는 탐색 순서에 쓰며, 현재 파일과 원문 바이트를 확인한 대체 카드만 증거로 쓴다. 보관 전과 활성 경로에서 제거하기 직전에 대체 카드와 원문의 지문을 재대조한다. 마지막 제거 시점에 삭제된 원문의 부재도 확인한다.
 - 원문 삭제 가드는 살아 있는 위키에서 판정을 완료한 카드의 25%와 최소 3장을 기준으로 한다. 두 조건을 모두 넘으면 일반 삭제를 보류한다. 게시 이력 만료에 영향을 받지 않도록 이미지 보류 전의 일반 삭제 후보를 센다.
 
-lifecycle 자식 프로세스 전체는 `LIFECYCLE_SECONDS`(300초) 안에서 lifecycle run과 dedup scan을 함께 돌린다.
+lifecycle 자식 프로세스 전체는 `LIFECYCLE_SECONDS`(300초) 안에서 lifecycle run, 위키 lint, dedup scan을 함께 돌린다.
+
+## 위키 lint
+
+`wiki_lint.py`는 선택 route의 lifecycle run 뒤(run이 예외로 끝난 경우 포함)에 돌며 모델을 호출하지 않고 카드를 쓰지 않는다. 세는 값은 넷이다.
+
+- `missingRelated`: 산 카드의 `related` 가운데 대상이 없는 (카드, 값) 수
+- `ambiguousRelated`: 대상이 여럿인 (카드, 값) 수
+- `duplicatePairs`: `canonicalKey`·alias의 식별자(`identity_keys`, slug 형태 포함)를 하나라도 함께 가진 산 카드 쌍 수. `C++`와 `C#`은 slug가 같아 쌍이 된다.
+- `unreadable`: 읽지 못했거나 frontmatter가 닫히지 않은 카드 수. 앞 256 KiB를 읽는다.
+
+결과는 `<scan-state>/<project key>-wiki-lint.json`에 둔다. 위키의 지문(경로·inode·mode·크기·mtime·ctime)과 wiki collection 이름이 결과와 같으면 카드를 읽지 않고 `checkedAt`만 갱신한다. 읽지 못한 카드가 있었으면 그 카드만 열어 보고, 여전히 실패할 때만 건너뛴다. 한 실행은 `LINT_SECONDS`(20초)와 자식 마감에서 `LINT_RESERVE_SECONDS`(70초)를 뺀 시각 중 이른 쪽까지 읽는다. 마감을 넘기면 읽은 카드의 사실을 저장하고 다음 실행이 잇는다. 마감 뒤에도 실행마다 새 카드 한 장은 읽는다.
+
+완주하지 못한 실행은 이전 결과를 남기고 `reason`을 쓴다: `lint_deadline`, `lint_no_time`, `wiki_listing_failed`(나열하지 못한 디렉터리·카드가 있어 개수를 내지 않는다), `lint_failed`(저장한 중간 사실을 버린다). lifecycle run이 매번 230초를 넘는 위키는 `lint_no_time`만 남아 완주하지 못한다. `indexing`이 꺼졌거나 `compile.sourceScan.enabled=false`이거나 위키 디렉터리가 없으면 돌지 않고, linked worktree·git 작업 중·legacy route에서도 돌지 않는다. 이벤트는 `wiki.lint`(`completed`는 개수와 `cardCount`·`ms`, `interrupted`는 `reason`)이며 경로·제목·식별자를 싣지 않는다.
 
 ## 나이 정리
 
