@@ -21,8 +21,9 @@ test('each state of the lint has its line', () => {
 
 test('a finished lint counts the kinds found and lists every count', () => {
   assert.deepEqual(wikiLintText(RESULT), line('위키 점검 문제 3종류', ITEMS));
-  assert.deepEqual(wikiLintText({ ...RESULT, interrupted: true }), line('위키 점검 문제 3종류', [...ITEMS, INTERRUPTED]));
-  const clean = wikiLintText({ ...RESULT, missingRelated: 0, ambiguousRelated: 0, duplicatePairs: 0 });
-  assert.equal(clean.summary, '위키 점검 문제 없음');
-  assert.equal(clean.items.length, 4);
+  assert.deepEqual(wikiLintText({ ...RESULT, interrupted: true }), line('위키 점검 문제 3종류 · 점검 중단', [...ITEMS, INTERRUPTED]));
+  const clean = { ...RESULT, missingRelated: 0, ambiguousRelated: 0, duplicatePairs: 0 };
+  const zeros = ['대상 없는 related 0', '대상이 여럿인 related 0', '식별자 중복 쌍 0', '읽을 수 없는 카드 0'];
+  assert.deepEqual(wikiLintText(clean), line('위키 점검 문제 없음', zeros));
+  assert.deepEqual(wikiLintText({ ...clean, interrupted: true }), line('위키 점검 문제 없음 · 점검 중단', [...zeros, INTERRUPTED]));
 });
