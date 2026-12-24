@@ -91,12 +91,17 @@ function StateBadge({node}: {node: WorktreeNode}) {
 function WikiLintLine({node}: {node: WorktreeNode}) {
   if (node.kind !== 'main' || node.wikiLint === undefined) return null;
   const lint = node.wikiLint;
+  const {summary, items} = wikiLintText(lint);
+  if (items.length === 0) return <div class="cell-sub">{summary}</div>;
   const at = lint?.checkedAt;
   return (
-    <div class="cell-sub">
-      {wikiLintText(lint)}
-      {at ? <> · 점검 <time dateTime={at}>{formatClock(at)}</time></> : null}
-    </div>
+    <details class="cell-sub cell-findings" onClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}>
+      <summary>{summary}</summary>
+      <ul>
+        {items.map(item => <li key={item}>{item}</li>)}
+        {at ? <li>점검 <time dateTime={at}>{formatClock(at)}</time></li> : null}
+      </ul>
+    </details>
   );
 }
 

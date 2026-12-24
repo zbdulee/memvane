@@ -147,8 +147,8 @@ kbd { font-family: var(--font-mono); font-size: 11.5px; color: var(--text-second
 .code-guide { font-size: 12px; margin: 4px 0; }
 .code-guide dl { margin: 8px 0; display: grid; gap: 6px; }
 .code-guide dd { margin: 0; color: var(--text-secondary); }
-.slo-breaches summary { white-space: nowrap; }
-.slo-breaches ul { margin: 4px 0; padding: 0 0 0 13px; list-style: none; font-size: 12px; }
+:is(.slo-breaches, .cell-findings) summary { white-space: nowrap; }
+:is(.slo-breaches, .cell-findings) ul { margin: 4px 0; padding: 0 0 0 13px; list-style: none; font-size: 12px; }
 
 .alert-banner { display: grid; gap: 4px; padding: 9px 0; border-bottom: 1px solid var(--border); }
 .alert-row { display: flex; align-items: baseline; gap: 2px 10px; flex-wrap: wrap; }
