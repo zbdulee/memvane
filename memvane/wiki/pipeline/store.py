@@ -697,12 +697,7 @@ class PipelineStore(ImageHistoryMixin, SourceResultsMixin, DecisionLedgerMixin, 
         if before_insert is not None:
             before_insert()
         now = time.time_ns()
-        job_id = self._insert_job(cur, queue, payload, now)
-        if queue == 'verify':
-            from memvane.wiki.pipeline.review_reload import bind_first_review
-
-            # Rule 1: an eligible disabled generation and the manual first-review row bind atomically.
-            bind_first_review(cur, payload, job_id, now)
+        self._insert_job(cur, queue, payload, now, first_review=queue == 'verify')
         if progress is not None:
             self._write_meta(cur, *progress)
         if receipt is not None:

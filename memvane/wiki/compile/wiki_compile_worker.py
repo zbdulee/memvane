@@ -21,7 +21,6 @@ import sqlite3
 import stat
 import subprocess
 import sys
-import traceback
 from datetime import datetime, timezone
 from pathlib import Path
 from memvane.kernel.paths import now_iso
@@ -40,6 +39,7 @@ from memvane.wiki.workspace.api import (queue_lock_path as _queue_lock_path, saf
                                         parse_ts as _parse_ts)
 from memvane.wiki.compile import backfill_work, capacity, job_extraction, proof_progress, supersession, wiki_compile as wc
 from memvane.wiki.compile import source_result
+from memvane.wiki.compile.verify_steps import STEP_FAILED, isolated_step
 from memvane.wiki.verify import api as wiki_verify
 from memvane.wiki.compile.job_source import (SOURCE_FINGERPRINTS_KEY, bind_candidate_source, capture_current_source,
                                             regeneration_candidates,
@@ -1482,51 +1482,16 @@ def _run_verify_pass(
     the budget, and the FIFO queue then spent it on the oldest backlog, so the
     run's own cards stayed `generated` and invisible to recall.
     """
-    try:
-        report = wiki_verify.run(root, config, compile_cfg, produced_targets=produced_targets or [])
-        if isinstance(report, dict) and report.get('reviewRecoveryPending'):
-            from memvane.wiki.compile.ledger_upgrade import queue_recovered_reviews
-            queue_recovered_reviews(root, config, report)
-        # After the reviews: superseded cards retire once their source's rewritten cards passed.
-        supersession.settle(root)
-        return report if isinstance(report, dict) else {}
-    except Exception as exc:
-        # Exception class and failing frame only; the message may name paths.
-        from memvane.diagnostics import api as event_log
-        frames = traceback.extract_tb(exc.__traceback__)[-1:]
-        event_log.emit('compile.verify_pass', outcome='error', reason=type(exc).__name__,
-                       where=(f"{os.path.basename(frames[0].filename)}:{frames[0].lineno}"
-                              if frames else None),
-                       diagnostic_id=_verify_diagnostic(root, exc))
-        return {}
-
-
-def _verify_diagnostic(root: Path, exc: BaseException) -> str | None:
-    """Opt-in detailed diagnostic of a swallowed verify exception, else None.
-
-    Recorded only when a freshly selected compile route names the same install
-    and journal state root this worker's event log is bound to; anything not
-    provable (no binding, other install, lookup failure) records nothing. The
-    exception stays swallowed and the verify outcome is unchanged either way.
-    """
-    try:
-        from memvane.diagnostics import api as diagnostic_trace
-        from memvane.settings.api import diagnostic_enabled
-        from memvane.diagnostics import api as event_log
-        from memvane.journal import api as laya_index_host_route
-        bound = event_log.bound()
-        if not isinstance(bound, dict) or bound.get('stateRoot') is None:
-            return None
-        route = laya_index_host_route.select_route(str(root), action='compile')
-        if (event_log.state_root_for_decision(route) != Path(bound['stateRoot'])
-                or event_log.install_of(route) is None
-                or event_log.install_of(route) != bound.get('install')):
-            return None
-        return diagnostic_trace.capture(route, event='compile.verify_pass',
-                                        reason=type(exc).__name__, exc=exc,
-                                        consent=diagnostic_enabled)
-    except Exception:  # noqa: BLE001 - a diagnostic never alters the outcome
-        return None
+    report = isolated_step(root, wiki_verify.run, root, config, compile_cfg, produced_targets=produced_targets or [])
+    report = report if isinstance(report, dict) else {}
+    if report.get('reviewRecoveryPending'):
+        from memvane.wiki.compile.ledger_upgrade import queue_recovered_reviews
+        if isolated_step(root, queue_recovered_reviews, root, config, report) is STEP_FAILED:
+            # The next pass reconciles the same closed rows first.
+            report['remaining'] = max(1, report.get('remaining', 0))
+    # After the reviews: superseded cards retire once their source's rewritten cards passed.
+    isolated_step(root, supersession.settle, root)
+    return report
 
 
 COMPILE_RUN_LOCK = ct.COMPILE_RUN_LOCK
@@ -1582,9 +1547,13 @@ def _print_busy_report(root):
     from memvane.wiki.compile.ledger_upgrade import upgrade_needed
     queue = qmd_config.ledger(root, ct.SOURCE_QUEUE)
     if queue is not None:
-        report = _busy_report(root, queue)
-        if upgrade_needed(root):
-            report.update(reason='upgrade_owner_active', wakeAfterSeconds=RUN_LOCK_BUSY_RETRY_SECS)
+        try:
+            report = _busy_report(root, queue)
+            if upgrade_needed(root):
+                report.update(reason='upgrade_owner_active', wakeAfterSeconds=RUN_LOCK_BUSY_RETRY_SECS)
+        except (OSError, ValueError, sqlite3.Error):
+            # Rule 3: an unreadable ledger proves nothing is done, so the kick path retries.
+            report = {'processed': 0, 'remaining': 0, 'busy': True, 'wakeAfterSeconds': RUN_LOCK_BUSY_RETRY_SECS}
         print(json.dumps(report, ensure_ascii=False))
 
 

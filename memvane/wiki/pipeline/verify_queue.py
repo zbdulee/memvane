@@ -12,6 +12,9 @@ import json
 import time
 
 from memvane.kernel.memvane_version import plugin_version
+from memvane.wiki.pipeline.review_recovery import (
+    close_retry, finish_recovery_review, held_recovery, settle_superseded_recoveries,
+)
 from memvane.wiki.pipeline.review_reload import (
     _first_review_anchor, receipt, verdict_row_from_job, write_receipt, write_review_suppression,
 )
@@ -238,10 +241,12 @@ class VerifyQueueMixin:
 
     def resume_environment_reviews(self, context_for):
         """Release held replacement bytes once their verifier environment changes."""
+        now = time.time_ns()
         with self._write_tx() as cur:
             cur.execute("UPDATE verify_jobs SET state='done', reason='superseded', pending_blob=NULL, "
                         "updated_ns=? WHERE state='deferred' AND reason='requeue_exhausted' "
-                        f"AND {_NEWER}", (time.time_ns(),))
+                        f"AND {_NEWER}", (now,))
+            settle_superseded_recoveries(cur, now)
             rows = cur.execute("SELECT job_id, payload_json FROM verify_jobs WHERE state='deferred' "
                                "AND reason='requeue_exhausted'").fetchall()
             for row in rows:
@@ -275,6 +280,7 @@ class VerifyQueueMixin:
                 # Rule 1: newer paid history closes its superseded receipt in the same transaction.
                 settle_followup(cur, row['target_path'], row['job_id'], json.loads(row['payload_json']),
                                 'done', 'superseded', now)
+            settle_superseded_recoveries(cur, now)
             rows = cur.execute(
                 f"SELECT * FROM verify_jobs WHERE state = 'queued' AND "
                 f"(COALESCE({_AUTOMATED},0)=0 OR NOT {_NEWER_OPEN}) ORDER BY created_ns, job_id").fetchall()
@@ -329,14 +335,8 @@ class VerifyQueueMixin:
             automated = payload.get('_autoReverify') or payload.get('_retroReview')
             payload.pop('_settlementRetry', None)
             if retry is not None:
-                payload['_settlementRetry'] = retry
-                if state == 'dropped' and reason == 'requeue_exhausted' and not automated:
-                    from memvane.wiki.pipeline.review_reload import verdict_row_from_job, write_review_suppression
-
-                    settled = verdict_row_from_job(row['target_path'], state, reason, payload)
-                    if settled is not None:
-                        proof, verdict = settled
-                        write_review_suppression(cur, row['target_path'], proof, verdict, time.time_ns())
+                state, reason = held_recovery(cur, job_id, payload, state, reason)
+                payload['_settlementRetry'] = retry = close_retry(cur, payload, state, reason, retry)
             now = time.time_ns()
             closed = automated and state in TERMINAL_STATES and reason not in ('verified', 'discarded', 'kept')
             persisted_state, persisted_reason = ('done', 'auto_reverify_stopped') if closed else (state, reason)
@@ -348,7 +348,6 @@ class VerifyQueueMixin:
                 # Rule 1: receipt and audit must follow only a successful queue CAS.
                 settle_followup(cur, row['target_path'], job_id, payload, state, reason, now)
             elif updated and payload.get('_reviewRecovery') and state in TERMINAL_STATES:
-                from memvane.wiki.pipeline.review_recovery import finish_recovery_review
                 # Rule 1: the consumed recovery and the original claim close together.
                 finish_recovery_review(cur, row['target_path'], job_id, payload, state, reason, now)
             elif updated and reason == 'regeneration_first_review_exhausted':
