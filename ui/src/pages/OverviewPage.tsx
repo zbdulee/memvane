@@ -15,6 +15,7 @@ import {
   DORMANT_TOGGLE_TITLE,
   branchText,
   dormantToggleLabel,
+  checkoutKind,
   indexCleanupDetails,
   isDormant,
   isServable,
@@ -72,7 +73,7 @@ function StateBadge({node}: {node: WorktreeNode}) {
   const loss = pathLossDetails(node);
   const cleanup = indexCleanupDetails(node);
   const note = cleanup?.label ?? loss?.retention;
-  const label = node.viewState === 'ready' ? (node.kind === 'main' ? 'main' : '연결') : (loss?.label ?? info.label);
+  const label = node.viewState === 'ready' ? checkoutKind(node) : (loss?.label ?? info.label);
   return (
     <>
       <Badge tone={info.tone} title={stateTitle(node)}>{label}</Badge>
@@ -152,7 +153,7 @@ function Kpis({scoped, overview}: {scoped: readonly WorktreeNode[]; overview: Ov
         <div class="kpi-foot">
           <span>프로젝트 {formatCount(mains.length)}</span>
           <span>worktree {formatCount(worktrees)}</span>
-          {dormant > 0 ? <span title={DORMANT_TOGGLE_TITLE}>해제·없음 {formatCount(dormant)}</span> : null}
+          {dormant > 0 ? <span title={DORMANT_TOGGLE_TITLE}>해제되었거나 없는 체크아웃 {formatCount(dormant)}</span> : null}
         </div>
       </div>
       <div class="kpi-box">
@@ -374,7 +375,7 @@ interface ErrorListProps {
 }
 
 function errorReasonLabel(reason: string): string {
-  return reason ? reason : '원인 코드 없음';
+  return reason ? reason : '사유 코드 없음';
 }
 
 function ErrorList({errors, projectName, totals}: ErrorListProps) {

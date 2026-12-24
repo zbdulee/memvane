@@ -17,8 +17,8 @@ const LINES: Readonly<Record<string, string>> = {
   dedup: '카드 반복 주입',
   sync: '색인 동기화',
   contention: '학습과 다른 작업의 경합',
-  failed: '원인 코드가 없는 실패',
-  learning: '원인 코드가 없는 학습 보류',
+  failed: '사유 코드가 없는 실패',
+  learning: '사유 코드가 없는 학습 보류',
 };
 
 const UPPER_LIMITS: readonly [string, string, string, (value: number) => string][] = [
@@ -43,8 +43,8 @@ const ZERO_LIMITS: Readonly<Record<string, readonly [string, string][]>> = {
     ['vectorCacheInconsistent', '벡터 캐시 불일치'],
   ],
   contention: [['recall', 'Recall 경합']],
-  failed: [['withoutReason', '원인 코드 누락 실패']],
-  learning: [['withoutReason', '원인 코드 누락 학습 보류']],
+  failed: [['withoutReason', '사유 코드 누락 실패']],
+  learning: [['withoutReason', '사유 코드 누락 학습 보류']],
 };
 
 function seconds(value: number) {

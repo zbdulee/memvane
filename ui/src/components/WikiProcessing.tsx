@@ -175,6 +175,8 @@ export function WikiProcessing(props: {
   /** The latest list answer; null until the first one. */
   list: WikiListResponse | null;
   onApplied?: (() => void) | undefined;
+  skipPathsDraft: string | undefined;
+  onSkipPathsDraft: (lines: string | undefined) => void;
 }) {
   const {list, worktree} = props;
   return (
@@ -188,7 +190,8 @@ export function WikiProcessing(props: {
         : null}
       {list === null ? null : <ProcessingStatus list={list} />}
       <ProjectSkipPaths key={props.targetId} targetId={props.targetId} worktree={worktree} readOnly={props.readOnly}
-        refreshToken={props.refreshToken} onApplied={props.onApplied} />
+        refreshToken={props.refreshToken} onApplied={props.onApplied}
+        draft={props.skipPathsDraft} onDraft={props.onSkipPathsDraft} />
     </section>
   );
 }

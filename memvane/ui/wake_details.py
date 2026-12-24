@@ -58,7 +58,7 @@ def wake_deferral_detail(row):
     text = hold_text or _WAKE_REASONS.get(reason, reason)
     lines = [
         '작업 상태  ' + _WORK_STATES.get(state, state),
-        '보류 사유  ' + (text if text != 'unlabeled' else '기존 이벤트에 원인 코드가 없습니다.'),
+        '보류 사유  ' + (text if text != 'unlabeled' else '기존 이벤트에 사유 코드가 없습니다.'),
     ]
     if parsed:
         lines.append(f'기록 코드  deferred:{state}:{reason}')

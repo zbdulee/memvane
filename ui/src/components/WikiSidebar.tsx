@@ -12,7 +12,7 @@ import type {
   WikiStaleReason,
   WorktreeNode,
 } from '../api/types';
-import {CHECKOUT_STATE, branchText, isServable, shownNodes} from '../checkoutState';
+import {CHECKOUT_STATE, branchText, checkoutKind, isServable, shownNodes} from '../checkoutState';
 import {useShowDormant} from '../dormantPref';
 import {navigate, routeHash} from '../router';
 import {allNodes, findGroup} from '../scope';
@@ -211,6 +211,7 @@ function ProjectPicker({selected, projects, readOnly, readOnlyReason, onSynced, 
             onMenuOpenChange={setMenuOpen} onFeedback={setFeedback} onSynced={onSynced} onRestored={onRestored} />
         ) : null}
       </div>
+      {selected === null ? null : <div class="card-sub"><Badge tone="muted">{checkoutKind(selected)}</Badge></div>}
       <MenuFeedback feedback={feedback} />
     </>
   );

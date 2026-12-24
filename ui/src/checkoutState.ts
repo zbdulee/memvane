@@ -49,6 +49,9 @@ const PRESERVATION_REASONS = new Map([
   ['evidence_incomplete', {label: '확인 필요', title: '경로가 있는지, 색인을 참조하는 곳이 있는지 확인하지 못했습니다'}],
   ['project_returned', {label: '경로 복귀', title: '기존 프로젝트 경로가 돌아왔습니다'}],
   ['project_replaced', {label: '경로 교체', title: '같은 경로에서 다른 디렉터리를 발견했습니다'}],
+  ['project_relocated', {label: '폴더 이동', title: '프로젝트 폴더가 다른 위치나 휴지통에 남아 있어 색인을 지우지 않고 보존합니다. '
+    + '같은 볼륨 안에서 옮겼고 색인이 남아 있으면, 폴더를 원래 위치로 되돌렸을 때 다시 동작합니다'}],
+  ['project_unobservable', {label: '폴더 확인 불가', title: '프로젝트 폴더가 남아 있는지 확인할 수 없어 색인을 지우지 않고 보존합니다'}],
   ['clock_unproved', {label: '시각 확인 필요', title: '재부팅이나 시각 변경 등으로 시계 기록을 믿을 수 없어 유예 시간이 지났는지 확인하지 못했습니다'}],
   ['registry_pending', {label: '등록 해제 대기', title: '경로가 사라져 등록이 해제되기를 기다립니다'}],
 ]);
@@ -76,6 +79,10 @@ export function indexCleanupDetails(node: WorktreeNode) {
       return {label, title, timeLabel: '정리 완료 시각', at: cleanup.completedAt};
     }
   }
+}
+
+export function checkoutKind(node: WorktreeNode): string {
+  return node.kind === 'main' ? 'main' : '연결 worktree';
 }
 
 export function isDormant(node: WorktreeNode): boolean {

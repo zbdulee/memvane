@@ -365,12 +365,12 @@ td .figures > :nth-child(n+2) { color: var(--text-secondary); }
   .wiki-settings-table { min-width: 540px; }
   .teacher-settings-table { min-width: 420px; }
   .app-shell, .app-shell-wiki { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr); height: auto; min-height: 100vh; }
-  .wiki-side { max-height: none; }
   .wiki-side .sidebar-scroll { max-height: 55vh; }
   .wiki-side-folded { display: none; }
   .wiki-back { display: inline-flex; margin-bottom: 10px; }
   .app-shell-global { grid-template-rows: auto minmax(0, 1fr); }
   .sidebar { border-right: none; border-bottom: 1px solid var(--border); max-height: 40vh; }
+  .sidebar.wiki-side { max-height: none; }
   .topbar-right { flex-wrap: wrap; flex-shrink: 1; }
   .tab-nav { padding-left: 6px; overflow-x: auto; max-width: 100%; }
   .breadcrumb { margin-left: 16px; }

@@ -17,15 +17,17 @@ function VisibilityPreview({preview}: {preview: ProjectSettingsPreview}) {
 
 interface SettingsProps {
   targetId: TargetId; readOnly: boolean; refreshToken: number; onApplied?: (() => void) | undefined;
+  /** Unsaved patterns, held by the page: opening a card unmounts this form. */
+  draft: string | undefined;
+  onDraft: (lines: string | undefined) => void;
 }
 
 export function ProjectSkipPaths({worktree, ...props}: SettingsProps & {worktree: boolean}) {
   return worktree ? null : <MainSkipPaths {...props} />;
 }
 
-function useProjectSkipPaths({targetId, readOnly, refreshToken, onApplied}: SettingsProps) {
+function useProjectSkipPaths({targetId, readOnly, refreshToken, onApplied, draft, onDraft}: SettingsProps) {
   const [settings, setSettings] = useState<ProjectSettingsState | null>(null);
-  const [draft, setDraft] = useState<string | null>(null);
   const [preview, setPreview] = useState<{data: ProjectSettingsPreview; skipPaths: string[]} | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -48,7 +50,7 @@ function useProjectSkipPaths({targetId, readOnly, refreshToken, onApplied}: Sett
     setError('');
     try {
       if (preview === null) {
-        const skipPaths = draft === null ? (settings?.settings.skipPaths ?? []) : (draft ? draft.split('\n') : []);
+        const skipPaths = draft === undefined ? (settings?.settings.skipPaths ?? []) : (draft ? draft.split('\n') : []);
         const data = await previewProjectSettings(targetId, {skipPaths});
         setPreview({data, skipPaths});
       } else {
@@ -56,7 +58,7 @@ function useProjectSkipPaths({targetId, readOnly, refreshToken, onApplied}: Sett
         setPreview(null);
         if (result.status === 'applied') {
           setSettings(await getProjectSettings(targetId));
-          setDraft(null);
+          onDraft(undefined);
           onApplied?.();
         } else {
           setError('설정이 달라졌습니다. 미리보기를 다시 확인하세요.');
@@ -70,7 +72,7 @@ function useProjectSkipPaths({targetId, readOnly, refreshToken, onApplied}: Sett
   }
 
   function edit(lines: string) {
-    setDraft(lines);
+    onDraft(lines);
     setPreview(null);
   }
 
@@ -111,7 +113,8 @@ function SkipPathsStatus({settings}: {settings: ProjectSettingsState | null}) {
 function MainSkipPaths(props: SettingsProps) {
   const {settings, lines, editable, busy, error, preview, edit, submit} = useProjectSkipPaths(props);
   const uncertain = settings?.skipPathsUncertain ?? 0;
-  return <details class="card-sub">
+  const [startOpen] = useState(props.draft !== undefined);
+  return <details class="card-sub" open={startOpen}>
     <summary>원문 경로 제외{uncertain > 0 ? ` · 확인이 필요한 항목 ${formatCount(uncertain)}건` : ''}</summary>
     {error && <p class="inline-error" role="alert">{error}</p>}
     <SkipPathsStatus settings={settings} />

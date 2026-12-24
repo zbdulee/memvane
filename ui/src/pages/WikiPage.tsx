@@ -510,6 +510,7 @@ export function WikiPage(props: WikiPageProps) {
   const [filter, setFilter] = useState<WikiListFilter>('all');
   const [query, setQuery] = useState('');
   const [appliedQuery, setAppliedQuery] = useState('');
+  const [skipDrafts, setSkipDrafts] = useState<Readonly<Record<TargetId, string | undefined>>>({});
   const activeCard = useCardParam(targetId);
   const {pageRef, titleRef} = useCardFocus(activeCard);
 
@@ -566,6 +567,8 @@ export function WikiPage(props: WikiPageProps) {
               refreshToken={refreshToken}
               list={answered.current?.targetId === targetId ? answered.current.list : null}
               onApplied={props.onRecompiled}
+              skipPathsDraft={skipDrafts[targetId]}
+              onSkipPathsDraft={lines => setSkipDrafts(all => ({...all, [targetId]: lines}))}
             />
           ) : (
             <CardPane

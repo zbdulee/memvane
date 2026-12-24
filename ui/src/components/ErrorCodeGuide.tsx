@@ -23,7 +23,7 @@ export function errorCodeExplanation(code: string): string | undefined {
 }
 
 export function errorCodeNote(code: string): string {
-  if (!code) return '당시 이벤트에 원인 코드가 기록되지 않았습니다. 상세 진단 또는 MemVane 로그를 확인하세요.';
+  if (!code) return '당시 이벤트에 사유 코드가 기록되지 않았습니다. 상세 진단 또는 MemVane 로그를 확인하세요.';
   return errorCodeExplanation(code) ?? '상세 진단이나 MemVane 로그에서 무슨 일이 있었는지 확인하세요.';
 }
 
