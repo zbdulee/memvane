@@ -22,7 +22,7 @@ from memvane.learning.context_learning import global_selector_rules as rules
 from memvane.learning.context_learning import global_selector_sweep as sweep
 from memvane.learning.context_learning import global_selector_wake as wake
 from memvane.learning.context_learning import host_inventory
-from memvane.learning.tests.integration.global_tick_fixture import FAILURE, SWEEPING, UNREAD, TickFixture
+from memvane.learning.tests.integration.global_tick_fixture import FAILURE, UNREAD, TickFixture, sweeping
 from memvane.runtime.types import WakeRetry
 from tests.support.released_writer import ReleasedWriter
 
@@ -240,7 +240,7 @@ class RenewalHolds(TickFixture):
                 stopped.append(1)
                 raise RuntimeError('stopped')
             return write(*args, **options)
-        with patch.dict('os.environ', SWEEPING), patch.object(sweep, '_request', return_value=False), \
+        with sweeping(), patch.object(sweep, '_request', return_value=False), \
                 patch.object(apply, 'write_schedule', side_effect=once), self.assertRaises(RuntimeError):
             sweep.reconcile(self.now)
         self.assertEqual(sweep.sweep_state(self.selector)['targets'], [])
@@ -596,7 +596,7 @@ class SweepRequests(TickFixture):
                     patch.object(sweep, '_targets', return_value=[(root, str(self.project))]), \
                     patch.object(sweep, '_request', side_effect=lambda root, _: asked.append(str(root)) or True):
                 self.watch(root, version=version)
-                with patch.dict('os.environ', SWEEPING), fault:
+                with sweeping(), fault:
                     self.assertTrue(sweep.reconcile(self.now))  # Still owed: the timer keeps checking.
                 self.assertEqual(asked, [root])
                 self.assertEqual(self.ticks(8), ['no_new_gold'])
@@ -610,7 +610,7 @@ class SweepRequests(TickFixture):
             answer = answers[str(root)]
             if isinstance(answer, Exception):raise answer
             return answer
-        with patch.dict('os.environ', SWEEPING), patch.object(sweep, '_request', side_effect=request):
+        with sweeping(), patch.object(sweep, '_request', side_effect=request):
             sweep.reconcile(self.now)
         self.assertEqual([root for root, _ in sweep.sweep_state(self.selector)['targets']], ['/bad', '/kept'])
 

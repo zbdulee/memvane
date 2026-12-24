@@ -1,23 +1,45 @@
 """Periodic checks counted against the passes, trainers and requests they open."""
+from contextlib import contextmanager
 import json
 import sqlite3
+import time
 from unittest.mock import patch
 
 from memvane.kernel import memvane_version
 from memvane.kernel.resource_deferred import ResourceDeferred
 from memvane.learning import selector_maintenance
+from memvane.learning.context_learning import general_teacher, shared
 from memvane.learning.context_learning import global_selector as selector
 from memvane.learning.context_learning import global_selector_apply as apply
 from memvane.learning.context_learning import global_selector_handoff as selector_handoff
 from memvane.learning.context_learning import global_selector_recovery as recovery
 from memvane.learning.context_learning.global_selector_hint import SWEEP_NAME
 from memvane.learning.tests.integration.global_admission_fixture import GlobalWakeFixture
-from memvane.learning.tests.integration.test_global_selector import _RecordingTrainer
+from memvane.learning.tests.integration.test_global_selector import READY, _RecordingTrainer
+from memvane.runtime import runtime_admission
 from memvane.runtime.types import WakeRetry
 
 FAILURE = ('failure', 'trainer_failed')
 UNREAD = ResourceDeferred('global_inventory_unverified')
-SWEEPING = {'QMD_SETUP_GUARD_FIXTURE': '0'}  # The sweep is off in fixtures unless a test asks for it.
+
+
+@contextmanager
+def ready_host():
+    """Every host sample the Selector and a project worker take in this process: ready, whatever machine runs the tests.
+
+    A replay child starts without the fixture's ``setUp``, so it needs the workers' samples pinned as well.
+    """
+    def ready(*_, **__):return {**READY, 'observed_at_mono': time.monotonic()}
+    with patch.object(runtime_admission, 'sample', ready), patch.object(shared, 'resource_report', ready), \
+            patch.object(general_teacher, 'resource_report', ready):
+        yield
+
+
+@contextmanager
+def sweeping():
+    """The sweep, off in fixtures, runs here. Its switch also lets ``runtime_admission.preparation`` sample the host."""
+    with patch.dict('os.environ', {'QMD_SETUP_GUARD_FIXTURE': '0'}), ready_host():
+        yield
 
 
 class TickFixture(GlobalWakeFixture):
@@ -36,7 +58,7 @@ class TickFixture(GlobalWakeFixture):
     def ticks(self, count=40, every=15, **overrides):
         """``count`` periodic checks and the wakes they offer: the statuses of the passes they opened."""
         before = len(self.passes)
-        with patch.dict('os.environ', SWEEPING), \
+        with sweeping(), \
                 patch.object(selector_maintenance, 'request', side_effect=lambda *a, **k: self.requests.append(k)):
             for _ in range(count):
                 recovery.reconcile_wake(self.queue, self.now)

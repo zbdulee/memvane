@@ -4,7 +4,6 @@ The states come from the released writer (``_stage_unsettled_renewal``); every p
 periodic check, never by a direct call. Trainer, clock and renewal spawn are the fixture's.
 """
 from contextlib import closing
-import os
 from pathlib import Path
 import sqlite3
 from types import SimpleNamespace
@@ -20,6 +19,7 @@ from memvane.learning.context_learning import global_selector_sweep as sweep
 from memvane.learning.context_learning import global_selector_wake as wake
 from memvane.learning.context_learning.global_selector_hint import SCHEDULE_NAME
 from memvane.learning.tests.history import test_selector_historical_world_1118 as world
+from memvane.learning.tests.integration.global_tick_fixture import ready_host, sweeping
 from memvane.runtime.types import WakeRetry
 from tests.support import fake_provider
 from tests.support.project import Project
@@ -51,7 +51,7 @@ class Ticks:
             if fields.get('phase') == 'sweep':self.waits.append(fields)
             return emit(event, **fields)
 
-        with patch.dict(os.environ, {'QMD_SETUP_GUARD_FIXTURE': '0'}), patch.object(diagnostics, 'emit', seen), \
+        with sweeping(), patch.object(diagnostics, 'emit', seen), \
                 patch.object(selector_maintenance, 'request', side_effect=lambda *a, **k: self.requests.append(k)):
             for _ in range(count):
                 recovery.reconcile_wake(case.queue, case.now)
@@ -83,7 +83,7 @@ class Ticks:
         case.edits_b = self.edits
         self.edits += 1
         case.capture_b()
-        return case.run_project(self.other)
+        with ready_host():return case.run_project(self.other)
 
     def settle_renewals(self):
         """The newer bundle comes back and finishes both renewals; the returned context runs as that version."""
