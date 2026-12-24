@@ -8,7 +8,6 @@ from unittest.mock import patch
 from memvane.kernel import memvane_version
 from memvane.kernel.resource_deferred import ResourceDeferred
 from memvane.learning import selector_maintenance
-from memvane.learning.context_learning import general_teacher, shared
 from memvane.learning.context_learning import global_selector as selector
 from memvane.learning.context_learning import global_selector_apply as apply
 from memvane.learning.context_learning import global_selector_handoff as selector_handoff
@@ -16,7 +15,7 @@ from memvane.learning.context_learning import global_selector_recovery as recove
 from memvane.learning.context_learning.global_selector_hint import SWEEP_NAME
 from memvane.learning.tests.integration.global_admission_fixture import GlobalWakeFixture
 from memvane.learning.tests.integration.test_global_selector import READY, _RecordingTrainer
-from memvane.runtime import runtime_admission
+from memvane.runtime import api as runtime
 from memvane.runtime.types import WakeRetry
 
 FAILURE = ('failure', 'trainer_failed')
@@ -30,8 +29,7 @@ def ready_host():
     A replay child starts without the fixture's ``setUp``, so it needs the workers' samples pinned as well.
     """
     def ready(*_, **__):return {**READY, 'observed_at_mono': time.monotonic()}
-    with patch.object(runtime_admission, 'sample', ready), patch.object(shared, 'resource_report', ready), \
-            patch.object(general_teacher, 'resource_report', ready):
+    with patch.object(runtime, 'resource_report', ready):
         yield
 
 
