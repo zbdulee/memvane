@@ -16,7 +16,7 @@
 - pass와 sweep은 같은 함수로 「미정산」을 판정한다. 쓰기 증명 실패는 요청만 막고 판정을 바꾸지 않는다.
 - 즉시 학습은 만기를 현재로 쓰는 원장 쓰기다. 새 wake kind, settings 키, 즉시 실행 표시가 필요 없다.
 - 새 저장 필드는 `global-schedule.json`의 `deferReason` 하나다. 갱신 대기 시작 시각은 새 열이나 파일 없이 기존 보류 표의 전용 행 하나에 둔다. 마지막으로 정산한 pass가 본 갱신 목록의 digest도 같은 표의 행 하나에 둔다.
-- 상한은 미정산 동안 하루 1회의 빈 pass다. **하루 상한을 전제로 설계했고 사용자 확인 중이다.**
+- 상한은 미정산 동안 하루 1회의 빈 pass다. 하루 상한은 사용자가 승인했다(값은 상수 `RENEWAL_HOLD_SECONDS` 하나).
 
 ## ROADMAP 주장 판정
 
@@ -77,7 +77,7 @@ ROADMAP에 없는 결함 하나를 더 재현했다. **차단된 case가 새 gol
 
 **나를 고른다.** 저널 phase별 예외가 없고, 신호를 잃어도 멈추는 칸이 없다.
 
-보류에는 하루 상한을 둔다. 무기한으로 두려면 모든 정산이 갱신 목록을 바꾼다는 증명이 필요한데, sweep 파일을 쓰지 못하면 목록이 바뀌지 않는다. 대가는 정산되지 않는 동안 하루 1회의 빈 pass다(trainer 0, 유료 호출 0). ROADMAP의 「빈 pass가 반복되지 않고」는 「하루 1회 이하」로 읽는다(사용자 확인 중).
+보류에는 하루 상한을 둔다. 무기한으로 두려면 모든 정산이 갱신 목록을 바꾼다는 증명이 필요한데, sweep 파일을 쓰지 못하면 목록이 바뀌지 않는다. 대가는 정산되지 않는 동안 하루 1회의 빈 pass다(trainer 0, 유료 호출 0). 이 상한은 사용자가 승인했다.
 
 ### 1. 만기와 보류 (`global_selector_wake.py`)
 
@@ -476,7 +476,11 @@ CodeGraphContext를 이 worktree 경로로 조회하고 `rg`로 보완했다. �
 
 ## first-index와의 관계
 
-first-index 브랜치(`4cc1a2bd`)는 큐 선택(`next_row(due, first)`), sync 진행 정산과 `drain` 인자를 바꾸고 `needs_compute_admission`, `_promote_overflow`, `offer`는 바꾸지 않는다. commit 2의 `drain` 변경은 그 병합 뒤에 올린다. 첫 색인 행은 만기·순위와 무관하게 먼저 실행되므로 전역 행의 재시도 만기가 순서를 바꾸지 않는다. `WakeRetry`는 시도 수와 진행 기록을 건드리지 않는다. 두 변경을 합친 코드는 실행하지 않았다.
+`drain`은 첫 색인이 끝나지 않은 설치의 `laya-sync` 행을 다른 행보다 먼저 고른다(`runtime_wake_policy.first_rows`·`next_row`). 줄지 않은 회차나 실패가 연속 3회면 일반 순서로 돌아간다. 전역 행과의 관계는 다음과 같다.
+
+- 전역 행은 `laya-sync`·`laya-compile`보다 뒤에 도는 등급이라 첫 색인이 진행되는 동안 기다린다. 기다리는 행은 `pending`으로 남고, tick의 `reconcile_wake`는 `if_missing`으로 등록하므로 행과 pass가 늘지 않는다.
+- 전역 행의 정산은 `initial=False`로 지나므로 진행 기록과 시도 수 초기화는 적용되지 않는다. `needs_compute_admission`, `_promote_overflow`, `offer`의 동작은 같다.
+- 커밋 2의 `drain` 변경은 `next_row(due, first_rows(...))`가 고른 행에 적용한다. `admit`은 `drain`의 hook 인자(`on_drop`·`on_stall`·`initial_build`)와 별개로 행에 붙인다.
 
 ## 바꾸는 파일
 
@@ -539,12 +543,10 @@ first-index 브랜치(`4cc1a2bd`)는 큐 선택(`next_row(due, first)`), sync �
 
 ## 사용자 결정
 
-확인 중인 것은 하나다.
-
-- 정산되지 않는 갱신에서 빈 pass를 하루 1회까지 허용한다. 이 문서는 하루 상한을 전제로 한다.
-
 확정된 것은 다음과 같다.
 
+- 정산되지 않는 갱신에서 빈 pass는 하루 최대 1회다. 값은 상수 `RENEWAL_HOLD_SECONDS`에만 둔다(2026-12-24).
+- 다른 배치의 확정된 전환은 그 저널의 기여자를 확인하는 pass만 마무리한다(S39, 2026-12-24).
 - 3회 실패로 차단된 학습은 즉시 학습으로도 실행하지 않는다. 버튼 대신 차단 사유와 재개 시각을 보인다(2026-12-23).
 - 새 gold가 있으면 이전에 막힌 case도 새 배치에 함께 넣고 확인 창에 건수를 보인다.
 - 필요한 메모리는 측정 peak(없으면 `maxRssMib`)로 보이고 시작 기준을 함께 보인다.
@@ -563,5 +565,5 @@ first-index 브랜치(`4cc1a2bd`)는 큐 선택(`next_row(due, first)`), sync �
 - `waiting` 행은 `_finish_schedule`에서만 지운다. 다음 대기의 `waitingSinceEpoch`가 이전 값일 수 있다. 진단 값이고 재현하지 않았다. 이 값을 화면에 쓰는 커밋에서 다룬다.
 - 실제 모델의 적용 단계가 쓰는 메모리. 공유 판정을 유지하는 근거는 코드 확인이다.
 - P2-6의 후속 기동은 기동 함수 호출 1회로 확인했고 실제 프로세스를 띄우지 않았다.
-- first-index와 합친 코드는 실행하지 않았다.
+- 첫 색인이 전역 행을 미루는 실제 시간은 재지 않았다.
 - UI 줄 수는 각 브랜치 증감을 더한 값이다. 실제 병합 결과는 충돌 해소에 따라 달라질 수 있다.
