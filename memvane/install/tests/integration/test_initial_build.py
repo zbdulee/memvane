@@ -14,6 +14,7 @@ from unittest import mock
 
 from memvane.install import api as install
 from memvane.install.tests.support import OTHER_INSTALL, InstallCase
+from memvane.runtime import api as runtime
 
 
 class InitialBuild(InstallCase):
@@ -42,7 +43,8 @@ class InitialBuild(InstallCase):
     def test_phase_moves_registered_to_ready_and_status_only_reads_it(self):
         self.assertEqual(self.status(project_root=str(self.project)),
                          {'status': 'initial_build', 'phase': 'registered', 'reason': None, 'epoch': 1,
-                          'progress': {'stage': 'registered', 'ingest': None, 'vector': None}})
+                          'progress': {'stage': 'registered', 'ingest': None, 'vector': None},
+                          'wake': {'state': 'none'}})
         before = self.record_bytes()
         inspected = install.index_origin_status(str(self.state))
         self.assertEqual((inspected['status'], inspected['journal']['state'], inspected['initialBuild']['phase']),
@@ -85,8 +87,64 @@ class InitialBuild(InstallCase):
         self.assertIn('status', result['wake'])
         self.assertEqual(self.status(), {'status': 'initial_build', 'phase': 'building', 'reason': None,
                                          'epoch': ready['epoch'] + 1,
-                                         'progress': {'stage': 'building', 'ingest': None, 'vector': None}})
+                                         'progress': {'stage': 'building', 'ingest': None, 'vector': None},
+                                         'wake': {'state': 'none'}})
         self.assertEqual(self.target.build()[-1]['buildPhase'], 'ready')
+
+    # -- the build's place in the wake queue ---------------------------------------------
+    def waiting(self):
+        return install.initial_build_waiting(str(self.project))
+
+    def test_predicate_follows_the_registered_phase(self):
+        self.assertTrue(self.waiting())
+        self.target.build()
+        self.assertFalse(self.waiting())
+        install.request_initial_build_rescan(str(self.state))
+        self.assertTrue(self.waiting())
+        self.assertFalse(install.initial_build_waiting(str(self.home)))
+
+    def test_predicate_is_false_for_an_unreadable_or_retired_pointer(self):
+        with mock.patch('memvane.journal.api.build_lookup', side_effect=ValueError('initial_build_pointer_invalid')):
+            self.assertFalse(self.waiting())
+        self.assertEqual(self.target.restore()['status'], 'restored')
+        self.assertFalse(self.waiting())
+
+    def test_predicate_ignores_device_numbers(self):
+        # A reboot may renumber st_dev; the pointer and the record are matched by their fields.
+        real = os.lstat
+
+        def renumbered(path, *args, **kwargs):
+            info = real(path, *args, **kwargs)
+            return os.stat_result([*info[:2], info.st_dev + 1, *info[3:]])
+        with mock.patch.object(os, 'lstat', side_effect=renumbered):
+            self.assertTrue(self.waiting())
+
+    def test_status_shows_the_wake_and_the_work_ahead_without_naming_projects(self):
+        queue = runtime.wake_queue()
+        self.assertEqual(self.status()['wake'], {'state': 'none'})
+        queue.offer('laya-sync', str(self.project))
+        queue.offer('laya-compile', '/synthetic/other', now=1)
+        with queue.connect() as db:
+            db.execute("UPDATE wakes SET status='running' WHERE kind='laya-compile'")
+        wake = self.status()['wake']
+        self.assertEqual(wake, {'state': 'waiting', 'attempts': 0, 'first': True, 'retryInSeconds': 0,
+                                'ahead': {'running': 'laya-compile', 'waiting': {}}})
+        self.assertEqual(install.index_origin_status(str(self.state))['initialBuild']['wake'], wake)
+        with queue.connect() as db:
+            db.execute("UPDATE wakes SET status=CASE kind WHEN 'laya-sync' THEN 'running' ELSE 'pending' END")
+        self.assertEqual(self.status()['wake']['state'], 'running')
+
+    def test_status_of_a_wake_kept_outside_a_full_queue_or_an_unreadable_queue(self):
+        queue = runtime.wake_queue()
+        kept = 0
+        while queue.offer('laya-compile', '/synthetic/p%d' % kept, now=1) == 'queued':
+            kept += 1
+        self.assertEqual(queue.offer('laya-sync', str(self.project)), 'retained')
+        self.assertEqual(self.status()['wake'],
+                         {'state': 'waiting', 'attempts': 0, 'first': False, 'retryInSeconds': 0,
+                          'ahead': {'running': None, 'waiting': {'laya-compile': kept}}})
+        queue.path.write_bytes(b'not a database')
+        self.assertEqual(self.status()['wake'], {'state': 'unknown'})
 
     def test_a_busy_build_owner_refuses_the_writers(self):
         before = self.record_bytes()

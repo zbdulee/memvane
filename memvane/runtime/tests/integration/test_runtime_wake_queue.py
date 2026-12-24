@@ -402,6 +402,7 @@ class DrainThroughSeam(FixtureCase):
     def test_bounded_worker_rewakes_retained_rows_even_after_failure(self):
         self.queue.put('learning', '/synthetic/a', now=0)
         execute = lambda _row: True
+        hooks = {name: object() for name in ('on_drop', 'on_stall', 'initial_build')}
         for outcome in ({'status': 'pending', 'runs': 8}, RuntimeError('worker failed')):
             with self.subTest(outcome=type(outcome).__name__):
                 side_effect = outcome if isinstance(outcome, Exception) else None
@@ -410,11 +411,11 @@ class DrainThroughSeam(FixtureCase):
                     with patch.object(runtime, 'wake') as rewake:
                         if isinstance(outcome, Exception):
                             with self.assertRaises(RuntimeError):
-                                runtime._drain_and_rewake(self.queue, 123, execute=execute)
+                                runtime._drain_and_rewake(self.queue, 123, execute=execute, **hooks)
                         else:
-                            self.assertEqual(runtime._drain_and_rewake(self.queue, 123, execute=execute), outcome)
-                        draining.assert_called_once_with(self.queue, lease_fd=123, execute=execute,
-                                                         on_drop=None, on_stall=None)
+                            self.assertEqual(runtime._drain_and_rewake(self.queue, 123, execute=execute, **hooks),
+                                             outcome)
+                        draining.assert_called_once_with(self.queue, lease_fd=123, execute=execute, **hooks)
                         rewake.assert_called_once_with(background=True)
             self.assertEqual(len(self.rows()), 1)
 

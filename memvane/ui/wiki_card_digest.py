@@ -1,10 +1,11 @@
 """Per-card digests of the Wiki list, kept in the dashboard server's memory.
 
 A card has a head entry (the generated-status prefix check of its first
-``HEAD_BYTES``) or a full entry (also status, title, tokens, provenance, card
-SHA, built from up to ``limit + 1`` bytes). The list reads the head of a card
-or the full card only where it needs one, as the uncached list did, and never
-keeps card text: search text is returned to the caller and dropped there.
+``HEAD_BYTES``), an identity entry (also live and ``canonicalKey``, for
+``related``) or a full entry (also status, title, tokens, provenance, card SHA,
+built from up to ``limit + 1`` bytes). The list reads the head of a card or the
+full card only where it needs one, as the uncached list did, and never keeps
+card text: search text is returned to the caller and dropped there.
 
 An entry is reused while the card's change identifier is unchanged:
 ``(st_dev, st_ino, st_size, st_mtime_ns, st_ctime_ns)``. Every rewrite of a card
@@ -21,9 +22,9 @@ hide behind an unchanged identifier.
 
 What depends on other files (source freshness, skip settings, the verify ledger)
 is never cached here. Nothing here writes to disk. An entry is kept only up to
-``MAX_ENTRY_BYTES`` (a larger digest keeps its head check). One request keeps at
-most ``MAX_CACHE_BYTES`` of entries, which then replace its root's cache; the
-cache holds at most ``MAX_ROOTS`` roots and ``MAX_CACHE_BYTES`` in all, evicting
+``MAX_ENTRY_BYTES`` (a larger digest keeps head check and identity). One request
+keeps at most ``MAX_CACHE_BYTES`` of entries, which then replace its root's
+cache; the cache holds at most ``MAX_ROOTS`` roots and ``MAX_CACHE_BYTES`` in all, evicting
 the least recently listed roots first. Sizes are ``sys.getsizeof`` sums.
 """
 from __future__ import annotations
@@ -110,10 +111,10 @@ class CardDigests:
         except OSError:
             return None
 
-    def _known(self, path, key, *, full):
+    def _known(self, path, key, field):
         for source in (self._seen, self._old):
             found = source.get(path)
-            if found is not None and found[0] == key and (not full or 'status' in found[1]):
+            if found is not None and found[0] == key and field in found[1]:
                 self._remember(path, found)
                 return found[1]
         return None
@@ -139,7 +140,7 @@ class CardDigests:
         key = self._key(path)
         if key is None:
             return None
-        found = self._known(path, key, full=False)
+        found = self._known(path, key, 'quick')
         if found is not None:
             return found
         read = self._read(path, key, HEAD_BYTES)
@@ -148,12 +149,12 @@ class CardDigests:
         key, data, after = read
         return self._keep(path, key, {'quick': head_is_generated(data)}, after)
 
-    def full(self, path, build, *, limit, text=False):
+    def full(self, path, build, *, limit, text=False, field='status'):
         """The full digest ``build(raw, info)`` of ``path``; with ``text`` read again and returned with its text."""
         key = self._key(path)
         if key is None:
             return None
-        found = None if text else self._known(path, key, full=True)
+        found = None if text else self._known(path, key, field)
         if found is not None:
             return found
         read = self._read(path, key, limit + 1)
@@ -182,7 +183,7 @@ class CardDigests:
         size = estimated_bytes(digest) + overhead
         if size > MAX_ENTRY_BYTES:
             # Too large to keep whole: keep its head check so the next list skips it without a read.
-            head = {'quick': digest['quick']}
+            head = {name: digest[name] for name in ('quick', 'identity') if name in digest}
             self._remember(path, (key, head, estimated_bytes(head) + overhead))
         else:
             self._remember(path, (key, digest, size))

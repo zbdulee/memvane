@@ -45,6 +45,12 @@ def build_lookup(project_root):
     return implementation(project_root)
 
 
+def initial_build_waiting(project_root):
+    """Whether the project's first index is registered and not ``ready`` yet; False when unreadable."""
+    from memvane.install.initial_build import waiting as implementation
+    return implementation(project_root)
+
+
 def build_owner(state_root):
     from memvane.install.initial_build import owner as implementation
     return implementation(state_root)
@@ -88,7 +94,7 @@ def index_origin_status(state_root):
 
 
 def initial_build_status(state_root, *, project_root=None):
-    """The build's ``{status, phase, reason, epoch}``; ``project_root`` must own the build when given."""
+    """The build's ``{status, phase, reason, epoch, progress, wake}``; ``project_root`` must own the build when given."""
     from memvane.install.application.onboarding_workflow import initial_build_status as implementation
     return implementation(state_root, project_root=project_root)
 

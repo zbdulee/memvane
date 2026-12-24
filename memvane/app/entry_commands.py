@@ -19,8 +19,10 @@ def runtime_work_main(argv):
         return code
     from memvane.runtime.api import runtime_main as main
     from memvane.app.wiring import dispatch, drop_event, stall_event
+    from memvane.install.api import initial_build_waiting
     from memvane.learning.api import run_automatic_learning
     return main(argv, execute=dispatch, on_drop=drop_event, on_stall=stall_event,
+                initial_build=initial_build_waiting,
                 reconcile=lambda queue, now: run_automatic_learning(queue, global_selector=True, reconcile_at=now),
                 recovery_pending=lambda: run_automatic_learning(global_selector=True))
 

@@ -22,3 +22,10 @@ PRUNE_REASON = 'pruned_by_age'
 PRUNE_CLOCK_MAX_GAP_DAYS = 5 * 366
 PRUNE_CLOCK_RATIO_GAP_DAYS = 3 * 365
 PRUNE_CLOCK_CONFIRM_SECONDS = 24 * 3600
+
+# The wiki lint (``wiki_lint``) shares the child's time limit: it gets at most
+# ``LINT_SECONDS`` and leaves ``LINT_RESERVE_SECONDS`` of it to the dedup scan.
+LINT_SECONDS = 20.0
+LINT_RESERVE_SECONDS = 70.0
+# How much of a card the lint reads: the dashboard's card limit.
+LINT_CARD_BYTES = 256 * 1024

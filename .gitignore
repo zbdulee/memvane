@@ -48,3 +48,4 @@ __pycache__/
 .memvane/wiki/.memvane-root
 # Card replacements waiting for verification (published on a verify pass)
 .memvane/wiki/**/.*.pending-*
+.memvane/wiki/**/.*

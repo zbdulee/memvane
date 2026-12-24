@@ -107,6 +107,8 @@ after one selector runtime failed and another counted it; this and every other
 `wiki.card` outcome measured after such a failure carry `measureId`, `attempts`
 and the `failure` codes.
 
+`wiki.lint` is the deterministic wiki check of the lifecycle child. `completed` carries `missingRelated`, `ambiguousRelated`, `duplicatePairs`, `unreadable`, `cardCount` and `ms`; `interrupted` carries `reason` (`lint_deadline` resumes on the next run). A run over an unchanged wiki writes no line.
+
 `index.build.progress` lines record the latest completed pass's stage and available ingest or vector counts. These are snapshots; when no recent line is available, `index-build-status` reports unknown counts rather than zero.
 
 A `wake.sync` line whose pass left linked worktree views without a current generation carries `linked`: `waiting` (the view or its vectors are still pending), `held` (refused until that checkout changes) and `reasons` (count per reason code). The pass itself is `indexed`/`unchanged` when the main view published; linked views alone never make it `failed`. The same pass's `sync.profile` line carries `main` (the main view's own outcome), `passState`, `linked` with `pending` (what happens to the waiting views) and `linkedViews` (hashed view ids with their states), and the sync owner fields (`ownerCalls`, `ownerBusy`, `ownerContended`, `ownerWaitMs`, `ownerHoldMs`, `ownerHoldMaxMs`, …).

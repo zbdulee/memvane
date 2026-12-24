@@ -92,8 +92,8 @@ class WikiCardDigestTests(reads.WikiListReadCase):
             self.assertLess(peak, one + 2 * size, (one, peak))
             entries = {path.split('/.memvane/wiki/')[1]: digest
                        for _, path, digest in wiki_card_digest.cached_entries()}
-            # Its digest is over an entry's bytes: the cache keeps only the head check.
-            self.assertEqual(set(entries['aa/wide.md']), {'quick'})
+            # Its digest is over an entry's bytes: the cache keeps the head check and the identity.
+            self.assertEqual(set(entries['aa/wide.md']), {'quick', 'identity'})
             self.assertEqual({entries[f'big/t{index:02d}.md']['quick'] for index in range(count)}, {False})
             # Titles that each fit an entry stop at the request's budget while it reads them.
             budget = 64 * 1024
@@ -192,3 +192,31 @@ class WikiCardDigestTests(reads.WikiListReadCase):
                 view, short = self._list_reads(limit=3)
             self.assertEqual((view, sorted(short)), (expected, sorted(read)))
             self.assertEqual(self._list_reads(limit=3)[1], [])
+
+    def _linking_card(self):
+        path = self.project.wiki / 'concepts' / 'linking.md'
+        path.write_text('---\nstatus: generated\nrelated:\n  - "bulk key"\n---\n# L\n', encoding='utf-8')
+        keyed = self.project.wiki / 'zzz' / 'keyed.md'
+        keyed.parent.mkdir()
+        keyed.write_text('---\nstatus: generated\ncanonicalKey: "bulk key"\n---\n# K\n', encoding='utf-8')
+        return [{'name': 'bulk key', 'rel': 'zzz/keyed.md'}]
+
+    def _related(self):
+        """``(related, rels read)`` of one card detail."""
+        from memvane.ui import wiki_card_digest
+        with mock.patch.object(wiki_card_digest, 'read_proved', wraps=wiki_card_digest.read_proved) as spy:
+            front = wiki_adapters.wiki_card(self.id, 'concepts/linking.md', home=self.home)['frontmatter']
+        return front['related'], [str(call.args[0]).split('/.memvane/wiki/')[1] for call in spy.call_args_list]
+
+    def test_related_reads_each_card_once_and_the_list_still_reads_after_it(self):
+        self._bulk_cards(8)
+        expected = self._linking_card()
+        count = len(wiki_adapters._scan_cards(self.project.root)[0])
+        with self._cache(-1.0):
+            related, read = self._related()
+            self.assertEqual((related, len(read)), (expected, count))
+            self.assertEqual(self._related(), (expected, []))
+            # Identity entries serve the head check of the cards past the limit.
+            view = self.list(limit=1)
+            self.assertEqual((len(view['cards']), view['truncated']), (1, True))
+            self.assertEqual(self._related(), (expected, []))

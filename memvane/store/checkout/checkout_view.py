@@ -301,25 +301,25 @@ def register_worktree(project_root, repository, *, deadline=None):
 _capture_cache = threading.local()
 
 
+# Defined once: ctypes keeps a class made per call alive, so a pass over many cards would grow by one each time.
+class _DarwinStatFS(ctypes.Structure):
+    _fields_ = [('bsize', ctypes.c_uint32), ('iosize', ctypes.c_int32), ('blocks', ctypes.c_uint64),
+                ('bfree', ctypes.c_uint64), ('bavail', ctypes.c_uint64), ('files', ctypes.c_uint64),
+                ('ffree', ctypes.c_uint64), ('fsid', ctypes.c_int32 * 2), ('owner', ctypes.c_uint32),
+                ('type', ctypes.c_uint32), ('flags', ctypes.c_uint32), ('subtype', ctypes.c_uint32),
+                ('fstype', ctypes.c_char * 16), ('mount', ctypes.c_char * 1024), ('source', ctypes.c_char * 1024),
+                ('flags_ext', ctypes.c_uint32), ('reserved', ctypes.c_uint32 * 7)]
+
+
 def _cache_filesystem(path):
     # Native statfs identifies the filesystem without a subprocess. Unknown
     # timestamp semantics always use the existing full Git path.
     if sys.platform != 'darwin' or ctypes.sizeof(ctypes.c_void_p) != 8:
         return None
-    class DarwinStatFS(ctypes.Structure):
-        _fields_ = [('bsize', ctypes.c_uint32), ('iosize', ctypes.c_int32),
-                    ('blocks', ctypes.c_uint64), ('bfree', ctypes.c_uint64),
-                    ('bavail', ctypes.c_uint64), ('files', ctypes.c_uint64),
-                    ('ffree', ctypes.c_uint64), ('fsid', ctypes.c_int32 * 2),
-                    ('owner', ctypes.c_uint32), ('type', ctypes.c_uint32),
-                    ('flags', ctypes.c_uint32), ('subtype', ctypes.c_uint32),
-                    ('fstype', ctypes.c_char * 16), ('mount', ctypes.c_char * 1024),
-                    ('source', ctypes.c_char * 1024), ('flags_ext', ctypes.c_uint32),
-                    ('reserved', ctypes.c_uint32 * 7)]
-    value = DarwinStatFS()
+    value = _DarwinStatFS()
     libc = ctypes.CDLL(None, use_errno=True)
     statfs = libc.statfs
-    statfs.argtypes = (ctypes.c_char_p, ctypes.POINTER(DarwinStatFS))
+    statfs.argtypes = (ctypes.c_char_p, ctypes.POINTER(_DarwinStatFS))
     statfs.restype = ctypes.c_int
     if statfs(os.fsencode(path), ctypes.byref(value)) != 0 or value.fstype != b'apfs':
         return None
