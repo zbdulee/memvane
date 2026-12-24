@@ -45,6 +45,12 @@ def dry_run(cwd, *, now=None):
     return implementation(cwd, now=now)
 
 
+def lint_summary(root):
+    """The last wiki lint result of ``root`` (``wiki_lint.summary``); None where the lint is off."""
+    from memvane.wiki.lifecycle.wiki_lint import summary as implementation
+    return implementation(root)
+
+
 def preview_wiki_trash(targets):
     """Seal the wiki trash of proved main targets within one apply call's bounds (no CLI, no writes)."""
     from memvane.wiki.lifecycle.wiki_trash import preview_wiki_trash as implementation

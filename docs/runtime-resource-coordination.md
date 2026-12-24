@@ -32,11 +32,9 @@ development execution guard is separate; see
   takes the same provider activity only when a view's vector fill has content no
   stored set holds (`_schema3_vectors`); one pass embeds content shared by two
   views once, and a refused lane or service leaves the lexical generation
-  published and the wake `deferred`. Before each provider call the fill
-  yields (`laya_sync_yield_priority`) to another project's initial build
-  waiting on the owner (`_initial_build_waiting`), whose wake is pulled ahead. A pass whose main-view
-  fill added embedding sets but did not finish (including a stop on that
-  yield or on a provider failure) is acknowledged and offers its own wake
+  published and the wake `deferred`. A pass whose main-view
+  fill added embedding sets but did not finish (including a stop on a
+  provider failure) is acknowledged and offers its own wake
   again 30 seconds later (`WakeQueue.offer(delay=)`), inside the worker's
   reclaim window; another due wake runs before it. A pass with no
   fill progress stays `pending` and backs off; after 144 consecutive counted
@@ -124,7 +122,7 @@ development execution guard is separate; see
   `waiting` reason once per consecutive run of the same deferral. Initial route
   and full attestation failures share one `unproved` event per distinct code
   (up to 16 codes per installation). Binding resets both sets of diagnostics.
-- A `laya-sync` pending result with committed schema3 ingest or vector progress uses the exact detail `deferred:pending:schema3_progress_ingest` or `deferred:pending:schema3_progress_vector`. The wake retries in 30 seconds without incrementing its attempt count; pending without durable progress keeps the ordinary retry policy.
+- A `laya-sync` pending result with committed schema3 ingest or vector progress uses the exact detail `deferred:pending:schema3_progress_ingest` or `deferred:pending:schema3_progress_vector`. The wake retries in 30 seconds without incrementing its attempt count; pending without durable progress keeps the ordinary retry policy. An initial build is due again at once and starts its attempt count over, but only when the pass left fewer cards than any pass before it; otherwise the pass counts as a failure.
 - A deferred full proof retries in 5 seconds. A moved worker selection that keeps deferring past `MOVED_DEFER_LIMIT` counts as a transient start failure and follows the owner state's durable backoff.
 - `chunkDocumentByTokens` returns chunks in source position order. A
   re-split first-pass chunk can end after the next overlapping chunk starts,
@@ -135,11 +133,12 @@ development execution guard is separate; see
 - A failed sync/compile child's last 4 KB of stderr is kept per wake in the
   private `runtime-wake-failures.json` beside the wake queue; a deferred
   child result records its fixed `state`/`reason` codes there instead.
-- A selected sync yields (`laya_sync_yield_priority`), at each provider call
-  and between rounds, to another project's initial build whose recent attempt
-  ended deferred on a busy sync owner (`_initial_build_waiting`); that build's existing wake is pulled to
-  due 0 first. An initial build waits up to `SYNC_OWNER_WAIT_SECONDS` for the
-  owner on each round.
+- The queue picks a project's initial build before every other due row,
+  selected syncs and compiles included, once the running child ends
+  (`runtime_wake_policy.first_rows`). After three failures in a row
+  (`INITIAL_BUILD_FAILURE_CAP`) the build returns to the ordinary order until
+  a pass lowers its backlog. An initial build waits up to
+  `SYNC_OWNER_WAIT_SECONDS` for the owner on each pass.
 - Selected Laya route queries: `embed_resident.admit_query` checks
   `EMBED_POLICY` with `Coordinator.index_check` within the hook's two-second
   provider budget and acquires no compute or control lease. Refusal reports

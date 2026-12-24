@@ -1914,6 +1914,11 @@
       "layer": "adapter",
       "pinned": false
     },
+    "memvane/wiki/lifecycle/wiki_lint.py": {
+      "context": "wiki/lifecycle",
+      "layer": "adapter",
+      "pinned": false
+    },
     "memvane/wiki/lifecycle/wiki_lifecycle.py": {
       "context": "wiki/lifecycle",
       "layer": "adapter",

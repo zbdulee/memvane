@@ -1,4 +1,6 @@
 """Synthetic Git checkout cache; no live project or runtime."""
+import ctypes
+import gc
 import os
 import json
 import subprocess
@@ -135,6 +137,15 @@ class CheckoutCacheChecks(existing.CheckoutCase):
         clock = mock.patch.object(view.time, 'time_ns', side_effect=lambda: now_ns() + 2_000_000_000)
         clock.start()
         self.addCleanup(clock.stop)
+
+    def test_filesystem_probe_defines_no_type_per_call(self):
+        def structures():
+            gc.collect()
+            return len(ctypes.Structure.__subclasses__())
+        first = view._cache_filesystem(self.root)
+        before = structures()
+        self.assertEqual({view._cache_filesystem(self.root) for _ in range(20)}, {first})
+        self.assertEqual(structures(), before)
 
     def test_stable_checkout_avoids_repeating_git_after_full_proof(self):
         repository, worktree = self.bind(self.root)

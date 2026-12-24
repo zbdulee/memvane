@@ -9,6 +9,18 @@ wake 큐, admission, lease와 자원 정책을 다룬다. wake kind는 `laya-syn
 selector 유지보수의 재시도 예약은 기존 `learning` kind와 canonical project
 target을 사용한다. `laya-sync` 행의 due는 학습 backoff로 미루지 않는다.
 
+큐는 게시된 색인이 없거나 다시 만드는 중인 프로젝트의 첫 색인 행을 가장 먼저
+고른다(`runtime_wake_policy.first_rows`). 첫 색인인지는 `drain`이 받은
+`initial_build` callback이 답한다(app이 `install.api.initial_build_waiting`을
+넣는다). callback이 없거나 예외를 내면 일반 순서다. 첫 색인이 여러 개면 기한이
+이른 것부터 한 회차씩 번갈아 돈다. 실행 중인 작업은 중단하지 않는다.
+카드가 남은 회차는 남은 수가 최저치보다 줄었을 때만 바로 다시 기한이 되고 실패
+수를 0으로 되돌린다. 줄지 않은 회차와 실패는 세며, 연속 3회
+(`INITIAL_BUILD_FAILURE_CAP`)부터 일반 순서로 돌아가고 기존 backoff와 retry cap을
+따른다. 최저치는 `runtime-wake-progress.json`에 두고 중간 실패에는 지우지 않는다.
+기록의 `of`는 센 작업(view와 첫 빌드·재빌드 구분)이다. 다른 브랜치나 게시된
+색인의 재빌드는 자기 최저치로 시작한다.
+
 `laya-compile`의 `deferred:pending:compile_progress`는 backlog(source 큐 행과
 시도할 refresh 이벤트)가 pass 앞보다 줄어든 pass다. 남은 작업은 30초 뒤
 재시도하고 기존 실패 횟수를 늘리지 않는다. 선택 실행은 pass 뒤의 backlog를
@@ -35,7 +47,7 @@ wake 이벤트의 `outcome`은 dispatcher(`memvane/app/runtime_dispatch.py`)가 
 
 백그라운드 프로세스는 호스트 설치 기록과 경로·manifest를 확인한 최신 1.x 번들에서 실행한다. 자기 번들이 사라지거나 바뀌면 timer와 worker는 기존 wake를 보존하고 후속 프로세스에 넘긴다. 설치 기록을 확인할 수 없으면 기존 큐를 남긴 채 재시도하며, 백그라운드 번들 목록 확인 실패는 1시간이 아니라 짧은 재시도 간격(60초→300초→3600초 백오프, 설치 기록 변경 시 초기화) 뒤 다시 확인한다. 프로젝트의 journal·provider 증명은 후속 worker가 다시 수행한다.
 
-`wake_cancel.py`는 한 (kind, target)의 wake 행과 overflow 여부, 큐 DB에 남아 있을 수 있는 `wake_cancellations` 감사 행을 읽기 전용으로 보여 준다(install의 `build-wake-status`). wake 행을 지우는 경로는 없다.
+`wake_cancel.py`는 한 (kind, target)의 wake 행과 overflow 여부, 큐 DB에 남아 있을 수 있는 `wake_cancellations` 감사 행을 읽기 전용으로 보여 준다(install의 `build-wake-status`). `initial_build`를 받으면 `drain`과 같은 순서로 계산한 자리(`place`: 우선 여부, 기한까지 남은 초, 실행 중인 다른 작업의 종류, 먼저 뽑힐 행의 종류별 수)를 더한다. wake 행을 지우는 경로는 없다.
 
 `Coordinator`의 gate(`provider.lock`·`control.lock`·`trainer.lock`·`compute.lock`)가 다른 holder에게 잡혀 있으면 `learning_compute_busy`(기한이 있는 대기는 `learning_inference_deadline`)로 미루고, `ResourceDeferred.report`의 `gate`에 그 gate 이름(`provider`·`control`·`trainer`·`compute`)을 싣는다. 사유 코드는 gate와 무관하게 같다. 색인·초기 빌드·recall 경로(`index_check`, `index_activity`)는 학습 gate나 추론 demand를 기다리지 않고 `index-recovery.json`으로 별도 hysteresis 상태를 유지하며, 거절 사유는 `index_deferred_resource`를 쓴다. `trainer.lock`이 잡힌 상태를 확인하면 `index-demand.json`(TTL 10초)을 기록한다. 학습 잠금이나 회수 가능량을 확인할 수 없으면 실제 가용 메모리로 판정한다. 프로젝트 trainer의 활성 RSS 예약은 색인 admission에 `total_mib` 상한까지 더한다. 전역 Selector 학습은 색인에 RSS credit을 게시하지 않고 `priority_work()`는 커밋된 group 경계에서 확인한다. 전역 trainer 부모의 hard stop과 프로젝트 trainer의 양보 기한은 계속 적용한다.
 

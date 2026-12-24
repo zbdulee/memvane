@@ -604,7 +604,7 @@ def _require_build_project(record, project_root):
 
 
 def initial_build_status(state_root, *, project_root=None):
-    """Read the single-store build's durable phase."""
+    """Read the single-store build's durable phase and its place in the wake queue."""
     from memvane.install import initial_build
     state = _private_parent(state_root)
     record = initial_build.read_v1(state)
@@ -613,6 +613,7 @@ def initial_build_status(state_root, *, project_root=None):
     if record is None:
         _fail('initial_build_missing')
     from memvane.diagnostics.api import build_progress_events
+    from memvane.install.runtime_wake_cancel import build_wake
     progress = {'stage': record['phase'], 'ingest': None, 'vector': None}
     for event in build_progress_events(state):
         if (event.get('event') != 'index.build.progress'
@@ -629,7 +630,8 @@ def initial_build_status(state_root, *, project_root=None):
                     and 0 <= counts['done'] <= counts['total']):
                 progress[key] = counts
     return {'status': 'initial_build', 'phase': record['phase'],
-            'reason': record['reason'], 'epoch': record['epoch'], 'progress': progress}
+            'reason': record['reason'], 'epoch': record['epoch'], 'progress': progress,
+            'wake': build_wake(record['identity']['projectRoot'])}
 
 
 def request_initial_build_rescan(state_root, *, project_root=None):

@@ -10,7 +10,7 @@ from contextlib import contextmanager
 
 
 class _Coordinator:
-    # None: the wake queue the priority probe reads resolves under the test runtime root.
+    # The sync code of a release tag run through this harness reads it; None is the test runtime root.
     root = None
 
     @contextmanager
