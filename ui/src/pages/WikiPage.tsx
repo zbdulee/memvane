@@ -34,6 +34,7 @@ import {
   WikiVerifyBadge,
   WikiVerifyStatusPanel,
 } from '../components/WikiCardActions';
+import {relatedHref} from '../relatedLink';
 import {routeHash} from '../router';
 import {formatClock, formatCount, formatRelative, safeText} from '../text';
 
@@ -334,25 +335,9 @@ function spansOf(spans: readonly SourceSpan[], path: string): LineRange[] {
   return spans.filter(span => span.path === path).map(span => ({startLine: span.startLine, endLine: span.endLine}));
 }
 
-/** The card rel a frontmatter `related` entry names, or null when it is not a known card. */
-function relatedRel(item: string, resolveCard: (name: string) => string | null): string | null {
-  let clean = item.trim();
-  if (clean.startsWith('[[') && clean.endsWith(']]')) clean = clean.slice(2, -2).split('|')[0]?.trim() ?? '';
-  if (clean.startsWith('.memvane/wiki/')) clean = clean.slice('.memvane/wiki/'.length);
-  if (clean === '') return null;
-  const direct = resolveCard(clean);
-  if (direct !== null) return direct;
-  const stem = clean.split('/').pop()?.replace(/\.md$/, '') ?? '';
-  const byStem = stem === '' ? null : resolveCard(stem);
-  if (byStem !== null) return byStem;
-  // A `.md` path outside the loaded list (filtered or truncated) still opens through the card endpoint.
-  return clean.endsWith('.md') ? clean : null;
-}
-
-function Frontmatter({detail, targetId, resolveCard}: {
+function Frontmatter({detail, targetId}: {
   detail: WikiCardDetail;
   targetId: TargetId;
-  resolveCard: (name: string) => string | null;
 }) {
   const front = detail.frontmatter;
   const revisions = Object.entries(front.sourceRevisions);
@@ -384,11 +369,10 @@ function Frontmatter({detail, targetId, resolveCard}: {
               {front.related.length === 0 ? '—' : (
                 <div class="cell-badges">
                   {front.related.map(item => {
-                    const rel = relatedRel(item, resolveCard);
-                    const href = rel === null ? null : cardHash(targetId, rel);
+                    const href = relatedHref(item, rel => cardHash(targetId, rel));
                     return href === null
-                      ? <Badge key={item} tone="muted" mono>{safeText(item)}</Badge>
-                      : <a key={item} href={href} class="badge badge-blue badge-btn mono" title={safeText(rel)}>{safeText(item)}</a>;
+                      ? <Badge key={item.name} tone="muted" mono>{safeText(item.name)}</Badge>
+                      : <a key={item.name} href={href} class="badge badge-blue badge-btn mono" title={safeText(item.rel)}>{safeText(item.name)}</a>;
                   })}
                 </div>
               )}
@@ -416,7 +400,7 @@ function CardDetail(props: {
   return (
     <div class="wiki-detail">
       {props.overBudget ? <p class="card-sub">{OVER_BUDGET_HINT}</p> : null}
-      <Frontmatter detail={detail} targetId={targetId} resolveCard={props.resolveCard} />
+      <Frontmatter detail={detail} targetId={targetId} />
       <WikiVerifyStatusPanel
         key={`${detail.targetId}:${detail.rel}`}
         detail={detail}

@@ -79,6 +79,8 @@ refresh already enqueued for the same source hash is not enqueued again until
 trigger consent; minimal settings (`settingsModel: "minimal"`) need none. Only the selected memvane-db route acts; the legacy
 QMD route only measures `ineligible`.
 
+A selected-route run is followed by the read-only wiki lint (`wiki_lint`).
+
 After the lifecycle run, the same child runs the retroactive dedup scan
 (`wiki_dedup_scan.run`), which queues near-duplicate card pairs for the
 wiki-dedup resolver from the selected route's stored vectors.
@@ -104,6 +106,7 @@ from memvane.settings import api as source_text
 from memvane.wiki.card import api as wc
 from memvane.wiki.card.types import FRONTMATTER_RE, SOURCE_KIND_FILE, SOURCES_INVALID, FRESH, STALE
 from memvane.wiki.lifecycle import types as lifecycle_types
+from memvane.wiki.lifecycle.census_progress import card_paths
 from memvane.wiki.lifecycle import census_progress, wiki_retire_guards, wiki_source_retire
 
 DEFAULT_MAX_CARDS = 300
@@ -166,27 +169,6 @@ def max_cards(scan_cfg: dict) -> int:
     except (TypeError, ValueError):
         return DEFAULT_MAX_CARDS
     return value if value > 0 else DEFAULT_MAX_CARDS
-
-
-def card_paths(wiki_root: Path) -> list[Path]:
-    """Regular `.md` cards under `wiki_root`; never follows symlinks or dot paths."""
-    found = []
-    for directory, dirnames, filenames in os.walk(wiki_root, followlinks=False):
-        base = Path(directory)
-        dirnames[:] = sorted(name for name in dirnames
-                             if not name.startswith(".") and not (base / name).is_symlink())
-        for name in filenames:
-            if (not name.endswith(".md") or name.startswith(".")
-                    or source_text.is_wiki_meta_page(base / name, wiki_root)):
-                continue
-            path = base / name
-            try:
-                info = path.lstat()
-            except OSError:
-                continue
-            if stat.S_ISREG(info.st_mode):
-                found.append(path)
-    return sorted(found)
 
 
 def rotate(rels: list[str], cursor: str, limit: int) -> list[str]:
@@ -822,11 +804,17 @@ def main() -> int:
         return 0
     if os.environ.get("QMD_SANDBOX"):
         return 0
+    started = time.monotonic()
     try:
         result = run(args.cwd)
     except Exception as exc:  # fail-open: never break the update worker
         log(f"EXCEPTION: {exc!r}")
         result = None
+    try:
+        from memvane.wiki.lifecycle import wiki_lint
+        wiki_lint.after_run(args.cwd, result, started)
+    except Exception as exc:
+        log(f"EXCEPTION: lint: {exc!r}")
     # The retroactive dedup scan shares this child's time limit and trigger.
     # It logs to its own file and never changes this exit code or output.
     try:
