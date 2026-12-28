@@ -719,4 +719,6 @@ def _query_persisted_schema3(endpoint, *, checkout, prompt, query_vector, deadli
     except BlobStoreError as exc:
         if exc.reason != 'view_head_changed':
             raise
+    if timings is not None:
+        timings.pop('lexicalRetryDeadline', None)
     return attempt()

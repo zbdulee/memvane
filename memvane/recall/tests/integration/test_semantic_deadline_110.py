@@ -108,15 +108,18 @@ class DeferredSemanticFallback(RecallInstallCase):
         self.install.provider.admit_queries()
         self.searched, self.refusal = [], None
         self.expire_retry = False
+        self.discard_attempt = None
         self.reader_offset = 0
         real_open = store_api.open_store
 
         def open_store(*args, **kwargs):
             store = real_open(*args, **kwargs)
-            real_search, real_exact = store.search, store.search_exact
+            real_search, real_exact, real_locations = store.search, store.search_exact, store.card_locations
 
             def search(pin, query, *rest, **options):
                 self.searched.append(query)
+                if self.discard_attempt and query == HERON and self.searched.count(HERON) == 1:
+                    raise BlobStoreError('fts_deadline_exceeded')
                 if self.expire_retry and query == HERON:
                     self.reader_offset = 60
                     raise BlobStoreError('fts_deadline_exceeded')
@@ -126,7 +129,12 @@ class DeferredSemanticFallback(RecallInstallCase):
                 if self.refusal:
                     raise BlobStoreError(self.refusal)
                 return real_exact(*call, **options)
+            def card_locations(*call, **options):
+                if self.discard_attempt and self.searched.count(HERON) == 1:
+                    raise BlobStoreError(self.discard_attempt)
+                return real_locations(*call, **options)
             store.search, store.search_exact = search, search_exact
+            store.card_locations = card_locations
             return store
         patch = mock.patch.object(store_api, 'open_store', side_effect=open_store)
         patch.start()
@@ -172,6 +180,14 @@ class DeferredSemanticFallback(RecallInstallCase):
         self.assertIn('zqheronx', context)
         self.assertEqual((event['semantic'], event['lexicalHits']), ('deferred_deadline', 1))
         self.assertEqual(self.searched, [HERON + ' AND ' + PROTOCOL])
+
+    def test_a_completed_retry_drops_the_discarded_attempts_deadline_note(self):
+        for self.discard_attempt in ('view_head_changed', 'checkout_changed'):
+            with self.subTest(reason=self.discard_attempt):
+                context, _err, event = self.run_recall(SPLIT, 'vector_work_exceeded')
+                self.assertIn('zqheronx', context)
+                self.assertEqual(self.searched.count(HERON), 2)
+                self.assertNotIn('laya_fts_deadline_exceeded', event.get('notes', []))
 
     def test_a_query_emptied_by_session_exclusions_is_not_widened(self):
         self.run_recall('zqheronx', None, session='held')

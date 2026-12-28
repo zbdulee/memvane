@@ -8,7 +8,7 @@ Selector나 순위 선택이 끝나면 최종 최대 3장에 대해 처음 검�
 
 recall은 선택 recall의 판정을 소유하고 평범한 결과 `RecallAnswer`(`types.py`)를 돌려준다. host는 그 결과를 host별 hook 출력으로 렌더링하고 learning capture를 기록한다. trace 필드·진단 note·최종 사유는 host가 넘긴 `RecallTrace` 포트로 보고하며, 이 보고는 답을 바꾸지 않는다.
 
-semantic 이후 시작한 단일어 폴백이 검색 마감으로 중단되면 `recall` 이벤트의 `notes`에 `laya_fts_deadline_exceeded` 또는 `laya_reader_snapshot_deadline`처럼 고정 사유 코드를 넣는다. 정상적인 빈 결과와 마감 중단은 이 note로 구분한다. 질의어나 원문은 기록하지 않는다.
+semantic 이후 시작한 단일어 폴백이 검색 마감으로 중단되면 `recall` 이벤트의 `notes`에 `laya_fts_deadline_exceeded` 또는 `laya_reader_snapshot_deadline`처럼 고정 사유 코드를 넣는다. 게시 head나 checkout 변경으로 다시 검색할 때는 버린 시도의 폴백 마감 note를 지운다. 정상적인 빈 결과와 마감 중단은 이 note로 구분한다. 질의어나 원문은 기록하지 않는다.
 
 Selector 진단에서 `selectorClientPhase`는 종료한 단계(`envelope`, `client_slot`, `readiness`,
 `before_connect`, `connect`, `send`, `receive`, `worker_reply`)를 나타낸다.

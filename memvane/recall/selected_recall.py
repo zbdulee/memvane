@@ -179,6 +179,11 @@ def serve_schema3_recall(*, endpoint, proof, decision, project, prompt, deadline
                         deadline=deadline, snapshot=None, decision=decision, provider=provider,
                         authority=endpoint, linked=linked, timings=timings,
                         vector_source=vector_source)
+                except Exception as exc:
+                    if getattr(exc, 'reason', None) == 'checkout_changed' and not attempt and time.monotonic() < deadline:
+                        timings.pop('lexicalRetryDeadline', None)
+                        continue
+                    raise
                 finally:
                     semantic_sources, semantic_only, excluded_hits = _search_trace(trace, timings)
                 break
@@ -188,8 +193,6 @@ def serve_schema3_recall(*, endpoint, proof, decision, project, prompt, deadline
                 # (The view store's error carries ``reason``; this module
                 # reaches the candidate store only through the reader adapter.)
                 reason = getattr(exc, 'reason', None)
-                if reason == 'checkout_changed' and not attempt and time.monotonic() < deadline:
-                    continue
                 if reason not in ('view_preparing', 'checkout_changed'):
                     raise
                 if reason == 'view_preparing':
