@@ -1,9 +1,9 @@
-"""Explicitly enrolled projects share one durable experimental learning queue.
+"""CLI and child entry points of the shared learning queue.
 
-The normal project learning database and its strict promotion gate are untouched.
-This queue accepts immutable capture-time bodies, and only a detached one-shot
-worker may call the teacher or local trainer. Uncertain external calls never
-retry automatically.
+The ``run-owned-*`` children inherit their lease from the parent and settle it
+once. The queue, its cases and the training rules live in the ``shared_*`` modules.
+Only a detached one-shot worker may call the teacher or the local trainer, and an
+uncertain external call is never retried automatically.
 """
 from __future__ import annotations
 

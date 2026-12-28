@@ -38,7 +38,7 @@ CodeGraphContext 0.6.13의 색인과 기존 [구조 경계 검사](../tests/stru
 | 7 | `ResourceDeferred` | [`kernel/resource_deferred.py`](../memvane/kernel/resource_deferred.py#L9) | 81 |
 | 8 | `_fail` | [`journal/install_journal.py`](../memvane/journal/install_journal.py#L50) | 72 |
 | 9 | `_fail` | [`provider/embed_runtime.py`](../memvane/provider/embed_runtime.py#L84) | 63 |
-| 10 | `_db` | [`learning/context_learning/shared.py`](../memvane/learning/context_learning/shared.py#L228) | 60 |
+| 10 | `_db` | [`learning/context_learning/shared_root.py`](../memvane/learning/context_learning/shared_root.py#L176) | 60 |
 
 파일을 기준으로는 `runtime/api.py`(76개), `settings/api.py`(64개), `journal/api.py`(54개) 등이 많은 제품 모듈에 import된다. 이 공개 진입점은 분리 시 호출부가 이미 사용하는 경계로 활용한다.
 

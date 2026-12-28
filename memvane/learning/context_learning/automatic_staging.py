@@ -269,7 +269,7 @@ def _train_pinned(root,policy,grant,job,queue,train,validation,cohort_train,*,tr
     from memvane.runtime.api import admission_policy
     controller,(coord_fd,admission)=coordination
     from .trainer_footprint import record
-    # The training intent binds the configured policy regardless of measured estimates.
+    # The configured policy, not measured estimates: it is part of the job's identity (``train-intent.json``).
     control={'schema':1,'root':str(controller.root),'policy':admission_policy(policy),
              'namespace':queue.scope,'job_id':job['id']}
     fds=tuple(fd for fd in (claim_fd,coord_fd) if fd is not None)
