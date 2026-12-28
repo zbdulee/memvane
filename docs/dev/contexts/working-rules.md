@@ -58,6 +58,8 @@ python3 -B "$ROOT/entry/setup.py" gc-index-runtime [--approve-index-runtime-gc] 
 **테스트가 제품 데이터를 건드리면 안 된다** — 이벤트 로그는 검증된 install state root(0700, symlink 없는 경로)에만 쓰므로, 테스트는 임시 HOME과 fixture state root(`realpath`로 푼 임시 디렉터리)를 쓰고 소유자의 라이브 로그에 닿지 않는다. 테스트 작성 시 주의: `execFileSync`는 반드시 `encoding:'utf8'`을 줄 것 (없으면 Buffer 반환 → `.trim()` 에러). 병렬 실행에서 `__pycache__`가 spurious 실패를 유발할 수 있어 `.gitignore` 처리돼 있다.
 ## 아키텍처 (큰 그림)
 
+프로세스 경계, 주요 실행 흐름, 작업별 파일 위치, 혼동하기 쉬운 이름과 용어는 [코드 지도](../../code-map.md)를 본다.
+
 **도메인 구조: 플랫폼 무관 기능은 `memvane/`에, host별 진입은 얇은 adapter에 둔다.** 인덱스·임베딩 런타임은 resident service가 소유한다.
 
 ```
