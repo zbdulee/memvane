@@ -159,7 +159,7 @@ key가 같다는 것은 설치 기록 파일이 그대로라는 뜻이다. 아�
 |---|---|
 | `local_duplicate_pairs`와 `revisit_missing_pair` | 경로·권한·형식 오류(`OSError`, `ValueError`, `TypeError`, `LookupError`, `OverflowError`, `RecursionError`), SQLite 오류는 트랜잭션을 롤백한다. 두 콜백은 공통으로 경합을 검토 경계에 넘기고 나머지는 선택 경로를 재확인한 뒤 캐시 사용을 건너뛴다. 원장에 넣지 못한 쌍의 완료 표시는 커밋되지 않는다. |
 | `drain_pairs` | 스냅샷·판정·저장·복구·경로 확인 중 I/O·값·SQLite 오류는 검토 경계로 간다. 쌍 닫기 실패는 직접 30초 이상을 반환한다. 병합은 삭제가 끝난 뒤, 폐기 복구는 원장 커밋 뒤에만 sync를 보낸다. 같은 입력의 다음 회차에는 그 변경이 남아 있지 않다. 부재 쌍은 닫기 전 sync가 없다. |
-| `_review_existing_cards` | 읽을 수 있는 대기 쌍이 있으면 어휘 순회·부재 쌍 무효화 중 SQLite BUSY·LOCKED(순회 중 원장 쓰기 포함)와 경로 재확인 중 `ResourceDeferred('owner_busy')`는 30초 뒤 재시도한다. 그 밖의 `OSError`, `ValueError`, `sqlite3.Error`는 600초 뒤 재시도한다. 원장 닫기만 실패하면 저장된 판정으로 30초 뒤 다시 닫는다. 제안 자체의 오류는 기록하고 원장·표시를 다음 외부 wake에 맡긴다. |
+| `_review_existing_cards` | 읽을 수 있는 대기 쌍이 있으면 어휘 순회·부재 쌍 무효화 중 SQLite BUSY·LOCKED(순회 중 원장 쓰기 포함)와 경로 재확인 중 `ResourceDeferred('owner_busy')`는 30초 뒤 재시도한다. 어휘 순회 중 난 `owner_busy`가 이어지는 재확인 전에 풀리면 이 예외는 경계까지 오지 않는다. 순회는 표시가 남았으면 다음 자연 wake, 표시 전이면 다음 수명 주기 요청에서 이어진다. 그 밖의 `OSError`, `ValueError`, `sqlite3.Error`는 600초 뒤 재시도한다. 원장 닫기만 실패하면 저장된 판정으로 30초 뒤 다시 닫는다. 제안 자체의 오류는 기록하고 원장·표시를 다음 외부 wake에 맡긴다. |
 | `_run_service_lifecycle` | claim 읽기·쓰기 실패는 실패 상태를 반환한다. 소유 중이면 대기한다. 자식 실행·경로 재확인 실패는 claim을 풀고 다시 던진다. 상태·ACK 오류나 처리하지 않은 예외는 런타임 실패 재시도와 한도를 따른다. 프로세스 중단은 미승인 요청·원장으로 재개한다. 캐시 확인 자체는 sync를 보내지 않는다. |
 
 ### 유료 호출
