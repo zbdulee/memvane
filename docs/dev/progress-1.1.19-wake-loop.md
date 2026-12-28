@@ -188,7 +188,7 @@ key가 같다는 것은 설치 기록 파일이 그대로라는 뜻이다. 아�
 
 ### 깨진 캐시
 
-`overlay`가 `sqlite3.DatabaseError`(하위 클래스 제외: 손상 또는 SQLite 파일 아님)를 만나면 `cards.sqlite`와 journal을 지우고 예외를 올린다. 다음 사용이 새로 만든다. 지금은 사람이 지울 때까지 어휘 중복 확인과 compile의 비슷한 카드 찾기가 계속 실패한다.
+`overlay`가 `sqlite3.DatabaseError`(하위 클래스 제외)를 만나면 `quick_check`로 캐시 손상을 확인한 뒤 같은 inode의 `cards.sqlite`와 journal을 지우고 예외를 올린다. 다음 사용이 새로 만든다. 지금은 사람이 지울 때까지 어휘 중복 확인과 compile의 비슷한 카드 찾기가 계속 실패한다.
 
 ## 상태 조합표
 
@@ -278,9 +278,7 @@ key가 같다는 것은 설치 기록 파일이 그대로라는 뜻이다. 아�
 
 ## CGC 영향
 
-이 작업 경로의 CGC에서 함수와 모듈을 조회한다. 동명 run과 API 래퍼 등은 rg로 대조한다. `_settle_lifecycle_result`는 `_execute_lifecycle`이 호출한다.
-
-색인한 worktree에서 호출부와 import를 조회하고 지연 import와 속성 호출은 `rg`로 보충했다.
+작업 경로의 CGC에서 함수와 모듈을 조회하고 동명 함수, 지연 import, 속성 호출과 API 래퍼를 `rg`로 대조한다. `_settle_lifecycle_result`는 `_execute_lifecycle`이 호출한다.
 
 ### 제품 호출부
 
@@ -314,7 +312,7 @@ key가 같다는 것은 설치 기록 파일이 그대로라는 뜻이다. 아�
 |---|---|---|---|
 | `runtime-host-inventory.json` | `host_bundle`(시작, 결과, `reported`) | `host_bundle` | 없음 |
 | `cards.sqlite`의 `dedup_cursor` | `local_duplicate_pairs` | `local_duplicate_pairs`, `selected_execution`(읽기 전용) | `local_duplicate_pairs`: 마지막 경로 또는 빈 값 |
-| `cards.sqlite`의 `swept` | `local_duplicate_pairs`, `refresh`(삭제) | `local_duplicate_pairs` | 없음 |
+| `cards.sqlite`의 `swept` | `_sweep`, `refresh`(삭제), `overlay`(초기화) | `_sweep`, `_local_duplicate_for` | 없음 |
 | `cards.sqlite`의 `cards`·`search`·`seen`·`state` | `refresh`, `matches`(`status`) | 같은 모듈 | 같은 모양 |
 | `dedup_pairs` | `queue_dedup_pairs`(어휘·벡터), `finish_dedup_pair`, 판정 체크포인트 | 위 `dedup_queue` 호출부, `product_sync_worker._has_open_wiki_work` | 같은 모양 |
 | 수명 주기 요청·처리 파일 | `lifecycle_requests.record`·`claim`·`ack`·`release` | `pending_state`, `claim` | 같은 모양. `delay`가 붙은 순회용 요청이 있을 수 있음 |
@@ -325,9 +323,12 @@ key가 같다는 것은 설치 기록 파일이 그대로라는 뜻이다. 아�
 ### 머지 안 된 브랜치
 
 - `global-selector`와 `ui-copy`는 `memvane/runtime`과 `memvane/wiki`를 바꾸지 않는다.
-- 시험을 더하면 `tests/support/durations.json`이 `global-selector`와 겹칠 수 있다.
+- 시험 소요 기록은 이 작업 범위 밖이다.
 
 ## 회귀 시험
+
+`wiki/compile/tests/integration/test_sweep_wake.py`는 같은 fixture에서 캐시와 원장을 실제로 쓰고 판정 실행기와 수명 주기 자식만 대역으로 둔다. 실패한 한 쌍을 0초부터 600초 간격으로 7회 처리하면 `e1162cd4`와 이 구현 모두 실행기 호출 7회, 다음 지연 600초 7번, 방문 301장이다. 기준 코드는 조사 요청을 매번 남기고 이 구현은 조사 요청 0회다. `test_first_request_survives_before_the_marker`는 시작 표시 전의 요청도 다시 잡는다. prepared 폐기 복구 실패, 용량 초과로 버린 wake 뒤 identity 변경, 원장 기록 오류도 같은 fixture에서 검사한다.
+
 
 벽시계가 아니라 개수와 상태를 단정한다. 가짜 목록 명령의 실행 횟수는 실행마다 한 줄을 붙이는 파일로 센다.
 
@@ -344,7 +345,7 @@ key가 같다는 것은 설치 기록 파일이 그대로라는 뜻이다. 아�
 | `test_a_shared_absence_starts_the_grace_in_each_process` | 새 프로세스의 `uninstalled` 거짓, 자기 300초 뒤 참 |
 | `test_an_uninstalled_copy_never_touches_the_shared_file` | 개발 사본에서 파일 생성 0, 메모리 백오프 그대로 |
 | `test_one_event_records_a_failed_listing` | 실패 1번과 wake 3개에서 `runtime.bundle` 1줄, 이유와 `failures` |
-| `test_1200_cards_at_cursor_50_finish_in_24_passes` | v1.1.18 writer가 만든 overlay에서 회차 24, 조사 요청 0 |
+| `test_1200_cards_at_cursor_50_finish_in_24_passes` | v1.1.18 writer가 만든 overlay에서 301·1,200·1,251장 각각 회차 7·24·26, 조사 요청 0, 한 장 변경은 1회 |
 | `test_9567_cards_need_192_sweep_passes`(순수 모형, 조회는 가짜) | 회차 192, 방문 9,567, 두 번 본 카드 0 |
 | `test_queued_pairs_alone_finish_by_the_judge_limit` | 순회가 끝난 상태의 대기 쌍 20개에서 회차 3, 판정 8·8·4, 조사 요청 0 |
 | `test_a_judging_only_pass_leaves_a_new_card_to_the_next_request` | 대기 쌍 1개, 표시 꺼짐, compile이 비슷한 새 카드를 씀: 방문 0, 원장 입력 0, 판정 1. 상태 줄이 검수로 바뀐 뒤의 요청에서 그 쌍의 판정 1, 합계 2 |

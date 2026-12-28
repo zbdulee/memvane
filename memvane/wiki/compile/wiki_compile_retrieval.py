@@ -238,6 +238,56 @@ def lexical_probe(text: str, deadline: float):
         db.close()
 
 
+def _check_overlay(fd):
+    info = os.fstat(fd)
+    if info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise ValueError('selected_wiki_overlay_unsafe')
+    for name in ('cards.sqlite', 'cards.sqlite-journal', 'cards.sqlite-wal',
+                 'cards.sqlite-shm'):
+        try:
+            info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        except FileNotFoundError:
+            continue
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_nlink != 1 or info.st_mode & 0o077):
+            raise ValueError('selected_wiki_overlay_unsafe')
+
+
+def sweep_pending(root):
+    from contextlib import closing
+    from memvane.kernel.errors import _query_only_uri
+    try:
+        base = source_text.compile_dir(root, create=False)
+        if base is None:
+            return False
+        private = base / 'wiki-retrieval'
+        with opened_directory(private) as fd:
+            _check_overlay(fd)
+            with closing(sqlite3.connect(_query_only_uri(private / 'cards.sqlite'), uri=True, timeout=2)) as db:
+                db.execute('PRAGMA query_only=ON')
+                row = db.execute("SELECT value FROM state WHERE key='dedup_cursor'").fetchone()
+                return bool(row and row[0])
+    except (OSError, ValueError, sqlite3.Error):
+        return False
+
+
+def _discard_corrupt_overlay(db, fd, inode):
+    # A DatabaseError may come from the ledger callback. Only drop a proven bad overlay.
+    try:
+        if db.execute('PRAGMA quick_check').fetchone() == ('ok',):
+            return
+    except sqlite3.DatabaseError as exc:
+        if type(exc) is not sqlite3.DatabaseError:
+            return
+    db.close()
+    if os.stat('cards.sqlite', dir_fd=fd, follow_symlinks=False).st_ino == inode:
+        for name in ('cards.sqlite-journal', 'cards.sqlite'):
+            try:
+                os.unlink(name, dir_fd=fd)
+            except FileNotFoundError:
+                pass
+
+
 @contextmanager
 def overlay(root: Path, bound):
     """Private SQLite transaction; failed refreshes never publish partial FTS."""
@@ -254,20 +304,10 @@ def overlay(root: Path, bound):
             pass
         fd = os.open(private.name, _DIRECTORY, dir_fd=parent)
         try:
-            info = os.fstat(fd)
-            if info.st_uid != os.getuid() or info.st_mode & 0o077:
-                raise ValueError('selected_wiki_overlay_unsafe')
-            for name in ('cards.sqlite', 'cards.sqlite-journal', 'cards.sqlite-wal',
-                         'cards.sqlite-shm'):
-                try:
-                    info = os.stat(name, dir_fd=fd, follow_symlinks=False)
-                except FileNotFoundError:
-                    continue
-                if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-                        or info.st_nlink != 1 or info.st_mode & 0o077):
-                    raise ValueError('selected_wiki_overlay_unsafe')
+            _check_overlay(fd)
             created = os.open('cards.sqlite', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW,
                               0o600, dir_fd=fd)
+            inode = os.fstat(created).st_ino
             os.close(created)
             db = sqlite3.connect(str(private / 'cards.sqlite'), timeout=2)
             try:
@@ -279,22 +319,25 @@ def overlay(root: Path, bound):
                 db.commit()
                 db.execute('BEGIN IMMEDIATE')
                 version = db.execute('PRAGMA user_version').fetchone()[0]
+                if version not in (0, OVERLAY_SCHEMA):
+                    raise ValueError('selected_wiki_overlay_schema_unsupported')
+                db.execute('CREATE TABLE IF NOT EXISTS swept (path TEXT, other TEXT, sha TEXT, PRIMARY KEY(path, other))')
                 if version == 0:
                     # Only disposable retrieval data changes. DDL and cached
                     # stamps reset in this transaction so a crash cannot leave
                     # an empty new FTS paired with apparently indexed cards.
                     db.execute('DROP TABLE IF EXISTS search')
                     db.execute("CREATE VIRTUAL TABLE search USING fts5(path UNINDEXED, body, tokenize='porter unicode61')")
-                    for table in ('cards', 'seen', 'state'):
+                    for table in ('cards', 'seen', 'state', 'swept'):
                         db.execute('DELETE FROM ' + table)
                     db.execute(f'PRAGMA user_version={OVERLAY_SCHEMA}')
-                elif version != OVERLAY_SCHEMA:
-                    raise ValueError('selected_wiki_overlay_schema_unsupported')
                 yield db
                 wiki_selected_laya.recheck(bound)
                 db.commit()
-            except BaseException:
+            except BaseException as exc:
                 db.rollback()
+                if type(exc) is sqlite3.DatabaseError:
+                    _discard_corrupt_overlay(db, fd, inode)
                 raise
             finally:
                 db.close()
@@ -322,7 +365,8 @@ def refresh(db, wiki_fd, bound, wiki, deadline):
         db.execute('DELETE FROM cards')
         db.execute('DELETE FROM search')
         db.execute('DELETE FROM seen')
-        db.execute('DELETE FROM state')
+        db.execute('DELETE FROM swept')
+        db.execute("DELETE FROM state WHERE key!='dedup_cursor'")
         db.execute("INSERT INTO state VALUES ('identity', ?)", (identity,))
     cursor = db.execute("SELECT value FROM state WHERE key='scan_cursor'").fetchone()
     cursor = cursor[0] if cursor else ''
@@ -339,6 +383,7 @@ def refresh(db, wiki_fd, bound, wiki, deadline):
     stored = dict(db.execute('SELECT path, stamp FROM cards'))
     seen = set(row[0] for row in db.execute('SELECT path FROM seen')) if complete else set()
     for rel in (stored.keys() - seen) if complete else ():
+        db.execute('DELETE FROM swept WHERE path=? OR other=?', (rel, rel))
         db.execute('DELETE FROM cards WHERE path=?', (rel,))
         db.execute('DELETE FROM search WHERE path=?', (rel,))
     changed = [rel for rel, stamp in files.items() if not _stored_equal(stored.get(rel), stamp, 0)]
@@ -372,6 +417,7 @@ def refresh(db, wiki_fd, bound, wiki, deadline):
         # Invalid/oversize/excluded files are metadata-cached too: do not keep
         # rereading them each query. A policy or file change invalidates that.
         db.execute('DELETE FROM search WHERE path=?', (rel,))
+        db.execute('DELETE FROM swept WHERE path=? AND sha!=?', (rel, live[1] if live else ''))
         db.execute('INSERT OR REPLACE INTO cards VALUES (?, ?, ?)',
                    (rel, files[rel], live[1] if live else ''))
         if live and live[2] == files[rel] and card_sources_allowed(
@@ -616,33 +662,45 @@ def matches(root, wiki, text, top_k, cap_chars, bound):
         return result
 
 
-def local_duplicate_pairs(root, wiki, bound, deadline, accept):
-    """Return local lexical candidates and whether the current census has work left."""
-    pairs = []
+def local_duplicate_pairs(root, wiki, bound, deadline, accept, enqueue):
+    """Commit the start separately. A failed enqueue must leave this sweep resumable."""
     from memvane.settings.api import SkipPaths
-    skips = SkipPaths.policy(root, bound[0]['recallSettings']['skipPaths'], physical=True, deadline=deadline)
     with opened_directory(wiki) as wiki_fd, overlay(root, bound) as db:
+        db.execute("INSERT OR REPLACE INTO state VALUES ('dedup_cursor', 'pending')")
+        db.commit()
+        db.execute('BEGIN IMMEDIATE')
+        skips = SkipPaths.policy(root, bound[0]['recallSettings']['skipPaths'], physical=True, deadline=deadline)
         status = refresh(db, wiki_fd, bound, wiki, min(deadline - 1, time.monotonic() + 3))
         if status['state'] != 'ready':
-            return [], True  # finish populating the corpus before advancing the pair cursor
-        row = db.execute("SELECT value FROM state WHERE key='dedup_cursor'").fetchone()
-        cursor = row[0] if row else ''
-        paths = db.execute('SELECT path, sha FROM cards WHERE path > ? ORDER BY path LIMIT 51',
-                           (cursor,)).fetchall()
-        pending = len(paths) > 50
-        for rel, sha in paths[:50]:
-            if time.monotonic() >= deadline or len(pairs) >= 10:
-                pending = True
-                break
-            found = _local_duplicate_for(db, wiki_fd, rel, sha, skips, deadline, accept)
-            if time.monotonic() >= deadline:
-                pending = True
-                break
-            cursor = rel
-            if found is not None:
-                pairs.append(found)
-        db.execute("INSERT OR REPLACE INTO state VALUES ('dedup_cursor', ?)", (cursor if pending else '',))
-    return pairs, pending
+            return True
+        if _sweep(db, wiki_fd, skips, deadline, accept, enqueue):
+            return True
+        db.execute("UPDATE state SET value='' WHERE key='dedup_cursor'")
+        return False
+
+
+def _sweep(db, wiki_fd, skips, deadline, accept, enqueue):
+    paths = db.execute("SELECT path, sha FROM cards c WHERE sha!='' AND NOT EXISTS ("
+                       "SELECT 1 FROM swept s WHERE s.path=c.path AND s.other='' AND s.sha=c.sha"
+                       ") ORDER BY path LIMIT 51").fetchall()
+    queued = 0
+    for index, (rel, sha) in enumerate(paths[:50]):
+        if index and (time.monotonic() >= deadline or queued >= 10):
+            return True
+        until = deadline if index else max(deadline, time.monotonic() + 1)
+        found = _local_duplicate_for(db, wiki_fd, rel, sha, skips, until, accept)
+        if found is False:  # Interrupted lookup: retry with a fresh budget unless already first.
+            if index:
+                return True
+            print('SKIP: duplicate lookup timed out', file=sys.stderr)
+        if found:
+            enqueue(found)
+            queued += 1
+        db.execute('INSERT OR REPLACE INTO swept VALUES (?, ?, ?)',
+                   (rel, found['pageB'] if found else '', sha))
+        if found is False:
+            return len(paths) > 1
+    return bool(queued or len(paths) > 50)
 
 
 def _local_duplicate_for(db, wiki_fd, rel, sha, skips, deadline, accept):
@@ -654,10 +712,13 @@ def _local_duplicate_for(db, wiki_fd, rel, sha, skips, deadline, accept):
         return None
     found = overlay_paths(db, body, deadline, (frozenset(), frozenset()), '')
     left = terms(body)
-    for other, other_sha in found or ():
+    if found is None:
+        return False
+    done = {row[0] for row in db.execute('SELECT other FROM swept WHERE path=? AND sha=?', (rel, sha))}
+    for other, other_sha in found:
         if time.monotonic() >= deadline:
-            break
-        if other == rel:
+            return False
+        if other == rel or other in done:
             continue
         current = read_live(wiki_fd, other)
         if current is None or current[1] != other_sha or not card_sources_allowed(current[0], skips, include_declared=True):

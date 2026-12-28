@@ -7,6 +7,6 @@ def run(project):
     return implementation(project)
 
 
-def local_duplicate_pairs(root, wiki, bound, deadline, accept):
+def local_duplicate_pairs(root, wiki, bound, deadline, accept, enqueue):
     from memvane.wiki.compile.wiki_compile_retrieval import local_duplicate_pairs as implementation
-    return implementation(root, wiki, bound, deadline, accept)
+    return implementation(root, wiki, bound, deadline, accept, enqueue)

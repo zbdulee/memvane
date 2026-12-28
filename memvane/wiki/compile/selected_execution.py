@@ -316,10 +316,11 @@ def _settle_lifecycle_result(project, bound, request, result, deadline) -> dict:
                          reason=result.get('reason') or 'lifecycle_failed', remaining=1)
     unreviewed = int(result.get('unreviewedGenerated') or 0)
     incomplete = result.get('incomplete') is True
-    if request is not None:
-        workspace.claim_lifecycle(project, **({'release': request} if incomplete else {'ack': request}))
     if result.get('dedupEligible'):
         _review_existing_cards(project, bound, request or {'trigger': 'session_start'}, result, deadline)
+    if request is not None:
+        # Keep the claim recoverable until the first sweep has committed its marker.
+        workspace.claim_lifecycle(project, **({'release': request} if incomplete else {'ack': request}))
     if incomplete:
         return _empty_lc(
             ran=True, unreviewed=unreviewed, incomplete=True,
@@ -365,11 +366,13 @@ def _run_service_lifecycle(project, bound) -> dict:
             return _empty_lc(incomplete=True, reason='owner_busy', remaining=1)
         if lc_state == 'progress':
             return _execute_lifecycle(project, bound, None, deadline)
-        if not _has_pending_dedup(project):
+        from memvane.wiki.compile.wiki_compile_retrieval import sweep_pending
+        scanning = sweep_pending(project)
+        if not scanning and not _has_pending_dedup(project):
             return _empty_lc()
         # Revive staged dedup pairs even without a new lifecycle request.
         _review_existing_cards(project, bound, {'trigger': 'session_start'},
-                               {'dedupEligible': True, 'dedupScanPending': False}, deadline)
+                               {'dedupScanPending': False}, deadline, scan=scanning)
         return _empty_lc(ran=True)
     # Before the compile worker, so any source rows can compile in this pass.
     return _execute_lifecycle(project, bound, request, deadline)
@@ -380,19 +383,21 @@ def _service_lifecycle(project, bound):
     return state['ran'], state['unreviewed']
 
 
-def _review_existing_cards(project, bound, request, result, deadline):
+def _review_existing_cards(project, bound, request, result, deadline, *, scan=True):
     from memvane.wiki.dedup import api as dedup
     from memvane.wiki.compile.api import local_duplicate_pairs
     from memvane.wiki.workspace import api as workspace
 
     try:
-        delay = dedup.review(str(project), deadline=deadline, local_pairs=local_duplicate_pairs)
+        delay = dedup.review(str(project), deadline=deadline, local_pairs=local_duplicate_pairs if scan else None)
         if result.get('dedupScanPending'):
-            delay = max(delay, 30)
-        if delay:
-            # A delayed offer updates the running wake's revision. The current
-            # pass can ACK, and the successor reclaims the lifecycle request.
-            workspace.request_lifecycle(bound[0], request.get('trigger') or 'session_start', delay=delay)
+            workspace.request_lifecycle(bound[0], request.get('trigger') or 'session_start', delay=max(delay, 30))
+        elif delay:
+            from memvane.runtime import api as runtime
+            # If the queue drops the offer, the marker and ledger survive for the next natural wake.
+            offer = runtime.request('laya-compile', str(project), start=False, delay=min(delay, 10800))
+            if offer and offer.get('status') == 'deferred_queue_capacity':
+                dedup.log('DEFER: existing card review (wake queue full)')
     except (OSError, ValueError, sqlite3.Error) as exc:
         dedup.log(f'DEFER: existing card review ({type(exc).__name__})')
 

@@ -116,10 +116,11 @@ def _queue_local_pairs(root, wiki, bound, local_pairs, deadline):
         known.add(key)
         return True
 
-    pairs, pending = local_pairs(root, wiki, bound, deadline, accept)
-    if pairs:
-        pipeline.queue_dedup_pairs(root, pairs)
-    return pending
+    def enqueue(pair):
+        # Zero means the pair is already durable. A write error must abort the overlay too.
+        pipeline.queue_dedup_pairs(root, [pair])
+
+    return local_pairs(root, wiki, bound, deadline, accept, enqueue)
 
 
 def review_context(cwd):
@@ -150,9 +151,8 @@ def run(cwd: str, *, deadline=None, local_pairs=None) -> int:
     _recover_discard_intents(root, wiki, bound)
     if deadline is None:
         deadline = time.monotonic() + judge.DEFAULT_TIMEOUT
-    scanning = local_pairs is not None and (
-        deadline - time.monotonic() <= 7
-        or _queue_local_pairs(root, wiki, bound, local_pairs, time.monotonic() + 6))
+    scanning = local_pairs is not None and _queue_local_pairs(
+        root, wiki, bound, local_pairs, time.monotonic() + 6)
     rows = pipeline.dedup_queue(root)
     if not rows:
         return 30 if scanning else 0
