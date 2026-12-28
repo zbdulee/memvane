@@ -21,7 +21,7 @@ import time
 from memvane.kernel.bundle_paths import CHUNKER_RELATIVE_PATH, bundle_file
 from memvane.store.blob import blob_values as v
 from memvane.store.blob.blob_values import BlobStoreError
-from memvane.store.types import WORK_EXCEEDED, DEADLINE_EXCEEDED, DEFERRED, FALLBACK_CHARS
+from memvane.store.types import WORK_EXCEEDED, DEADLINE_EXCEEDED, FALLBACK_CHARS
 
 SPEC_FIELDS = ('recipe_id', 'profile_id')
 DEFAULT_WORK = 4000000
@@ -349,49 +349,6 @@ class VectorMixin:
             if timings is not None:
                 timings['vectorTotalMs'] = round((clock() - began) * 1000, 3)
 
-    def search_hybrid(self, pin, fts_query, query_vector, limit, *, profile_id=None,
-                      max_float_work=DEFAULT_WORK, deadline_seconds=2, path_prefixes=None,
-                      excluded_paths=None, excluded_cards=None):
-        """Two ordered lanes under one elapsed deadline; no fusion or ANN."""
-        start = time.monotonic()
-        options(limit, max_float_work, deadline_seconds, path_prefixes, excluded_paths, excluded_cards)
-        if profile_id is not None:
-            v.identifier(profile_id)
-        query = None if query_vector is None else query_list(query_vector)
-        # The pinned record keeps the spec of the verified sealed stage; search
-        # below checks that seal, and both reads re-verify the generation after
-        # any commit to the store (_read_pinned).
-        sealed = self._pinned(pin)['vector']
-        if sealed is not None:
-            if profile_id is not None and profile_id != sealed['profile_id']:
-                v.fail('vector_profile_mismatch')
-            if query is not None and any(len(item) != sealed['dimension'] for item in query):
-                v.fail('vector_query_invalid')
-        deadline = start + deadline_seconds
-        lexical_left = deadline - time.monotonic()
-        if lexical_left <= 0:
-            v.fail(DEADLINE_EXCEEDED)
-        lexical = self.search(pin, fts_query, limit, path_prefixes=path_prefixes,
-                              excluded_paths=excluded_paths, excluded_cards=excluded_cards,
-                              deadline_seconds=lexical_left)
-        if query is None:
-            return dict(lexical=lexical, semantic=[], semantic_status='provider_absent')
-        if sealed is None:
-            return dict(lexical=lexical, semantic=[], semantic_status='lexical_only')
-        left = (start + deadline_seconds) - time.monotonic()
-        if left <= 0:
-            return dict(lexical=lexical, semantic=[], semantic_status=DEFERRED[DEADLINE_EXCEEDED])
-        try:
-            semantic = self.search_exact(pin, query_vector, limit, profile_id=sealed['profile_id'],
-                                         max_float_work=max_float_work,
-                                         deadline_seconds=min(left, deadline_seconds),
-                                         path_prefixes=path_prefixes, excluded_paths=excluded_paths,
-                                         excluded_cards=excluded_cards)
-        except BlobStoreError as exc:
-            if exc.reason not in DEFERRED:
-                raise
-            return dict(lexical=lexical, semantic=[], semantic_status=DEFERRED[exc.reason])
-        return dict(lexical=lexical, semantic=semantic, semantic_status='complete')
 
 
 clock = time.perf_counter

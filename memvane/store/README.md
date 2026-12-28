@@ -30,7 +30,7 @@ macOS exact semantic 검색은 `view/vector_accel.py`의 지연 로드 Accelerat
 
 다른 도메인은 `memvane.store.api`의 함수만 쓴다. `open_store`가 돌려준 열린 view store의 공개 메서드(`capture_view`, `head`, `pin_view`, `release`, `prepare_generation`, `publish_generation`, `ingest_attested_card`, `fill_view`, `fill_status`, `search_exact`, `vectors`, `close` 등)는 그대로 부른다. 그 밖에 store의 `_` 멤버나 store 테이블(`store_meta`, `worktrees`, `s_*`, `embedding_sets`, `chunk_sets` 등)이 필요한 읽기·쓰기는 아래 함수로 한다.
 
-`search`·`search_exact`·`search_hybrid`는 경로 제외(`excluded_paths`)와 함께 `excluded_cards`(`[상대 경로, blob sha]` 256쌍 이하)를 받는다. pin한 세대의 행과 쌍으로 대조하므로 같은 경로라도 sha가 다른 카드는 후보로 남고, 제외된 카드는 한도를 쓰지 않으며 exact lane은 그 벡터를 읽지 않는다(지운 적격 카드 수는 `vectorExcluded`). `search_exact`의 `query_vector`는 벡터 하나 또는 1~4개의 목록이고, 목록이면 한 번의 읽기에서 카드별 최고 점수를 낸다.
+`search`·`search_exact`는 경로 제외(`excluded_paths`)와 함께 `excluded_cards`(`[상대 경로, blob sha]` 256쌍 이하)를 받는다. pin한 세대의 행과 쌍으로 대조하므로 같은 경로라도 sha가 다른 카드는 후보로 남고, 제외된 카드는 한도를 쓰지 않으며 exact lane은 그 벡터를 읽지 않는다(지운 적격 카드 수는 `vectorExcluded`). `search_exact`의 `query_vector`는 벡터 하나 또는 1~4개의 목록이고, 목록이면 한 번의 읽기에서 카드별 최고 점수를 낸다.
 
 lexical-first recall은 `search_exact`에 승인된 provider의 `partial_recipe_id`와 `profile_id`를 넘긴다. 같은 pin의 적격 카드 SHA에 해당하는 chunk·embedding set의 개수가 같고 chunk 행의 digest가 머리글과 일치하는 blob만 기존 exact 검색에 참여한다. 게시 seal은 쓰지 않는다.
 

@@ -28,9 +28,6 @@ class ExcludedCards(VectorCase):
         self.assertEqual(len(lexical), 2)
         first = next(pair for pair in members if pair[0] == lexical[0])
         self.assertEqual([row['path'] for row in store.search(pin, 'hello', 1, excluded_cards=[first])], lexical[1:])
-        both = store.search_hybrid(pin, 'hello', A, 3, profile_id=profile, excluded_cards=[first])
-        self.assertNotIn(first[0], [row['path'] for lane in ('lexical', 'semantic') for row in both[lane]])
-        self.assertEqual((len(both['lexical']), len(both['semantic'])), (1, 2))
 
     def test_a_pair_with_another_sha_excludes_nothing(self):
         store, pin, profile, members = self.cards()
@@ -56,8 +53,6 @@ class ExcludedCards(VectorCase):
                                  'fts_filter_invalid')
                 self.assertEqual(self.bounded_refusal(store.search_exact, pin, A, 3, profile_id=profile,
                                                       excluded_cards=bad).reason, 'vector_filter_invalid')
-                self.assertEqual(self.bounded_refusal(store.search_hybrid, pin, 'hello', A, 3, profile_id=profile,
-                                                      excluded_cards=bad).reason, 'vector_filter_invalid')
         # A path outside the collection refuses like a path exclusion does.
         self.assertEqual(self.bounded_refusal(store.search, pin, 'hello', 3,
                                               excluded_cards=[['../x.md', 'a' * 64]]).reason, 'invalid_relative_path')
@@ -81,8 +76,6 @@ class SeveralQueryVectors(VectorCase):
         # One vector in a list is the same search as the bare vector.
         self.assertEqual(store.search_exact(pin, [A], 3, profile_id=profile),
                          store.search_exact(pin, A, 3, profile_id=profile))
-        hybrid = store.search_hybrid(pin, 'hello', [A, B], 3, profile_id=profile)
-        self.assertEqual([row['path'] for row in hybrid['semantic']], ranked)
 
     def test_the_python_lane_gives_the_same_scores(self):
         from memvane.store.view import vector_accel
@@ -105,5 +98,3 @@ class SeveralQueryVectors(VectorCase):
             with self.subTest(query=query):
                 self.assertEqual(self.bounded_refusal(store.search_exact, pin, query, 3, profile_id=profile).reason,
                                  'vector_query_invalid')
-                self.assertEqual(self.bounded_refusal(store.search_hybrid, pin, 'hello', query, 3,
-                                                      profile_id=profile).reason, 'vector_query_invalid')

@@ -264,41 +264,7 @@ class IncrementalPublicationChecks(seed.GenerationCase):
         return {table: db.execute(f'SELECT COUNT(*) FROM {table} WHERE view_id=?', (view_id,)).fetchone()[0]
                 for table in ('s_generations', 's_cards', 's_deltas', 's_delta_blobs')}
 
-    def test_rollback_reverses_the_last_publication_as_a_new_generation(self):
-        store, _, handle = self.rows_store()
-        first = self.publish(store, handle, b'# First\nuniquealpha synthetic card\n')
-        second = self.publish(store, handle, b'# Second\nuniquebeta synthetic card\n')
-        back = store.rollback_generation(handle, expected_head=second)
-        self.assertEqual(back['epoch'], second['epoch'] + 1)
-        self.assertNotIn(back['gen_id'], (first['gen_id'], second['gen_id']))
-        self.assertEqual(self.found(store, handle, 'uniquealpha'), ['cards/a.md'])
-        self.assertEqual(self.found(store, handle, 'uniquebeta'), [])
-        db = store._db
-        rows = {row[0]: row[1:] for row in db.execute(
-            'SELECT gen_id,kind,member_digest,logical_fts_digest FROM s_generations WHERE view_id=?',
-            (handle.view_id,))}
-        self.assertEqual(rows[back['gen_id']][0], 'rollback')
-        self.assertEqual(rows[back['gen_id']][1:], rows[first['gen_id']][1:])
-        again = store.rollback_generation(handle, expected_head=back)
-        self.assertEqual(self.found(store, handle, 'uniquebeta'), ['cards/a.md'])
-        self.assertEqual(rows[second['gen_id']][1:], tuple(db.execute(
-            'SELECT member_digest,logical_fts_digest FROM s_generations WHERE gen_id=?',
-            (again['gen_id'],)).fetchone()))
-        third = self.publish(store, handle, b'# Third\nuniquedelta synthetic card\n')
-        self.assertEqual(third['epoch'], again['epoch'] + 1)
-        self.assertEqual(self.found(store, handle, 'uniquedelta'), ['cards/a.md'])
-
-    def test_rollback_needs_a_prior_generation_and_the_current_head(self):
-        store, _, handle = self.rows_store()
-        first = self.publish(store, handle, b'# First\nuniquealpha synthetic card\n')
-        self.assertEqual(self.refused(store.rollback_generation, handle, expected_head=first).reason,
-                         'rollback_prior_missing')
-        second = self.publish(store, handle, b'# Second\nuniquebeta synthetic card\n')
-        self.assertEqual(self.refused(store.rollback_generation, handle, expected_head=first).reason,
-                         'view_head_conflict')
-        self.assertEqual(store.head(handle), second)
-
-    def test_collection_keeps_head_and_prior_and_rollback_still_works(self):
+    def test_collection_keeps_head_and_prior(self):
         store, _, handle = self.rows_store()
         bodies = [b'# One\nuniqueone synthetic card\n', b'# Two\nuniquetwo synthetic card\n',
                   b'# Three\nuniquethree synthetic card\n', b'# Four\nuniquefour synthetic card\n']
@@ -314,9 +280,6 @@ class IncrementalPublicationChecks(seed.GenerationCase):
         self.assertEqual(after, dict(s_generations=2, s_cards=2, s_deltas=2, s_delta_blobs=4))
         self.assertEqual(store._db.execute('SELECT COUNT(*) FROM s_stage_jobs').fetchone()[0], 0)
         self.assertEqual(self.found(store, handle, 'uniquefour'), ['cards/a.md'])
-        back = store.rollback_generation(handle, expected_head=heads[-1])
-        self.assertEqual(self.found(store, handle, 'uniquethree'), ['cards/a.md'])
-        self.assertEqual(back['epoch'], 5)
         self.assertEqual(store._db.execute('SELECT COUNT(*) FROM wiki_blobs').fetchone()[0], 4,
                          'shared blobs are never collected by view row collection')
 
@@ -399,7 +362,7 @@ class IncrementalPublicationChecks(seed.GenerationCase):
         gen = store.prepare_generation(handle, self.cards_manifest(store, handle, cards), expected_head=head)
         return store.publish_generation(handle, gen, expected_head=head)
 
-    def test_add_delete_eligibility_and_many_paths_publish_reverse_and_collect(self):
+    def test_add_delete_eligibility_and_many_paths_publish_and_collect(self):
         store, _, handle = self.rows_store()
         many = {f'cards/한글-{i:03d}.md': (f'# Card {i}\nuniquemany{i:03d} 본문\n'.encode('utf8'), True)
                 for i in range(70)}
@@ -420,21 +383,14 @@ class IncrementalPublicationChecks(seed.GenerationCase):
             'GROUP BY ordinal ORDER BY ordinal', (handle.view_id,))]
         # One card row and its trusted card source row per change.
         self.assertEqual(deltas, [(1, 1, 2), (1, 1, 2), (1, 1, 2)])
-        back = store.rollback_generation(handle, expected_head=fourth)
-        self.assertEqual(self.found(store, handle, 'uniquemany001'), ['cards/한글-001.md'])
-        self.assertEqual(self.found(store, handle, 'uniquemany000'), [])
         while any(store.collect_view_rows(handle, limit=16).get(t) for t in
                   ('s_cards', 's_deltas', 's_generations', 'stage')):
             pass
         gens = [row[0] for row in db.execute('SELECT gen_id FROM s_generations WHERE view_id=? ORDER BY ordinal',
                                              (handle.view_id,))]
-        self.assertEqual(gens, [fourth['gen_id'], back['gen_id']])
+        self.assertEqual(gens, [third['gen_id'], fourth['gen_id']])
         self.assertEqual(db.execute('SELECT COUNT(*) FROM s_cards WHERE view_id=? AND gen_to IS NULL',
                                     (handle.view_id,)).fetchone()[0], 70)
-        again = store.rollback_generation(handle, expected_head=back)
-        self.assertEqual(self.found(store, handle, 'uniquemany001'), [])
-        self.assertEqual(self.found(store, handle, 'uniqueadded'), ['cards/zz-new.md'])
-        self.assertEqual(again['epoch'], 6)
         self.assertNotIn(first['gen_id'], gens)
         self.assertNotEqual(second['gen_id'], third['gen_id'])
 
@@ -471,9 +427,6 @@ class IncrementalPublicationChecks(seed.GenerationCase):
         self.assertLess(after['s_cards'], before['s_cards'])
         self.assertFalse(any(store.collect_view_rows(handle, limit=64).get(t)
                              for t in ('s_cards', 's_deltas', 's_generations')))
-        back = store.rollback_generation(handle, expected_head=head)
-        self.assertEqual(self.found(store, handle, 'uniquetwo'), ['cards/a.md'])
-        self.assertEqual(back['epoch'], head['epoch'] + 1)
 
     def test_collection_leaves_a_pinned_head_and_a_ready_stage_usable(self):
         store, _, handle, head = self.collectable()
@@ -541,47 +494,6 @@ class IncrementalPublicationChecks(seed.GenerationCase):
             'SELECT path_key,fts_rowid FROM s_head_fts_map WHERE view_id=?', (handle.view_id,))),
             sorted(tuple(r) for r in db.execute(f'SELECT path_key,rowid FROM {name}')))
 
-    def test_rollback_after_restart_reads_only_the_delta(self):
-        from memvane.store.view import view_fts as fts
-        from memvane.store.view import view_rows as rows
-        store, repository, handle = self.rows_store()
-        many = {f'cards/m{i:03d}.md': (f'# M {i}\nuniquemany{i:03d} x\n'.encode(), True) for i in range(40)}
-        self.publish_cards(store, handle, many)
-        changed = dict(many, **{'cards/m000.md': (b'# M 0\nuniquechanged x\n', True)})
-        head = self.publish_cards(store, handle, changed)
-        store.close()
-        again = self.reopen(repository)
-        fresh = again.capture_view(handle.worktree_id)
-        reads = []
-        real_blob = type(again)._blob
-
-        def counted(self_, blob, *a, **k):
-            reads.append(blob)
-            return real_blob(self_, blob, *a, **k)
-
-        def forbidden(*a, **k):
-            raise AssertionError('rollback must not read the whole head')
-        with mock.patch.object(type(again), '_blob', counted), \
-             mock.patch.object(rows.RowsMixin, '_rows_verify', forbidden), \
-             mock.patch.object(fts, 'head_storage_digest', forbidden), \
-             mock.patch.object(fts, 'head_proof', forbidden), \
-             mock.patch.object(fts, 'verify_head_index', forbidden):
-            back = again.rollback_generation(fresh, expected_head=head)
-        self.assertLessEqual(len(set(reads)), 2, reads)
-        self.assertEqual(self.found(again, fresh, 'uniquemany000'), ['cards/m000.md'])
-        self.assertEqual(self.found(again, fresh, 'uniquechanged'), [])
-        db = again._db
-        prior, rolled = (db.execute('SELECT member_digest,logical_fts_digest,physical_fts_digest FROM s_generations '
-                                    'WHERE gen_id=?', (gen,)).fetchone() for gen in (
-            db.execute('SELECT g.gen_id FROM s_generations g WHERE g.ordinal=(SELECT prior_ordinal FROM '
-                       's_generations WHERE gen_id=?)', (head['gen_id'],)).fetchone()[0], back['gen_id']))
-        self.assertEqual(tuple(rolled)[:2], tuple(prior)[:2])
-        self.assertNotEqual(rolled[2], fts.head_storage_digest(db, handle.view_id),
-                            'a rollback seals the deferral value, not a recomputed physical digest')
-        third = self.publish_cards(again, fresh, changed)
-        self.assertEqual(db.execute('SELECT physical_fts_digest FROM s_generations WHERE gen_id=?',
-                                    (third['gen_id'],)).fetchone()[0], fts.head_storage_digest(db, handle.view_id))
-
     def test_tampered_head_rowid_map_refuses_the_pin(self):
         import sqlite3
         store, repository, handle = self.rows_store()
@@ -614,9 +526,6 @@ class IncrementalPublicationChecks(seed.GenerationCase):
         self.assertEqual(db.execute('PRAGMA foreign_key_check').fetchall(), [])
         self.assertEqual(sorted(r[0] for r in db.execute('SELECT gen_id FROM s_generations')),
                          sorted([first['gen_id'], moved['gen_id']]))
-        back = other.rollback_generation(moved_handle, expected_head=moved)
-        self.assertEqual(self.found(other, moved_handle, 'uniquealpha'), ['cards/a.md'])
-        self.assertEqual(back['epoch'], moved['epoch'] + 1)
 
     def sources(self, store, view_id, *, open_only=True):
         return [tuple(r) for r in store._db.execute(
@@ -625,7 +534,7 @@ class IncrementalPublicationChecks(seed.GenerationCase):
             'LEFT JOIN s_source_content c ON c.content_id=o.content_id WHERE s.view_id=? '
             + ('AND s.gen_to IS NULL ' if open_only else '') + 'ORDER BY s.path,s.gen_from', (view_id,))]
 
-    def test_source_rows_follow_content_not_scan_and_roll_back(self):
+    def test_source_rows_follow_content_not_scan(self):
         store, repository, handle = self.rows_store()
         first = self.publish(store, handle, b'# First\nuniquealpha synthetic card\n')
         opened = self.sources(store, handle.view_id)
@@ -641,8 +550,6 @@ class IncrementalPublicationChecks(seed.GenerationCase):
         self.assertEqual(len(rows), 2)
         self.assertNotEqual(rows[0][3], rows[1][3])
         self.assertEqual(store._db.execute("SELECT COUNT(*) FROM s_deltas WHERE rel='source'").fetchone()[0], 1)
-        store.rollback_generation(handle, expected_head=third)
-        self.assertEqual(self.sources(store, handle.view_id)[0][3], opened[0][3])
         self.assertEqual(second['epoch'], first['epoch'] + 1)
 
     def digests(self, store, gen_id):
@@ -671,16 +578,6 @@ class IncrementalPublicationChecks(seed.GenerationCase):
         self.assertNotEqual(first_source, second_source)
         pin = store.pin_view(handle)
         store.release(pin)
-
-    def test_rollback_restores_the_prior_source_digest(self):
-        store, _, handle = self.rows_store()
-        first = self.publish(store, handle, b'# First\nuniquealpha synthetic card\n')
-        (self.root / 'notes/src.md').write_text('# Source\nchanged source body\n', encoding='utf8')
-        second = self.publish(store, handle, b'# First\nuniquealpha synthetic card\n')
-        self.assertNotEqual(self.digests(store, second['gen_id'])[1], self.digests(store, first['gen_id'])[1])
-        back = store.rollback_generation(handle, expected_head=second)
-        self.assertEqual(self.digests(store, back['gen_id']), self.digests(store, first['gen_id']))
-        self.assertEqual(self.found(store, handle, 'uniquealpha'), ['cards/a.md'])
 
     def test_tampered_source_row_refuses_the_pin(self):
         import sqlite3

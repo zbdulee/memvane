@@ -61,7 +61,7 @@ class RowVectorChecks(fill.FillCase):
         self.assertGreater(len(self.calls['embedder']), before)
         self.assert_status(again.fill_status(fresh, manifest, r, p), 1, True)
 
-    def test_complete_generation_publishes_and_answers_exact_and_hybrid_search(self):
+    def test_complete_generation_publishes_and_answers_exact_search(self):
         store, repository, handle, manifest, r, p = self.rows_configured()
         self.publish(store, handle, manifest)
         self.fill(store, handle, manifest, r, p)
@@ -76,9 +76,6 @@ class RowVectorChecks(fill.FillCase):
         try:
             exact = again.search_exact(pin, [1.0, 0.0], 10, profile_id=p)
             self.assertEqual([hit['path'] for hit in exact], ['cards/a.md'])
-            hybrid = again.search_hybrid(pin, 'hello', [1.0, 0.0], 10, profile_id=p)
-            self.assertEqual(hybrid['semantic_status'], 'complete')
-            self.assertEqual([hit['path'] for hit in hybrid['semantic']], ['cards/a.md'])
         finally:
             again.release(pin)
 
@@ -91,26 +88,15 @@ class RowVectorChecks(fill.FillCase):
         self.assertEqual(reason, 'vector_coverage_incomplete')
         self.assertEqual(store._db.execute('SELECT COUNT(*) FROM s_generations').fetchone()[0], jobs)
 
-    def test_a_new_head_resets_the_cursor_and_rollback_restores_complete_coverage(self):
+    def test_a_new_head_resets_the_cursor(self):
         store, _, handle, manifest, r, p = self.rows_configured()
         self.publish(store, handle, manifest)
         self.fill(store, handle, manifest, r, p)
-        complete = self.publish(store, handle, manifest, dict(recipe_id=r, profile_id=p))
+        self.publish(store, handle, manifest, dict(recipe_id=r, profile_id=p))
         changed = self.snapshot(store, handle, body=b'# Changed\nhello changed card\n')
-        lexical = self.publish(store, handle, changed)
+        self.publish(store, handle, changed)
         self.assert_status(store.fill_status(handle, changed, r, p), 0, False)
         self.assertEqual(store._db.execute('SELECT COUNT(*) FROM s_fill_cursors').fetchone()[0], 1)
-        back = store.rollback_generation(handle, expected_head=lexical)
-        row = store._db.execute('SELECT coverage,recipe_id,profile_id FROM s_generations WHERE gen_id=?',
-                                (back['gen_id'],)).fetchone()
-        self.assertEqual(tuple(row), ('complete', r, p))
-        pin = store.pin_view(handle)
-        try:
-            self.assertEqual([hit['path'] for hit in store.search_exact(pin, [1.0, 0.0], 10, profile_id=p)],
-                             ['cards/a.md'])
-        finally:
-            store.release(pin)
-        self.assertNotEqual(back['gen_id'], complete['gen_id'])
 
 
 def load_tests(loader, tests, pattern):

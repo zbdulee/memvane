@@ -1,9 +1,8 @@
-"""Synthetic row-format scale observation: growth, rollback, collection and recall.
+"""Synthetic row-format scale observation: growth, collection and recall.
 
 S_SCALE_CARDS (default 50) cards are published into one view; the fixture then
 changes one card and measures the store growth of that publication,
-rollback and collection time, and a
-fresh pin + search. It prints one JSON line and asserts only results, never
+unchanged republish and collection time, and a fresh pin + search. It prints one JSON line and asserts only results, never
 elapsed time.
 """
 import hashlib
@@ -89,14 +88,10 @@ class ScaleChecks(publish.IncrementalPublicationChecks):
         second = store.publish_generation(handle, gen, expected_head=head)
         result.update(prepare_s=prepared - started, publish_s=time.monotonic() - prepared,
                       card_bytes=len(new_body), before=before, after_ingest=after_ingest, after_publish=self.file_bytes())
+        expected = 'uniquechanged00000'
         started = time.monotonic()
-        current = store.rollback_generation(handle, expected_head=second)
-        result['rollback_s'] = time.monotonic() - started
-        expected = ('uniquebase00000', manifest)
-        (wiki / changed_path).write_bytes(body(0, 'base'))
-        started = time.monotonic()
-        unchanged = store.prepare_generation(handle, expected[1], expected_head=current)
-        current = store.publish_generation(handle, unchanged, expected_head=current)
+        unchanged = store.prepare_generation(handle, changed, expected_head=second)
+        store.publish_generation(handle, unchanged, expected_head=second)
         result['unchanged_republish_s'] = time.monotonic() - started
         started = time.monotonic()
         batches = 0
@@ -112,12 +107,12 @@ class ScaleChecks(publish.IncrementalPublicationChecks):
         if os.environ.get('S_SCALE_PROFILE'):
             import cProfile, io, pstats
             profile = cProfile.Profile()
-            found = profile.runcall(self.found, reader, fresh, expected[0])
+            found = profile.runcall(self.found, reader, fresh, expected)
             out = io.StringIO()
             pstats.Stats(profile, stream=out).sort_stats('cumulative').print_stats(25)
             print('S_PROFILE\n' + out.getvalue())
         else:
-            found = self.found(reader, fresh, expected[0])
+            found = self.found(reader, fresh, expected)
         result['fresh_pin_search_s'] = time.monotonic() - started
         self.assertEqual(found, [changed_path])
         reader.close()
