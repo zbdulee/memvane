@@ -71,7 +71,8 @@ def record(root, trigger: str, *, delay=0) -> str:
     'coalesced' means an unclaimed request is already pending and needs no new
     wake. 'stale' means it has been pending past ``STALE_SECONDS``. A new
     request arriving while a prior request is in flight records a higher
-    revision so it survives the in-flight ACK.
+    revision so it survives the in-flight ACK, even if the prior claim has
+    expired. Expiry and owner liveness govern reclaiming the revision.
     """
     if trigger not in TRIGGERS:
         raise ValueError("invalid_lifecycle_trigger")
@@ -81,12 +82,9 @@ def record(root, trigger: str, *, delay=0) -> str:
     served = scan_state.read_state(served_path)
     current = _stamp(req_state)
     acked = _stamp(served)
-    inflight = _active_inflight(served, acked, now_ns)
-    # A delayed continuation is recorded before its predecessor's ACK. Sleep
-    # can expire the claim, but the ACK will still cover that exact revision.
-    if delay and isinstance(served.get("inFlight"), dict):
-        inflight = served["inFlight"]
-    covered = max(acked, _stamp(inflight) if inflight is not None else 0)
+    # Expiry permits reclaim, but does not prevent a late ACK of this revision.
+    inflight = served.get("inFlight")
+    covered = max(acked, _stamp(inflight) if isinstance(inflight, dict) else 0)
     if current > covered:
         if not delay and _not_before(req_state) > now_ns:
             scan_state.write_state_atomic(request_path, {

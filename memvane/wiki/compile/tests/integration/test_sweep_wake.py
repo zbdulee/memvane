@@ -516,3 +516,29 @@ with patch.object(workspace, 'recheck'), patch.object(overlay, 'refresh', spill)
         self.cache.unlink()
         self.assertEqual([self.step(start=True), self.step()], [30, 0])
         self.assertEqual(self.paid.call_count, 1)
+
+    def test_expired_claim_keeps_plain_request_once(self):
+        from memvane.wiki.dedup import api as dedup
+        now = time.time_ns()
+        for phase in ('child', 'review'):
+            def request(*args, **kwargs):
+                nonlocal now
+                now += 700 * 10**9
+                self.assertEqual(self.real_request(self.bound[0], 'source_edit'), 'recorded')
+                self.assertEqual(self.real_request(self.bound[0], 'session_start'), 'coalesced')
+                return {} if phase == 'child' else 0
+
+            with self.subTest(phase=phase), patch('time.time_ns', side_effect=lambda: now):
+                self.child.reset_mock()
+                self.real_request(self.bound[0], 'session_start')
+                self.wake.reset_mock()
+                with patch.object(dedup, 'review', side_effect=request if phase == 'review' else None, return_value=0):
+                    self.child.side_effect = request if phase == 'child' else None
+                    service._run_service_lifecycle(self.root, self.bound)
+                    self.child.side_effect = None
+                self.wake.assert_called_once_with('laya-compile', str(self.root), start=False)
+                self.step()
+                self.step()
+                self.assertEqual(self.child.call_count, 2)
+                self.assertEqual(workspace.claim_lifecycle(self.root, state=True), 'none')
+                self.paid.assert_not_called()
