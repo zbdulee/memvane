@@ -25,7 +25,7 @@ function teacherCopy(plain: boolean) {
       off: '정답 판정(Teacher) 끄기',
       modalOn: '정답 판정(Teacher) 켜기',
       modalOff: '정답 판정(Teacher) 끄기',
-      description: '이 설치의 기본 네임스페이스 정답 판정(Teacher) 스위치를 전환합니다. 로컬 학습과 recall은 계속 동작합니다.',
+      description: '이 설치의 기본 학습 공간에서 정답 판정(Teacher)을 켜거나 끕니다. 로컬 학습과 recall은 계속 동작합니다.',
       noticeOn: '정답 판정(Teacher)이 켜졌습니다.',
       noticeOff: '정답 판정(Teacher)이 꺼졌습니다.',
     };
@@ -35,7 +35,7 @@ function teacherCopy(plain: boolean) {
     off: 'Teacher 끄기',
     modalOn: 'Teacher 라벨링 켜기',
     modalOff: 'Teacher 라벨링 끄기',
-    description: '이 설치의 기본 네임스페이스 Teacher 스위치를 전환합니다. 로컬 학습과 recall은 계속 동작합니다.',
+    description: '이 설치의 기본 학습 공간에서 Teacher를 켜거나 끕니다. 로컬 학습과 recall은 계속 동작합니다.',
     noticeOn: 'Teacher가 켜졌습니다.',
     noticeOff: 'Teacher가 꺼졌습니다.',
   };
@@ -83,11 +83,11 @@ function RollbackModal(props: {
   const canRollback = status === 'rollback_planned';
   return (
     <ActionConfirmModal
-      title="직전 Selector 모델 롤백"
-      description={canRollback ? '방금 적용된 모델 교체를 되돌리고 직전 모델을 다시 활성화합니다.' : `복원 가능한 적용 이력이 없습니다 (${status}).`}
+      title="직전 Selector 모델로 되돌리기"
+      description={canRollback ? '가장 최근에 적용한 모델 교체를 되돌리고 직전 모델을 다시 사용합니다.' : `되돌릴 수 있는 적용 이력이 없습니다 (${status}).`}
       items={[{label: '계획 상태', value: status}]}
       previewSha256={preview.previewSha256}
-      confirmLabel={canRollback ? '롤백 실행' : '닫기'}
+      confirmLabel={canRollback ? '되돌리기' : '닫기'}
       danger={canRollback}
       busy={props.busy}
       error={props.error}
@@ -118,7 +118,7 @@ export function LearningActionsPanel({
     setError(null);
     previewLearningTeacher(installId, !teacherEnabled).then(
       res => { setBusy(false); setTeacherPreview(res); },
-      err => { setBusy(false); setError(err instanceof Error ? err.message : 'Teacher 미리보기에 실패했습니다.'); },
+      err => { setBusy(false); setError(err instanceof Error ? err.message : 'Teacher 미리보기를 불러오지 못했습니다.'); },
     );
   };
 
@@ -133,7 +133,7 @@ export function LearningActionsPanel({
         setNotice(teacherPreview.targetEnabled ? copy.noticeOn : copy.noticeOff);
         onApplied();
       },
-      err => { setBusy(false); setError(err instanceof Error ? err.message : 'Teacher 설정 변경에 실패했습니다.'); },
+      err => { setBusy(false); setError(err instanceof Error ? err.message : 'Teacher 설정을 바꾸지 못했습니다.'); },
     );
   };
 
@@ -143,7 +143,7 @@ export function LearningActionsPanel({
     setError(null);
     previewLearningRollback(installId).then(
       res => { setBusy(false); setRollbackPreview(res); },
-      err => { setBusy(false); setError(err instanceof Error ? err.message : '롤백 계획 조회에 실패했습니다.'); },
+      err => { setBusy(false); setError(err instanceof Error ? err.message : '되돌리기 계획을 불러오지 못했습니다.'); },
     );
   };
 
@@ -152,8 +152,8 @@ export function LearningActionsPanel({
     setBusy(true);
     setError(null);
     applyLearningRollback(installId, rollbackPreview.previewSha256).then(
-      () => { setBusy(false); setRollbackPreview(null); setNotice('직전 Selector 모델로 복원했습니다.'); onApplied(); },
-      err => { setBusy(false); setError(err instanceof Error ? err.message : '모델 복원에 실패했습니다.'); },
+      () => { setBusy(false); setRollbackPreview(null); setNotice('직전 Selector 모델로 되돌렸습니다.'); onApplied(); },
+      err => { setBusy(false); setError(err instanceof Error ? err.message : '직전 모델로 되돌리지 못했습니다.'); },
     );
   };
 
@@ -165,7 +165,7 @@ export function LearningActionsPanel({
         </button>
         {allowRollback ? (
           <button type="button" class="btn btn-sm btn-danger" disabled={readOnly || busy} onClick={openRollback}>
-            직전 모델 롤백
+            직전 모델로 되돌리기
           </button>
         ) : null}
       </div>

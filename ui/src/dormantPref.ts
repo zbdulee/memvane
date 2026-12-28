@@ -1,4 +1,4 @@
-// One "해제·없는 체크아웃 보기" switch shared by the sidebar and the overview table,
+// One "해제되었거나 없는 체크아웃 보기" switch shared by the sidebar and the overview table,
 // remembered in localStorage (off when storage is missing or refuses).
 
 import {useEffect, useState} from 'preact/hooks';

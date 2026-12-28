@@ -11,21 +11,23 @@ function VisibilityPreview({preview}: {preview: ProjectSettingsPreview}) {
     {preview.changes.skipPathsOrderChanged && <p>패턴 순서가 바뀝니다.</p>}
     {capacity && <p>게시 {formatCount(capacity.members)}장, {formatCount(capacity.bytes)}바이트
       {' '}· 용량 보류 {formatCount(capacity.unselectedMembers)}장, {formatCount(capacity.unselectedBytes)}바이트</p>}
-    {preview.visibilityCountsTruncated && <p>읽기 한도에 도달했습니다. 위 집계는 확인한 카드만 포함합니다.</p>}
+    {preview.visibilityCountsTruncated && <p>읽기 한도에 도달해 일부 카드만 확인했습니다. 위 집계에는 확인한 카드만 들어 있습니다.</p>}
   </div>;
 }
 
 interface SettingsProps {
   targetId: TargetId; readOnly: boolean; refreshToken: number; onApplied?: (() => void) | undefined;
+  /** Unsaved patterns, held by the page: opening a card unmounts this form. */
+  draft: string | undefined;
+  onDraft: (lines: string | undefined) => void;
 }
 
 export function ProjectSkipPaths({worktree, ...props}: SettingsProps & {worktree: boolean}) {
   return worktree ? null : <MainSkipPaths {...props} />;
 }
 
-function useProjectSkipPaths({targetId, readOnly, refreshToken, onApplied}: SettingsProps) {
+function useProjectSkipPaths({targetId, readOnly, refreshToken, onApplied, draft, onDraft}: SettingsProps) {
   const [settings, setSettings] = useState<ProjectSettingsState | null>(null);
-  const [draft, setDraft] = useState<string | null>(null);
   const [preview, setPreview] = useState<{data: ProjectSettingsPreview; skipPaths: string[]} | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -48,7 +50,7 @@ function useProjectSkipPaths({targetId, readOnly, refreshToken, onApplied}: Sett
     setError('');
     try {
       if (preview === null) {
-        const skipPaths = draft === null ? (settings?.settings.skipPaths ?? []) : (draft ? draft.split('\n') : []);
+        const skipPaths = draft === undefined ? (settings?.settings.skipPaths ?? []) : (draft ? draft.split('\n') : []);
         const data = await previewProjectSettings(targetId, {skipPaths});
         setPreview({data, skipPaths});
       } else {
@@ -56,7 +58,7 @@ function useProjectSkipPaths({targetId, readOnly, refreshToken, onApplied}: Sett
         setPreview(null);
         if (result.status === 'applied') {
           setSettings(await getProjectSettings(targetId));
-          setDraft(null);
+          onDraft(undefined);
           onApplied?.();
         } else {
           setError('설정이 달라졌습니다. 미리보기를 다시 확인하세요.');
@@ -70,7 +72,7 @@ function useProjectSkipPaths({targetId, readOnly, refreshToken, onApplied}: Sett
   }
 
   function edit(lines: string) {
-    setDraft(lines);
+    onDraft(lines);
     setPreview(null);
   }
 
@@ -81,9 +83,9 @@ type Discovery = NonNullable<ProjectSettingsState['wikiDiscovery']>;
 
 function DiscoveryCounts({discovery}: {discovery: Discovery}) {
   return <>
-    {discovery.rediscoveredRevisions != null && ` · 재발견 ${formatCount(discovery.rediscoveredRevisions)}건`}
-    {discovery.receiptHits != null && ` · 무료 처리 ${formatCount(discovery.receiptHits + (discovery.workerFreeKeys ?? 0))}건`}
-    {discovery.pendingRevisions != null && ` · 미처리 ${formatCount(discovery.pendingRevisions)}건`}
+    {discovery.rediscoveredRevisions != null && ` · 다시 훑은 원문 ${formatCount(discovery.rediscoveredRevisions)}건`}
+    {discovery.receiptHits != null && ` · 유료 호출 없이 처리 ${formatCount(discovery.receiptHits + (discovery.workerFreeKeys ?? 0))}건`}
+    {discovery.pendingRevisions != null && ` · 처리 대기 ${formatCount(discovery.pendingRevisions)}건`}
   </>;
 }
 
@@ -92,8 +94,8 @@ function DiscoveryStatus({discovery}: {discovery: Discovery}) {
   return <p role="status">
     최근 동기화 · {safeText(discovery.mode ?? discovery.state)}
     <DiscoveryCounts discovery={discovery} />
-    {discovery.cursorWrite && ` · 커서 ${safeText(discovery.cursorWrite)}`}
-    {discovery.cursorArchive && ` · 커서 보관 ${safeText(discovery.cursorArchive)}`}
+    {discovery.cursorWrite && ` · 진행 위치 저장 ${safeText(discovery.cursorWrite)}`}
+    {discovery.cursorArchive && ` · 손상된 진행 위치 파일 보관 ${safeText(discovery.cursorArchive)}`}
     {reason && ` · ${safeText(reason)}`}
   </p>;
 }
@@ -111,12 +113,13 @@ function SkipPathsStatus({settings}: {settings: ProjectSettingsState | null}) {
 function MainSkipPaths(props: SettingsProps) {
   const {settings, lines, editable, busy, error, preview, edit, submit} = useProjectSkipPaths(props);
   const uncertain = settings?.skipPathsUncertain ?? 0;
-  return <details class="card-sub">
-    <summary>원문 경로 제외{uncertain > 0 ? ` · 판정 불가 ${formatCount(uncertain)}건` : ''}</summary>
+  const [startOpen] = useState(props.draft !== undefined);
+  return <details class="card-sub" open={startOpen}>
+    <summary>원문 경로 제외{uncertain > 0 ? ` · 확인이 필요한 항목 ${formatCount(uncertain)}건` : ''}</summary>
     {error && <p class="inline-error" role="alert">{error}</p>}
     <SkipPathsStatus settings={settings} />
     {settings && <>
-      <textarea aria-label="원문 제외 패턴" rows={4} value={lines} disabled={!editable || busy}
+      <textarea class="textarea-code" aria-label="원문 제외 패턴" rows={4} value={lines} disabled={!editable || busy}
         onInput={event => edit(event.currentTarget.value)} />
       {editable && <button class="btn btn-sm" type="button" disabled={busy} onClick={() => void submit()}>
         {preview === null ? '영향 미리보기' : '설정 저장'}

@@ -47,7 +47,7 @@ def view_check_alerts(view_check):
     if view_check['unjudged']:
         message += f' 이번 재스캔에서 {view_check["unjudged"]}개는 판정하지 못했습니다.'
     return [{'code': 'view_check_partial', 'severity': 'info', 'scope': {'kind': 'global'},
-             'message': message + ' 상태 재스캔을 다시 하면 나머지를 이어서 확인합니다.',
+             'message': message + ' 상태 재스캔을 다시 실행하면 나머지를 이어서 확인합니다.',
              'retryInSeconds': None}]
 
 
@@ -59,9 +59,9 @@ def install_alerts(install_id, digest):
         if resource_deferred(code):
             continue  # counted per recall row below
         if code == 'wiki_store_capacity_near':
-            message = f'위키 게시 용량의 90% 기준에 걸린 새 카드 추출 {count}건이 대기 중입니다.'
+            message = f'위키 카드가 저장 한도의 90%에 닿아 새 카드 추출 {count}건이 대기 중입니다.'
         elif code == 'prune_clock_ahead':
-            message = '오래된 카드가 많아 나이 정리를 보류했습니다. 시스템 시계의 UTC 시각을 확인하세요.'
+            message = '시스템 시계가 앞서 있을 수 있어 오래된 카드 정리를 보류했습니다. 시스템 시계의 UTC 시각이 맞는지 확인하세요.'
         else:
             message = f'최근 24시간에 {count}회 기록되었습니다.'
         alerts.append({'code': code, 'severity': 'warn', 'scope': scope, 'message': message,
@@ -81,7 +81,7 @@ def install_alerts(install_id, digest):
 def view_alert(node):
     return {'code': 'view_preparing', 'severity': 'info',
             'scope': {'kind': 'target', 'targetId': node['targetId']},
-            'message': f'연결 worktree {node["displayRoot"]}의 위키 view를 준비하는 중이라 '
+            'message': f'연결 worktree {node["displayRoot"]}의 위키 색인을 준비하는 중이라 '
                        '이 체크아웃의 recall은 아직 컨텍스트를 주지 않습니다.',
             'retryInSeconds': None}
 
@@ -89,8 +89,8 @@ def view_alert(node):
 def unchecked_alert(install_id, count):
     return {'code': 'view_preparing_unchecked', 'severity': 'info',
             'scope': {'kind': 'install', 'installId': install_id},
-            'message': f'최근 24시간에 연결 worktree의 recall {count}회가 위키 view 준비 중이라 컨텍스트 없이 '
-                       '끝났습니다. 상태 재스캔으로 지금 준비 중인 worktree를 확인할 수 있습니다.',
+            'message': f'최근 24시간에 연결 worktree의 recall {count}회가 컨텍스트 없이 끝났습니다. '
+                       '그때 위키 색인을 준비하는 중이었습니다. 상태 재스캔을 실행하면 지금 준비 중인 worktree를 확인할 수 있습니다.',
             'retryInSeconds': None}
 
 

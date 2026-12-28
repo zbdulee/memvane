@@ -1,5 +1,5 @@
 const RETRY_LABELS: ReadonlyMap<string, string> = new Map([
-  ['deferred_resource', '자원 보류'],
+  ['deferred_resource', '자원 부족으로 보류'],
   ['deferred_priority', '우선 작업 대기'],
   ['deferred_recovery', '상태 확인 대기'],
   ['retry_failed', '학습 실패 · 재시도 대기'],

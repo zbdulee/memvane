@@ -71,7 +71,7 @@ export function WakeResourceStatus() {
       <div class="wake-resource-heading">
         <strong>학습·자동 유지보수 실행 기준</strong>
         {ready === null ? <Badge tone="muted">측정값 일부 없음</Badge>
-          : <Badge tone={ready ? 'green' : 'amber'}>{ready ? '자원 기준 충족' : '자원 기준 미충족'}</Badge>}
+          : <Badge tone={ready ? 'muted' : 'amber'}>{ready ? '자원 기준 충족' : '자원 기준 미충족'}</Badge>}
         <time class="card-sub" dateTime={sampledAt}>측정 {formatClock(sampledAt)}</time>
       </div>
       <div class="wake-resource-grid">

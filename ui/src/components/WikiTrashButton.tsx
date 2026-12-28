@@ -7,14 +7,14 @@ import {ActionConfirmModal} from './ActionConfirmModal';
 
 const REASONS: Record<string, string> = {
   pending_retire_intents: '카드 보관·삭제 작업이 끝나지 않아 건너뜀',
-  ledger_untrusted: '카드 삭제 영수증 원장을 읽을 수 없어 건너뜀',
+  ledger_untrusted: '카드 삭제 기록을 읽을 수 없어 건너뜀',
   inventory_refresh_required: '호스트 설치 목록 확인 필요',
-  host_inventory_unavailable: '호스트 설치 목록 확인 실패 (다시 확인 가능)',
+  host_inventory_unavailable: '호스트 설치 목록을 확인하지 못함 (다시 확인 가능)',
   wiki_host_inventory_unavailable: '호스트 설치 목록을 판정할 수 없음',
-  wiki_older_host_installed: '휴지통을 모르는 이전 버전 호스트가 설치되어 있음 (호스트 업데이트 필요)',
+  wiki_older_host_installed: '휴지통 기능이 없는 이전 버전 호스트가 설치되어 있음 (호스트 업데이트 필요)',
   wiki_hosts_changed: '확인 중 호스트 설치가 바뀜',
   wiki_root_unsafe: '위키 경로를 확인할 수 없음',
-  preview_budget: '이번 미리보기 한도 안에 확인하지 못함 (다음 실행)',
+  preview_budget: '이번 미리보기 한도 안에 확인하지 못함 (다음 실행 때 확인)',
   preview_failed: '프로젝트를 읽지 못해 건너뜀',
 };
 
@@ -80,7 +80,7 @@ function TrashModal(props: {
   return (
     <ActionConfirmModal
       title="위키 휴지통 비우기 확인"
-      description="폐기된(discarded) 카드와 삭제 보관본(retired-wiki)을 지웁니다. 미리보기 뒤 바뀐 파일은 지우지 않습니다."
+      description="폐기된(discarded) 카드와 카드를 삭제할 때 남긴 보관본(retired-wiki)을 지웁니다. 미리보기 뒤에 바뀐 파일은 지우지 않습니다."
       items={confirmItems(props.preview)}
       listTitle="프로젝트별"
       list={summary(props.preview)}
