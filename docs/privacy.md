@@ -37,7 +37,8 @@ switch for an empty tool list: some models still list agent spawning and
 stops `apply_patch` from writing, but where the model can call it directly its
 error still shows whether a guessed line is in a file. These settings limit
 filesystem access by the nested host CLI and do not change the host provider's
-data policy.
+data policy. Codex versions differ on a setting they do not know: some reject the
+call, and older ones ignore the setting, which can leave that tool on.
 
 ## Learning labels
 
