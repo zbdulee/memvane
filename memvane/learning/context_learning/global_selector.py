@@ -709,7 +709,6 @@ def _diagnose_schedule(groot, schedule, *, phase, outcome, reason=None, **fields
          nextCheckAtEpoch=schedule.get('nextCheckAtEpoch'), inputDigest=schedule.get('inputDigest'), **fields)
 
 
-_project_uses_global = read_mod.project_uses_global
 
 
 def project_selector_status(proj_state, config, project_root, *, home=None):

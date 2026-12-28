@@ -7,7 +7,7 @@ import tempfile
 from unittest.mock import patch
 
 from memvane.learning.context_learning import live_select, shared, inference_service
-from memvane.learning.context_learning.resident import ResidentFailure
+from memvane.runtime.types import ServiceFailure
 from memvane.learning.context_learning.contracts import digest
 from memvane.learning.context_learning.adapter import EXPERIMENT_INPUT_VIEW, EDIT_INPUT_VIEW
 
@@ -124,13 +124,13 @@ with tempfile.TemporaryDirectory(prefix='qmd-live-selector-') as temporary:
             'modelInputView': EDIT_INPUT_VIEW,
             'trainerArgv': [sys.executable, str(adapter), str(multilingual_dir)],
             'maxRssMib': 4096}), patch(
-            'memvane.learning.context_learning.inference_service.predict', side_effect=ResidentFailure(
+            'memvane.learning.context_learning.inference_service.predict', side_effect=ServiceFailure(
                 'input_budget_exceeded', {'queue_wait_seconds': .123})), patch.object(
             shared, 'REVIEWED_ADAPTER_SHA256', candidate_sha):
         missed, reason, metrics = live_select.choose(state,
             'Synthetic edit content', rows, corpus_fingerprint='a' * 64,
             pointer_name='experimental-checkpoint.json')
-        assert missed is None and reason == 'resident_input_budget_exceeded'
+        assert missed is None and reason == 'resident_service_input_budget_exceeded'
         assert metrics['queue_wait_seconds'] == .123
         assert metrics['selector_wall_seconds'] >= 0
     artifact.write_text('changed artifact')
