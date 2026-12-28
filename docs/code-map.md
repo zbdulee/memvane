@@ -8,7 +8,7 @@
 
 | 프로세스 | 누가 무엇으로 띄우는가 | 수명·시간 한도 | 보유 락 | 코드 시작점 |
 | --- | --- | --- | --- | --- |
-| 훅 분류기 (`hook-classify`·`classify`) | `hooks/run-hook`이 모든 훅 이벤트마다 실행한다. Hermes는 `hermes_adapter/core_bridge.py` `_laya_route_state`가 실행한다. | 단발 종료(호스트 훅 timeout 안). Hermes는 `recall` 3초, 그 외 2초로 제한한다. | 없음(읽기 전용) | `memvane/host/route_input.py` `main` |
+| 훅 분류기 (`hook-classify`·`classify`) | `hooks/run-hook`이 sandbox·headless 가드를 통과한 이벤트마다 실행한다. Hermes는 `hermes_adapter/core_bridge.py` `_laya_route_state`가 실행한다. | 단발 종료(호스트 훅 timeout 안). Hermes는 `recall` 3초, 그 외 2초로 제한한다. | 없음(읽기 전용) | `memvane/host/route_input.py` `main` |
 | 훅 응답기 (`hook-serve`) | `hooks/run-hook`이 선택된 route일 때 `exec` 교체한다. Hermes는 이 프로세스를 띄우지 않고 `hermes_adapter/core_bridge.py`가 `serve_selected`를 인프로세스로 호출한다. | `hook_budget.arm(watchdog=False)` 기본 18초(`QMD_HOOK_TOTAL_SECONDS` 2~20초). 호스트 timeout은 `gate` 3초, `recall`·`posttool` 22초, 그 외 5초. | 세션 파일 비차단 `flock`, `events.lock` 공유 `flock` | `memvane/host/host_response.py` `main` |
 | Wake 워커 (`runtime-work worker`) | `runtime_work.wake`(훅·CLI·타이머·모니터)가 기동한다. | 실행 가능한 wake를 처리한 뒤 종료한다. 번들 인계(`handoff`)는 `HANDOFF_SECONDS`(180초) 대기한다. | `runtime-worker.lock`(인계 시 `runtime-worker-handoff.lock`) | `memvane/app/entry_commands.py` `runtime_work` → `memvane/runtime/runtime_work.py` `main` |
 | Wake 타이머 (`runtime-work timer`) | `runtime_work._arm_timer`가 지연 wake·전역 Selector 대기 시 기동한다. | 최대 `TIMER_MAX_SECONDS`(3,600초) 실행한다. 만료(`expired`)·번들 변경 등 재무장 조건이 남을 때만 후속 타이머를 띄운다. | `runtime-wake-timer.lock` | `memvane/runtime/runtime_work.py` `timer` → `memvane/runtime/runtime_wake_timer.py` `timer` |
@@ -40,8 +40,9 @@ Claude·Codex의 command hook을 기준으로, 흐름마다 어느 프로세스�
 | --- | --- | --- |
 | route 분류 | `hook-classify` | `hooks/run-hook` → `memvane/host/route_input.py` `main` → `memvane/journal/route_selection.py` `select_route` |
 | 훅 deadline 시작, recall 진입 | `hook-serve` | `memvane/host/host_response.py` `main` → `_serve_selected_recall` → `memvane/recall/selected_recall.py` `serve_endpoint_recall` |
-| 어휘 검색, 검색 게이트, 순위 결합 | `hook-serve` | `memvane/recall/reader_dispatch.py` `_query_persisted_schema3`, `memvane/recall/domain/search_need.py` `decide` |
-| 질의 임베딩 | 상주 서비스 → 임베딩 워커 | `memvane/recall/reader_dispatch.py` `approved_query_vector`, `memvane/resident/resident_service.py` |
+| 어휘 검색, 검색 게이트 | `hook-serve` | `memvane/recall/reader_dispatch.py` `_query_persisted_schema3`, `memvane/recall/domain/search_need.py` `decide` |
+| 질의 임베딩 | `hook-serve` → 상주 서비스 → 임베딩 워커 | `memvane/recall/reader_dispatch.py` `approved_query_vector`, `memvane/resident/resident_service.py` |
+| semantic 검색, 순위 결합 | `hook-serve` | `memvane/recall/reader_dispatch.py` `_query_persisted_schema3` → `_fused_sources` |
 | 최종 카드 선택 | `hook-serve` → 상주 서비스의 추론 스레드 | `memvane/recall/verified_rows.py` `_select_verified_cards` → `memvane/learning/context_learning/live_select.py` `choose` → `inference_service.py` `predict` |
 | 원문 최신성 확인 | `hook-serve` | `memvane/recall/verified_rows.py` `filter_current_sources` |
 | 응답 작성, 이벤트 기록 | `hook-serve` | `memvane/host/host_response.py` `render_context`·`host_payload`·`_event_scope` |
@@ -58,9 +59,9 @@ Claude·Codex의 command hook을 기준으로, 흐름마다 어느 프로세스�
 | 색인 요청(`index` 훅) | `hook-serve` | `memvane/host/host_response.py` `_request_selected_sync`. 프로젝트 밖 파일은 `memvane/wiki/intake/external_edits.py` `notify` |
 | 컴파일 회차 시작, 선행 처리 | `wake laya-compile` | `memvane/wiki/compile/selected_execution.py` `run` → `_pre_worker_lifecycle` |
 | 큐 소비, 작업별 처리 | `wiki-compile-worker` | `memvane/wiki/compile/wiki_compile_worker.py` `_main_locked` → `process_job` |
-| 후보 카드 추출(유료 호출) | `extractor-*` → 호스트 CLI | `memvane/wiki/engines/execution.py` `call_paid`·`run_extractor`, `memvane/wiki/engines/extractors/lib.py` |
+| 후보 카드 추출(유료 호출) | `wiki-compile-worker` → `extractor-*` → 호스트 CLI | `memvane/wiki/engines/execution.py` `call_paid`·`run_extractor`, `memvane/wiki/engines/extractors/lib.py` |
 | 후보 검사, 새 카드 게시 또는 교체본 등록 | `wiki-compile` | `memvane/wiki/compile/wiki_compile.py` `_compile_locked`·`_enqueue_replace_update`, `memvane/wiki/verify/review_queue.py` `publish_first_card` |
-| 원문 대조 검수, 통과본 게시 | `wiki-compile-worker` → 호스트 CLI | `memvane/wiki/verify/wiki_verify_worker.py` `run` → `_publish_pass` → `memvane/wiki/pipeline/publish.py` `publish_card` |
+| 원문 대조 검수, 통과본 게시 | `wiki-compile-worker`(검수 호출은 `extractor-*` → 호스트 CLI) | `memvane/wiki/verify/wiki_verify_worker.py` `run` → `_publish_pass` → `memvane/wiki/pipeline/publish.py` `publish_card` |
 | 색인 세대 게시 | `wake laya-sync` | `memvane/sync/product_sync_worker.py` `run` → `_publish_changed_view`, `memvane/store/view/view_store.py` |
 
 새 카드는 작성기가 바로 게시할 수 있지만, 이미 게시된 카드의 일반 갱신은 검수를 통과한 뒤에 바뀐다.
@@ -69,7 +70,7 @@ Claude·Codex의 command hook을 기준으로, 흐름마다 어느 프로세스�
 
 자세한 흐름: [학습](architecture/flows/04-learning.md), [학습 도메인](../memvane/learning/README.md)
 
-아래 단계는 한 번에 이어서 실행되지 않는다. 사례 수집, 학습, 평가, 적용은 각각 저장된 상태에서 재개되므로, 한 회차가 앞 단계 없이 평가나 적용부터 시작할 수 있다.
+아래 단계는 한 번에 이어서 실행되지 않는다. 사례를 저장한 뒤에는 학습·평가·적용이 저장된 상태를 이어받으므로, 한 회차가 평가나 적용부터 시작할 수 있다.
 
 | 단계 | 프로세스 | 볼 코드 |
 | --- | --- | --- |
@@ -79,7 +80,7 @@ Claude·Codex의 command hook을 기준으로, 흐름마다 어느 프로세스�
 | 정답(`gold`) 생성 | `learning-shared` → Teacher CLI | `memvane/learning/context_learning/default_teacher.py` `_call` → `teacher_hosts.py` `invoke` |
 | 프로젝트 재개·평가·학습 판단 | `learning-shared` | `memvane/learning/context_learning/shared_run.py` `run_training_pending`, `automatic_staging.py` `evaluate_pending`, `shared_train.py` `train_due` |
 | 전역 학습 판단 | Wake 워커 | `memvane/learning/context_learning/global_selector.py` `run_wake` |
-| 모델 학습 | `adapter.py` | `memvane/learning/context_learning/local_cycle.py` `VerifiedLayaTrainer` → `adapter.py` `train` |
+| 모델 학습 | 프로젝트는 `learning-shared`, 전역은 Wake 워커 → `adapter.py train` 자식 | `memvane/learning/context_learning/local_cycle.py` `VerifiedLayaTrainer` → `adapter.py` `train` |
 | 프로젝트 Selector 적용 | `learning-shared` | `memvane/learning/context_learning/shared.py` `_profile_apply` → `candidate_apply.py` `apply_candidate` |
 | 전역 Selector 적용 | Wake 워커 | `memvane/learning/context_learning/global_selector_apply.py` `apply_candidate` |
 
