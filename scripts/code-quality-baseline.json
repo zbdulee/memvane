@@ -239,7 +239,7 @@
   "memvane/store/view/view_rows.py:_rows_prepare": [13],
   "memvane/store/view/view_rows.py:_rows_publish": [25],
   "memvane/store/view/view_rows.py:_rows_verify": [19],
-  "memvane/store/view/view_rows.py:_rows_write": [22],
+  "memvane/store/view/view_rows.py:_rows_write": [15],
   "memvane/store/view/view_rows.py:staged_state": [12],
   "memvane/store/view/view_store.py:_apply_card_delta": [19],
   "memvane/store/view/view_store.py:_derive": [20],
