@@ -5,6 +5,7 @@ each name it shares with ``shared`` through that module when it runs.
 """
 from __future__ import annotations
 
+from . import shared_root
 import hashlib
 import json
 import sqlite3
@@ -14,8 +15,8 @@ from pathlib import Path
 
 
 def _case_config(root, project, strict):
-    return (_shared._current_config(root, project, strict=True) if strict else
-            _shared._current_config(root, project))
+    return (shared_root._current_config(root, project, strict=True) if strict else
+            shared_root._current_config(root, project))
 
 
 def _case_active(root, row, *, cfg=None, private_db=None, source_cache=None,
@@ -350,12 +351,12 @@ def _candidate_disjoint_metric(folder, baseline_label, trial_label, rows,
 
 
 def _reconcile_cases(root):
-    with _shared._db(root) as db:
+    with shared_root._db(root) as db:
         rows = db.execute("SELECT project_key,request_id,project_root,sample FROM cases WHERE use_state='active' AND status!='awaiting_local'").fetchall()
     expired = [(key, rid) for key, rid, project, sample in rows
                if not _shared._case_active(root, (project, rid, sample))]
     if expired:
-        with _shared._db(root) as db:
+        with shared_root._db(root) as db:
             for key, rid in expired:
                 db.execute("UPDATE cases SET use_state='historical',error='consent_or_source_changed' WHERE project_key=? AND request_id=? AND use_state='active'",
                            (key, rid))
@@ -383,7 +384,7 @@ def trial_eligible(root, *, deadline=None, max_seconds=.2):
                 or not isinstance(sources, list) or not sources or len(sources) > 2000
                 or not _shared._valid_training_provenance(pointer)):
             return False
-        db_path = Path(root) / _shared.DATABASE_NAME
+        db_path = Path(root) / shared_root.DATABASE_NAME
         if db_path.is_symlink() or not db_path.is_file():
             return False
         with ExitStack() as stack:
@@ -398,7 +399,7 @@ def trial_eligible(root, *, deadline=None, max_seconds=.2):
                     return False
                 project = source["projectRoot"]
                 if project not in projects:
-                    cfg = _shared._current_config(root, project)
+                    cfg = shared_root._current_config(root, project)
                     if cfg is None:
                         return False
                     from .seam import _private_state
@@ -411,14 +412,14 @@ def trial_eligible(root, *, deadline=None, max_seconds=.2):
                     projects[project] = cfg
                     private_dbs[project] = stack.enter_context(read_database(local_path))
                 row = db.execute("SELECT input_sha256,sample,use_state,status FROM cases WHERE project_key=? AND request_id=?",
-                                 (_shared._project_key(project), source["requestId"])).fetchone()
+                                 (shared_root._project_key(project), source["requestId"])).fetchone()
                 if (row is None or row[0] != source["inputSha256"] or row[2] != "active"
                         or row[3] != "gold"
                         or not _shared._case_active(root, (project, source["requestId"], row[1]),
                                             cfg=projects[project], private_db=private_dbs[project],
                                             source_cache=source_cache, deadline=deadline)):
                     return False
-            return time.monotonic() < deadline and all(_shared._consent(root, p) for p in projects)
+            return time.monotonic() < deadline and all(shared_root._consent(root, p) for p in projects)
     except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
         return False
 

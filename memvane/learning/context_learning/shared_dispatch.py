@@ -13,6 +13,7 @@ from memvane.diagnostics.api import telemetry_emit
 from memvane.kernel.atomic_rename import atomic_json
 from memvane.runtime.types import WakeRetry
 
+from . import shared_root
 from .dataset import read_private_json
 
 
@@ -38,16 +39,6 @@ _FULL_WORKER_JOB_KEYS = ("QMD_JOB_ID", "QMD_JOB_PARENT_ID", "QMD_JOB_EPISODE",
 
 # Set by the owned-worker spawn when the session redirected CODEX_HOME.
 CODEX_HOME_REDIRECTED = "MEMVANE_CODEX_HOME_REDIRECTED"
-
-
-def _validated_root(raw):
-    root = Path(raw)
-    if not root.is_absolute() or not root.is_dir() or any(p.is_symlink() for p in (root, *root.parents)):
-        raise ValueError("unsafe_shared_root")
-    info = root.stat()
-    if info.st_uid != os.getuid() or info.st_mode & 0o077:
-        raise ValueError("unsafe_shared_root")
-    return root.resolve(strict=True)
 
 
 def write_full_worker_request(root, *, after_index, job):
@@ -260,7 +251,7 @@ def learning_worker_step(root, project, revision, *, spawn=None):
     the wake is a training-only retry. ``running``/``started`` keep the wake.
     """
     from memvane.runtime.api import coordination_lock as _lock
-    root, project = _validated_root(root), Path(project).resolve(strict=True)
+    root, project = shared_root._validated_root(root), Path(project).resolve(strict=True)
     if type(revision) is not int or revision < 0:
         raise ValueError("invalid_runtime_revision")
     fd = _lock(root / FULL_WORKER_LOCK)

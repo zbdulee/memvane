@@ -10,6 +10,7 @@ import json
 import time
 from pathlib import Path
 
+from . import shared_root
 from .bundle_adapter import adapter_path
 from .shared_train_rules import (
     due_threshold as _due_threshold,
@@ -94,7 +95,7 @@ def _fit_candidate(root, policy, trainer, folder, incumbent, report, train, *,
                                                folder / "train.json", cwd=folder)
         if answer != {"schema_version": 1, "status": "trained"}:
             raise ValueError("invalid_shared_train_result")
-        with _shared._db(root) as db:
+        with shared_root._db(root) as db:
             db.execute("UPDATE cycles SET status='trained',evidence=? WHERE cycle_id=? AND status IN ('training','failed','deferred')",
                        (_shared.canonical({"input_sha256": evidence, "artifact_sha256": _shared._hash(artifact),
                                    "incumbent_sha256": _shared._hash(incumbent),
@@ -145,7 +146,7 @@ def train_due(root, policy, *, trainer_factory=None):
         return {"status": blocked}
     if current and (not _shared._valid_training_provenance(current) or not _shared.trial_eligible(root, max_seconds=5)):
         return {"status": "uncertain_training_provenance"}
-    with _shared._db(root) as db:
+    with shared_root._db(root) as db:
         all_rows = db.execute("SELECT project_key,request_id,input_sha256,sample,bodies,gold,split,project_root,corpus_fingerprint,family_keys,trained_cycle FROM cases WHERE status='gold' AND use_state='active' AND split!='final' ORDER BY captured_at,request_id").fetchall()
         if any(json.loads(row[3]).get('schema_version') == 4 for row in all_rows):
             if (policy.get('modelInputView') != EDIT_INPUT_VIEW or
@@ -153,7 +154,7 @@ def train_due(root, policy, *, trainer_factory=None):
                 return {'status': 'multilingual_migration_required'}
         rows = _shared._rows_for_model_view(all_rows, input_view)
         new_count = sum(row[10] is None for row in rows)
-        threshold = _shared._meta(db, "next_batch", policy["batchMin"])
+        threshold = shared_root._meta(db, "next_batch", policy["batchMin"])
         due_threshold, trigger = _shared._due_threshold(rows, threshold, policy)
         if new_count < due_threshold or len(rows) < policy["batchMin"]:
             return {"status": "waiting", "new_gold": new_count,
@@ -173,7 +174,7 @@ def train_due(root, policy, *, trainer_factory=None):
             _, _, _, diagnostic = _shared._cycle_holdouts(
                 rows, evaluated.get("selection_fence", previous))
             if diagnostic:
-                _shared._put_meta(db, "holdout_diagnostic", diagnostic)
+                shared_root._put_meta(db, "holdout_diagnostic", diagnostic)
                 return {"status": "insufficient_independent_holdout_families",
                         **diagnostic}
             return _shared._publish_evaluated(root, cycle_id, evaluated, rows)
@@ -187,7 +188,7 @@ def train_due(root, policy, *, trainer_factory=None):
         validation_rows, fresh_rows, excluded, diagnostic = _shared._cycle_holdouts(
             rows, selection_fence)
         if diagnostic:
-            _shared._put_meta(db, "holdout_diagnostic", diagnostic)
+            shared_root._put_meta(db, "holdout_diagnostic", diagnostic)
             return {"status": "insufficient_independent_holdout_families",
                     **diagnostic}
         train = [_shared._case(row[:6]) for row in rows if row[6] == "train"]
@@ -259,13 +260,13 @@ def train_due(root, policy, *, trainer_factory=None):
         for project_key in {case["project_key"] for case in train + holdout}:
             before["projects"].setdefault(project_key, {"questions": 0, "exact": 0})
             after["projects"].setdefault(project_key, {"questions": 0, "exact": 0})
-        with _shared._db(root) as db:
+        with shared_root._db(root) as db:
             latest = _shared._rows_for_model_view(db.execute("SELECT project_key,request_id,input_sha256,sample FROM cases WHERE status='gold' AND use_state='active' AND split!='final'").fetchall(), input_view)
             if len(latest) != len(rows):
                 raise ValueError("shared_queue_changed_during_cycle")
             if pointer_path.exists() and _shared.read_private_json(pointer_path) != current:
                 raise ValueError("shared_pointer_changed")
-            record = {"schema_version": 1, "schema": _shared.SCHEMA,
+            record = {"schema_version": 1, "schema": shared_root.SCHEMA,
                       "cycle_id": cycle_id, "artifact_path": str(artifact),
                       "artifact_sha256": _shared._hash(artifact), "previous": current or
                       {"artifact_path": str(incumbent), "artifact_sha256": _shared._hash(incumbent)},
@@ -314,7 +315,7 @@ def train_due(root, policy, *, trainer_factory=None):
         deferred = isinstance(exc, _shared.ResourceDeferred)
         if deferred:
             record_resource_defer(root, exc.report, reason=str(exc))
-        with _shared._db(root) as db:
+        with shared_root._db(root) as db:
             # A trained artifact stays pinned across downstream failures.
             # Evaluated publication also resumes without a second training.
             db.execute("UPDATE cycles SET status=?,evidence=?,finished_at=? WHERE cycle_id=? AND status IN ('training','failed','deferred')",
@@ -336,7 +337,7 @@ def rollback(root):
     else:
         path.unlink()
     _shared._atomic_json(root / "last-rollback.json",
-                 {"schema": _shared.SCHEMA, "cycle_id": current["cycle_id"],
+                 {"schema": shared_root.SCHEMA, "cycle_id": current["cycle_id"],
                   "previous_sha256": previous["artifact_sha256"], "at": time.time()})
     return {"status": "rolled_back", "cycle_id": current["cycle_id"]}
 
@@ -366,7 +367,7 @@ def observe_trial(root, policy, *, trainer_factory=None):
     if _shared._hash(previous["artifact_path"]) != previous["artifact_sha256"]:
         raise ValueError("invalid_previous_pointer")
     provenance_sha = _shared.digest(_shared.canonical(current["trainingProvenance"]))
-    with _shared._db(root) as db:
+    with shared_root._db(root) as db:
         rows = _shared._rows_for_model_view(db.execute("SELECT project_key,request_id,input_sha256,sample,bodies,gold,split,project_root,corpus_fingerprint,family_keys,trained_cycle FROM cases WHERE status='gold' AND use_state='active' AND trained_cycle IS NULL AND split='holdout' ORDER BY captured_at,request_id").fetchall(), current.get('model_input_view'))
         if not rows:
             return {"status": "waiting_new_holdout"}
@@ -430,7 +431,7 @@ def observe_trial(root, policy, *, trainer_factory=None):
               "resources": {"previous": before_resources, "trial": after_resources,
                             "preflight": preflight,
                             "postflight": runtime_api.resource_report(policy, detailed=True)}}
-    with _shared._db(root) as db:
+    with shared_root._db(root) as db:
         if _shared.read_private_json(path) != current:
             raise ValueError("shared_pointer_changed")
         latest = _shared._rows_for_model_view(db.execute("SELECT project_key,request_id,input_sha256,sample,bodies,gold,split,project_root FROM cases WHERE status='gold' AND use_state='active' AND trained_cycle IS NULL AND split='holdout' ORDER BY captured_at,request_id").fetchall(), input_view)
@@ -444,7 +445,7 @@ def observe_trial(root, policy, *, trainer_factory=None):
                          "cycle_id": current["cycle_id"],
                          "training_provenance_sha256": provenance_sha,
                          "holdout_sha256": rows_sha}
-            with _shared._db(root) as db:
+            with shared_root._db(root) as db:
                 db.execute("UPDATE observations SET body=? WHERE cycle_id=? AND evidence_sha256=?",
                            (_shared.canonical(uncertain), current["cycle_id"], fingerprint))
             return uncertain

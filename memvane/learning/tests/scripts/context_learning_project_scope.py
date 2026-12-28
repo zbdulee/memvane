@@ -10,7 +10,7 @@ from memvane.learning.context_learning import automatic_cohort,automatic_staging
 from memvane.learning.context_learning.contracts import digest,request
 from memvane.learning.context_learning.store import canonical
 from memvane.learning.context_learning.adapter import MODEL_FILES,EDIT_INPUT_VIEW
-from memvane.learning.context_learning.shared import _db_at
+from memvane.learning.context_learning.shared_root import _db_at
 
 
 def save(path,value):
@@ -132,7 +132,7 @@ with tempfile.TemporaryDirectory(prefix='qmd-general-scope-',dir='/tmp') as fold
   expect('invalid',lambda:scope.require(root,policy,'local_train'));save(path,original)
   # Explicit general enrollment prepares the final settings flip, defaults preserve false.
   save(root/'live-selector.json',{'prepared':True})
-  with patch('memvane.learning.context_learning.shared._policy',return_value=policy):
+  with patch('memvane.learning.context_learning.shared_root._policy',return_value=policy):
    plan=learning_profile.proposal(project,root,choice='local-auto-apply',mode='preserve',expires_at_unix_ms=expiry,enable_learning=True)
    assert plan['localTrain'] and plan['autoApply'] and plan['minFreshTrainCases']==5
    assert plan['settings']['contextLearning']['capture'] is True

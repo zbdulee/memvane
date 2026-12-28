@@ -205,7 +205,7 @@ class TrainerTelemetry(unittest.TestCase):
         path = self.root / 'job-telemetry.jsonl'
         telemetry_emit(path, 'queued', job_id='worker:1', op='shared_worker')
         with patch.dict(os.environ, {'QMD_JOB_ID': 'worker:1', 'QMD_JOB_QUEUED_AT': str(time.time() - 0.1)}), \
-                patch('memvane.learning.context_learning.shared._policy', return_value={}), \
+                patch('memvane.learning.context_learning.shared_root._policy', return_value={}), \
                 patch('memvane.learning.context_learning.shared._run_impl', return_value={'status': 'failed'}):
             run(self.root)
         written = [row for row in rows(path) if row.get('job_id') == 'worker:1']

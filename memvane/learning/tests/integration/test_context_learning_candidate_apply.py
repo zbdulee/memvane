@@ -4,7 +4,7 @@ from contextlib import contextmanager
 from pathlib import Path
 import json,tempfile,time,unittest,sys,threading
 from unittest.mock import patch
-from memvane.learning.context_learning import shared,automatic_staging,automatic_cohort,learning_profile,runtime_authorization,inference_identity,project_scope
+from memvane.learning.context_learning import shared_root, shared,automatic_staging,automatic_cohort,learning_profile,runtime_authorization,inference_identity,project_scope
 from memvane.learning.context_learning.learning_queue import LearningQueue
 from memvane.learning.context_learning.store import canonical
 try:from memvane.learning.context_learning import candidate_apply as A
@@ -17,8 +17,8 @@ class Checks(unittest.TestCase):
   self.addCleanup(patch.stopall)
   @contextmanager
   def db(_):
-   with shared._db_at(self.root/shared.DATABASE_NAME) as conn:yield conn
-  patch.object(shared,'_db',side_effect=db).start();self.db=db
+   with shared_root._db_at(self.root/shared_root.DATABASE_NAME) as conn:yield conn
+  patch.object(shared_root,'_db',side_effect=db).start();self.db=db
   patch.object(shared,'_case_active',return_value=True).start()
   self.grant={'scope':project_scope.SCOPE,'projectRoot':str(self.project),'operations':['quality_evaluate'], 'cohort':{'schema':project_scope.COHORT_SCHEMA,'id':'test','minQualityTrainCases':100,'minTrainFamilies':5,'minValidationCases':50,'minValidationFamilies':5,'minEmptyValidation':10}}
   self.profile={'autoApply':True,'runtimeApprovalSha256':runtime_authorization.proposal_sha256(self.grant),'view':'tool-edit-8192-choice-v1','modelIdentitySha256':'a'*64,'maxQualityAgeSeconds':3600,'projectRoot':str(self.project)}
@@ -109,7 +109,7 @@ class Checks(unittest.TestCase):
     'state_dir':str(self.root),'namespace':service.namespace(self.root),'apply_id':row['apply_id'],
     'queued_at_epoch':time.time(),'deadline_epoch':time.time()+10}
   verified={'runtime_identity_sha256':'runtime','base_model_sha256':'a'*64}
-  with patch.object(shared,'_policy',return_value=policy),patch.object(service,'_policy',return_value=(policy,policy)),patch.object(service._IDENTITY_CACHE,'verify',return_value=verified):
+  with patch.object(shared_root,'_policy',return_value=policy),patch.object(service,'_policy',return_value=(policy,policy)),patch.object(service._IDENTITY_CACHE,'verify',return_value=verified):
    job=service._validate_apply(envelope)
    self.assertEqual(job['apply_id'],row['apply_id']);self.assertEqual(job['generation'][-1],self.stage['artifactSha256'])
    with self.assertRaises(service.ServiceFailure):service._validate_apply({**envelope,'namespace':'foreign'})
@@ -197,7 +197,7 @@ class Checks(unittest.TestCase):
   evaluations=EvaluationQueue(self.root);job=evaluations.ensure(self.cycle,'pin','val');evaluations.finish(job['id'],'blocked','fixture_closed')
   cfg={'sharedLearning':{'enabled':True,'root':str(self.root),'profile':learning_profile.SCHEMA}}
   policy={**self.policy,'_runtime_authorization_v2':True}
-  with patch.object(config,'find_project_config',return_value={'config':cfg}),patch.object(shared,'_safe_root',return_value=self.root),patch.object(shared,'_policy',return_value=policy),patch.object(learning_profile,'present',return_value=True),patch.object(shared,'train_due',return_value={'status':'waiting_fresh_batch'}) as train,patch.object(automatic_staging,'evaluate_pending',side_effect=AssertionError('blocked candidate retried')):
+  with patch.object(config,'find_project_config',return_value={'config':cfg}),patch.object(shared_root,'_safe_root',return_value=self.root),patch.object(shared_root,'_policy',return_value=policy),patch.object(learning_profile,'present',return_value=True),patch.object(shared,'train_due',return_value={'status':'waiting_fresh_batch'}) as train,patch.object(automatic_staging,'evaluate_pending',side_effect=AssertionError('blocked candidate retried')):
    self.assertEqual(shared.run_training_pending(self.root,self.project)['status'],'waiting_fresh_batch');train.assert_called_once()
  def test_waiting_small_candidate_does_not_starve_new_quality_sized_batch(self):
   from memvane.learning.context_learning.evaluation_queue import EvaluationQueue
@@ -206,7 +206,7 @@ class Checks(unittest.TestCase):
   queue=EvaluationQueue(self.root);job=queue.ensure(self.cycle,'pin','val');queue.finish(job['id'],'waiting_quality')
   cfg={'sharedLearning':{'enabled':True,'root':str(self.root),'profile':learning_profile.SCHEMA}}
   policy={**self.policy,'_runtime_authorization_v2':True}
-  with patch.object(config,'find_project_config',return_value={'config':cfg}),patch.object(shared,'_safe_root',return_value=self.root),patch.object(shared,'_policy',return_value=policy),patch.object(learning_profile,'present',return_value=True),patch.object(automatic_staging,'evaluate_pending',return_value={'status':'staged_waiting_quality_cohort','cycle_id':self.cycle}),patch.object(shared,'train_due',return_value={'status':'waiting_fresh_batch'}) as train:
+  with patch.object(config,'find_project_config',return_value={'config':cfg}),patch.object(shared_root,'_safe_root',return_value=self.root),patch.object(shared_root,'_policy',return_value=policy),patch.object(learning_profile,'present',return_value=True),patch.object(automatic_staging,'evaluate_pending',return_value={'status':'staged_waiting_quality_cohort','cycle_id':self.cycle}),patch.object(shared,'train_due',return_value={'status':'waiting_fresh_batch'}) as train:
    self.assertEqual(shared.run_training_pending(self.root,self.project)['status'],'waiting_fresh_batch');train.assert_called_once()
  def test_apply_resource_backoff_is_honored_by_direct_and_hook_recovery(self):
   self.low=True;self.assertEqual(self.run_apply()['status'],'apply_deferred')
@@ -223,7 +223,7 @@ class Checks(unittest.TestCase):
    db.execute("UPDATE cycles SET status='applied' WHERE cycle_id=?",(self.cycle,))
    db.execute("INSERT INTO cycles VALUES (?,'staged',?,?,NULL)",(foreign['id'],canonical(self.stage),time.time()+10))
   cfg={'sharedLearning':{'enabled':True,'root':str(self.root),'profile':learning_profile.SCHEMA}}
-  with patch.object(config,'find_project_config',return_value={'config':cfg}),patch.object(shared,'_safe_root',return_value=self.root),patch.object(shared,'_policy',return_value={**self.policy,'_runtime_authorization_v2':True}),patch.object(learning_profile,'present',return_value=True),patch.object(automatic_staging,'evaluate_pending',side_effect=AssertionError('foreign stage dispatched')),patch.object(shared,'train_due',return_value={'status':'waiting_fresh_batch'}) as train:
+  with patch.object(config,'find_project_config',return_value={'config':cfg}),patch.object(shared_root,'_safe_root',return_value=self.root),patch.object(shared_root,'_policy',return_value={**self.policy,'_runtime_authorization_v2':True}),patch.object(learning_profile,'present',return_value=True),patch.object(automatic_staging,'evaluate_pending',side_effect=AssertionError('foreign stage dispatched')),patch.object(shared,'train_due',return_value={'status':'waiting_fresh_batch'}) as train:
    self.assertEqual(shared.run_training_pending(self.root,self.project)['status'],'waiting_fresh_batch');train.assert_called_once()
  def test_symlinked_cycles_never_creates_a_lock_outside_namespace(self):
   saved=self.root/'saved-cycles';(self.root/'cycles').rename(saved)
@@ -269,7 +269,7 @@ class Checks(unittest.TestCase):
    verified={'runtime_identity_sha256':'runtime','base_model_sha256':'a'*64}
    engine=service.GenerationEngine(load=lambda job:job['generation'][-1],forward=lambda loaded,job,**kw:{'synthetic':loaded},admission=lambda *a,**kw:({}, {'available_mib':10000}),rss=lambda:100)
    engine.active=(('runtime','a'*64,self.profile['view'],self.old['artifact_sha256']),self.old['artifact_sha256']);engine.footprint_mib=256
-   with patch.object(shared,'_policy',return_value=policy),patch.object(service,'_policy',return_value=(live,live)),patch.object(service._IDENTITY_CACHE,'verify',return_value=verified),patch.object(service,'service_root',return_value=controller):
+   with patch.object(shared_root,'_policy',return_value=policy),patch.object(service,'_policy',return_value=(live,live)),patch.object(service._IDENTITY_CACHE,'verify',return_value=verified),patch.object(service,'service_root',return_value=controller):
     worker=threading.Thread(target=service._serve,args=(controller,),kwargs={'engine':engine,'ready':ready},daemon=True)
     worker.start();self.assertTrue(ready.wait(2))
     try:

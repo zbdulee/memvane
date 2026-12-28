@@ -12,7 +12,7 @@ from unittest import mock
 
 from memvane.learning import default_enrollment, default_teacher_enable as enable
 from memvane.learning import project_learning_setup as setup
-from memvane.learning.context_learning import learning_profile, project_scope, shared
+from memvane.learning.context_learning import learning_profile, project_scope, shared_root, shared
 from memvane.learning.context_learning import teacher_consent, teacher_state
 from memvane.learning.context_learning.inference_identity import file_sha
 from memvane.learning.tests.renewal_fixture import RenewalFixture
@@ -93,7 +93,7 @@ class LocalFixture(RenewalFixture):
             with self.assertRaisesRegex(ValueError, 'teacher_enable_pending'):
                 consumer()
         # Capture keeps storing: the shared consent is one of the two exact shapes.
-        self.assertTrue(shared._consent(self.root, self.project))
+        self.assertTrue(shared_root._consent(self.root, self.project))
 
 
 class EnableTransaction(LocalFixture):
@@ -446,7 +446,7 @@ class NewEnrollment(RenewalFixture):
         grant = project_scope.require(self.root, policy, 'gold_default')
         self.assertEqual(grant['operations'], project_scope.DEFAULT_TEACHER_OPERATIONS)
         self.assertIs(self.read(enable._shared(self.project))['externalTeacher'], True)
-        self.assertTrue(shared._consent(self.root, self.project))
+        self.assertTrue(shared_root._consent(self.root, self.project))
         from memvane.learning import selector_maintenance
         self.assertFalse(selector_maintenance._teacher_enable_needed(self.decision))
         # Recovery accepts the default-teacher configuration set and removes the consent.
@@ -490,9 +490,9 @@ class NewEnrollment(RenewalFixture):
         for value, accepted in ((False, True), (True, True), (1, False), (0, False), ('true', False), (None, False)):
             with self.subTest(value=value):
                 self.write(path, {**good, 'externalTeacher': value})
-                self.assertIs(shared._consent(self.root, self.project), accepted)
+                self.assertIs(shared_root._consent(self.root, self.project), accepted)
         self.write(path, {**good, 'capture': 1})
-        self.assertFalse(shared._consent(self.root, self.project))
+        self.assertFalse(shared_root._consent(self.root, self.project))
 
     def test_unknown_operations_stay_refused(self):
         grant = self.read(project_scope.NAME)

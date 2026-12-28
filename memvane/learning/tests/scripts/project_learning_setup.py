@@ -9,7 +9,7 @@ from memvane.learning import project_learning_setup as setup
 from memvane.learning.context_learning import project_scope,learning_profile
 from memvane.learning.context_learning.adapter import MODEL_FILES
 from memvane.learning.context_learning.store import canonical
-from memvane.learning.context_learning.shared import _project_key
+from memvane.learning.context_learning.shared_root import _project_key
 from memvane.learning.context_learning import adapter_binding
 # Execute production imports from the copied installed Codex package, so guards
 # validate an actual approved installation rather than a patched source path.
@@ -316,9 +316,9 @@ with tempfile.TemporaryDirectory(prefix='qmd-learning-setup-',dir='/tmp') as tem
   profile=learning_profile.require(qa_root,qa_policy,'local_train')
   assert profile['localTrain'] and not profile['autoApply']
   expect('profile_scope_changed_or_revoked',lambda:learning_profile.require(qa_root,qa_policy,'apply'))
-  from memvane.learning.context_learning import shared,project_worker,general_teacher
+  from memvane.learning.context_learning import shared_root, shared,project_worker,general_teacher
   qa_cfg=json.loads((qa_project/'.memvane/settings.json').read_text())
-  with patch.object(shared,'_safe_root',return_value=qa_root),patch.object(shared,'_policy',return_value={**qa_policy,'_runtime_authorization_v2':True}),\
+  with patch.object(shared_root,'_safe_root',return_value=qa_root),patch.object(shared_root,'_policy',return_value={**qa_policy,'_runtime_authorization_v2':True}),\
        patch.object(general_teacher,'process_pending',side_effect=AssertionError('teacher called')),\
        patch.object(general_teacher,'read_weekly_quota',side_effect=AssertionError('quota called')),\
        patch.object(runtime_api,'resource_report',return_value={'ready':True}),\

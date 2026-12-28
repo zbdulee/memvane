@@ -16,7 +16,7 @@ import subprocess
 import unittest
 from unittest import mock
 
-from memvane.learning.context_learning import general_cohort, prompt_retirement, shared
+from memvane.learning.context_learning import general_cohort, prompt_retirement, shared_root, shared
 from memvane.learning.context_learning.contracts import digest, request, validate_request
 from memvane.learning.context_learning.store import canonical, capture
 from tests.support.case import FixtureCase
@@ -130,16 +130,16 @@ class CohortSkipsEditCases(FixtureCase):
         root.mkdir(mode=0o700)
         sample = edit_sample('edit-cohort')
         bodies = {row['candidate_id']: BODY for row in sample['candidates']}
-        with shared._db(root) as db:
+        with shared_root._db(root) as db:
             db.execute('INSERT INTO cases (project_key,project_root,request_id,input_sha256,sample,'
                        'bodies,corpus_fingerprint,captured_at,split,family_keys,use_state,status) '
                        'VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
-                       (shared._project_key(project), str(project.resolve()), sample['request_id'],
+                       (shared_root._project_key(project), str(project.resolve()), sample['request_id'],
                         digest(canonical(sample)), canonical(sample), canonical(bodies), 'corpus',
                         10 ** 10, 'train', '[]', 'active', 'queued'))
         grant = {'projectRoot': str(project.resolve()),
                  'cohort': {'id': 'general-v1', 'notBeforeUnixMs': 100}}
-        with mock.patch.object(general_cohort, 'preparation_checkpoint'), shared._db(root) as db:
+        with mock.patch.object(general_cohort, 'preparation_checkpoint'), shared_root._db(root) as db:
             self.assertEqual(general_cohort.admitted(db, project, grant), [])
             self.assertEqual(db.execute('SELECT COUNT(*) FROM project_cohort_assignments').fetchone(),
                              (0,))
@@ -198,19 +198,19 @@ class OldBundle(FixtureCase):
         root.mkdir(mode=0o700)
         sample = edit_sample('old-bundle')
         bodies = {row['candidate_id']: BODY for row in sample['candidates']}
-        with shared._db(root) as db:
+        with shared_root._db(root) as db:
             db.execute('INSERT INTO cases (project_key,project_root,request_id,input_sha256,sample,'
                        'bodies,corpus_fingerprint,captured_at,split,family_keys,use_state,status) '
                        'VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
-                       (shared._project_key(project), str(project.resolve()), sample['request_id'],
+                       (shared_root._project_key(project), str(project.resolve()), sample['request_id'],
                         digest(canonical(sample)), canonical(sample), canonical(bodies), 'corpus',
                         10 ** 10, 'train', '[]', 'active', 'queued'))
         script = (
             'import json, sys\n'
-            'from memvane.learning.context_learning import general_cohort, shared\n'
+            'from memvane.learning.context_learning import general_cohort, shared as released_shared\n'
             'assert general_cohort.__file__.startswith(sys.argv[1]), general_cohort.__file__\n'
             'grant = {"projectRoot": sys.argv[3], "cohort": {"id": "general-v1", "notBeforeUnixMs": 100}}\n'
-            'with shared._db(sys.argv[2]) as db:\n'
+            'with released_shared._db(sys.argv[2]) as db:\n'
             '    print(json.dumps(general_cohort.admitted(db, sys.argv[3], grant)))\n')
         env = {key: value for key, value in os.environ.items() if key != 'PYTHONPATH'}
         done = subprocess.run([__import__('sys').executable, '-B', '-c', script, str(old), str(root),
@@ -218,7 +218,7 @@ class OldBundle(FixtureCase):
                               cwd=str(old), env=env)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(json.loads(done.stdout), [])
-        with closing(sqlite3.connect(root / shared.DATABASE_NAME)) as db:
+        with closing(sqlite3.connect(root / shared_root.DATABASE_NAME)) as db:
             self.assertEqual(db.execute('SELECT sample,status,use_state,gold,error FROM cases').fetchone(),
                              (canonical(sample), 'queued', 'active', None, None))
             self.assertEqual(db.execute('SELECT COUNT(*) FROM project_cohort_assignments').fetchone(), (0,))
@@ -238,16 +238,16 @@ class PromptRetirement(FixtureCase):
         for sample in self.samples.values():
             self.assertEqual(capture(sample, enabled=True, state_dir=self.state), 'stored')
             bodies = {row['candidate_id']: BODY for row in sample['candidates']}
-            with shared._db(self.root) as db:
+            with shared_root._db(self.root) as db:
                 db.execute('INSERT INTO cases (project_key,project_root,request_id,input_sha256,'
                            'sample,bodies,corpus_fingerprint,captured_at,split,family_keys,'
                            'use_state,status) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
-                           (shared._project_key(self.project), str(self.project.resolve()),
+                           (shared_root._project_key(self.project), str(self.project.resolve()),
                             sample['request_id'], digest(canonical(sample)), canonical(sample),
                             canonical(bodies), 'corpus', 1, 'train', '[]', 'active', 'gold'))
             # Another project's prompt case in the same namespace is not this pass's.
         other = prompt_sample('other-project', 3)
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             db.execute('INSERT INTO cases (project_key,project_root,request_id,input_sha256,sample,'
                        'bodies,corpus_fingerprint,captured_at,split,family_keys,use_state,status) '
                        'VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
@@ -259,7 +259,7 @@ class PromptRetirement(FixtureCase):
         self.addCleanup(patcher.stop)
 
     def rows(self):
-        with closing(sqlite3.connect(self.root / shared.DATABASE_NAME)) as db:
+        with closing(sqlite3.connect(self.root / shared_root.DATABASE_NAME)) as db:
             cases = sorted(row[0] for row in db.execute('SELECT request_id FROM cases'))
         with closing(sqlite3.connect(self.state / 'learning.sqlite3')) as db:
             private = sorted(row[0] for row in db.execute('SELECT request_id FROM samples'))
@@ -315,11 +315,11 @@ class EditEnqueue(FixtureCase):
                                          'session_id': 's-1', 'tool_use_id': '', 'truncated': False,
                                          'injected_ids': ids[:1]}},
                          rows, host='codex', request_id='enqueue-5', sampling=sampling(ids, ids[:1]))
-        with mock.patch.object(shared, '_safe_root', return_value=root), \
-                mock.patch.object(shared, '_policy', return_value={}), \
-                mock.patch.object(shared, '_consent', return_value=True):
+        with mock.patch.object(shared_root, '_safe_root', return_value=root), \
+                mock.patch.object(shared_root, '_policy', return_value={}), \
+                mock.patch.object(shared_root, '_consent', return_value=True):
             self.assertEqual(shared.enqueue({}, project, sample, sources), 'queued')
-        with closing(sqlite3.connect(root / shared.DATABASE_NAME)) as db:
+        with closing(sqlite3.connect(root / shared_root.DATABASE_NAME)) as db:
             input_sha, raw, bodies, status = db.execute(
                 'SELECT input_sha256,sample,bodies,status FROM cases').fetchone()
         self.assertEqual(input_sha, digest(canonical(sample)))

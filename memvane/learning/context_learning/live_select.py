@@ -165,7 +165,7 @@ def choose(state_dir, prompt, rows, *, corpus_fingerprint, deadline=None,
             # The ordinary live selector still pins the preserved English
             # base. Edit-view heads are trained against the separately
             # validated multilingual shared policy; mixing bases must fail.
-            from .shared import _policy as shared_policy, inference_argv
+            from .shared_root import _policy as shared_policy, inference_argv
             shared = shared_policy(state)
             if shared.get('modelInputView') != EDIT_INPUT_VIEW:
                 return None, 'invalid_shared_model_input_view', {}

@@ -12,7 +12,7 @@ import sqlite3
 import unittest
 from unittest import mock
 
-from memvane.learning.context_learning import case_rotation, shared
+from memvane.learning.context_learning import case_rotation, shared_root
 from memvane.learning.tests.integration.test_rotation_123 import RotationFixture
 
 
@@ -37,7 +37,7 @@ class RotationPlan(RotationFixture):
 
         def capture_during_plan(*args):
             # Another connection commits a row without waiting: no write lock is held.
-            with closing(sqlite3.connect(str(self.root / shared.DATABASE_NAME), timeout=0)) as other:
+            with closing(sqlite3.connect(str(self.root / shared_root.DATABASE_NAME), timeout=0)) as other:
                 with other:
                     other.execute('INSERT INTO cases SELECT project_key,project_root,?,input_sha256,sample,'
                                   'bodies,corpus_fingerprint,captured_at+1000,split,family_keys,use_state,'

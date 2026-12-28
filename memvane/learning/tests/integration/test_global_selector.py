@@ -36,7 +36,7 @@ from memvane.learning.context_learning import (
     learning_profile,
     live_select,
     selection_read,
-    shared,
+    shared_root, shared,
     teacher_state,
 )
 from memvane.learning.context_learning.local_cycle import _atomic_json
@@ -294,7 +294,7 @@ class GlobalSelectorIntegrationTests(_TwoProjectGlobalFixture):
         self.assertEqual(worker_a['teacher']['outcomes'], ['gold'])
         self.assertEqual(worker_a['cycle']['status'], 'global_selector_scheduled')
         # Per-project policy keeps batchMin >= 2 for 1.x coexistence.
-        self.assertGreaterEqual(shared._policy(self.root)['batchMin'], 2)
+        self.assertGreaterEqual(shared_root._policy(self.root)['batchMin'], 2)
 
         # 2) WakeQueue accepts 3-hour delay (10800s) and rejects above ceiling.
         queue = runtime_api.wake_queue()
@@ -534,7 +534,7 @@ class GlobalSelectorIntegrationTests(_TwoProjectGlobalFixture):
         # 3) Source revocation via tombstone in Project A's private learning.sqlite3 blocks pre-switch!
         self.capture_a()
         self.run_project(self.project)
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             latest_rid = db.execute("SELECT request_id FROM cases ORDER BY captured_at DESC LIMIT 1").fetchone()[0]
         from memvane.learning.context_learning.seam import _private_state
         priv = _private_state(cfg_a, self.project, create=False)

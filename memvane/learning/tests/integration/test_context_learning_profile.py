@@ -22,7 +22,7 @@ class Checks(unittest.TestCase):
   self.write(self.settings,self.raw)
   self.expiry=int(time.time()*1000)+3600000
   self.addCleanup(patch.stopall)
-  patch('memvane.learning.context_learning.shared._policy',return_value=self.policy).start()
+  patch('memvane.learning.context_learning.shared_root._policy',return_value=self.policy).start()
   self.permission=patch.object(runtime_authorization,'require_operation',return_value=self.grant).start()
   patch.object(laya_adapter,'model_identity',return_value='a'*64).start()
  def write(self,path,row):path.write_text(json.dumps(row));path.chmod(0o600)
@@ -110,7 +110,7 @@ class Checks(unittest.TestCase):
   self.assertIsNotNone(P,'learning profile missing')
   from memvane.settings import api as config
   from memvane.learning import context_learning_auto as auto
-  from memvane.learning.context_learning import shared
+  from memvane.learning.context_learning import shared_root, shared
   plan=self.plan();P.activate(self.project,self.root,accepted_sha256=P.digest(plan),choice='local-auto-apply',mode='new',expires_at_unix_ms=self.expiry)
   cfg=config.find_project_config(str(self.project))['config']
   old_policy={'schema':'qmd-auto-cycle-policy-v1','versionId':'legacy','revisionsJson':'/fake/revisions','trainerArgvJson':'/fake/argv','incumbentArtifact':'/fake/artifact','maxSeconds':60,'maxRssMib':512}
@@ -118,28 +118,28 @@ class Checks(unittest.TestCase):
   found={'config':cfg,'configFormat':'auto-context-dir','projectRoot':str(self.project)}
   with patch.object(config,'find_project_config',return_value=found),patch.object(auto,'_private_state',return_value=self.root):
    self.assertIsNone(auto._policy(self.project))
-  with patch.object(config,'find_project_config',return_value=found),patch.object(shared,'_safe_root',return_value=self.root),patch.object(shared,'train_due',return_value={'status':'waiting_fresh_batch'}) as train,patch.object(shared,'_run_impl',side_effect=AssertionError('teacher path entered')),patch.object(shared,'sync_reviewed',side_effect=AssertionError('historical sync entered')):
+  with patch.object(config,'find_project_config',return_value=found),patch.object(shared_root,'_safe_root',return_value=self.root),patch.object(shared,'train_due',return_value={'status':'waiting_fresh_batch'}) as train,patch.object(shared,'_run_impl',side_effect=AssertionError('teacher path entered')),patch.object(shared,'sync_reviewed',side_effect=AssertionError('historical sync entered')):
    answer=shared.run(self.root,project=self.project,sync_config=cfg)
    self.assertEqual(answer['status'],'waiting_fresh_batch');train.assert_called_once()
  def test_training_disabled_profile_can_resume_existing_quality_only_job(self):
   from memvane.settings import api as config
-  from memvane.learning.context_learning import shared,automatic_staging
+  from memvane.learning.context_learning import shared_root, shared,automatic_staging
   from memvane.learning.context_learning.evaluation_queue import EvaluationQueue
   self.write(self.settings,{**self.raw,'contextLearning':{'autoCycle':False}})
   plan=self.plan(mode='preserve');self.assertFalse(plan['localTrain'])
   P.activate(self.project,self.root,accepted_sha256=P.digest(plan),choice='local-auto-apply',mode='preserve',expires_at_unix_ms=self.expiry)
   # A real (empty) history DB: the pass reads it before the injected evaluation queue.
-  with shared._db(self.root):pass
+  with shared_root._db(self.root):pass
   cfg=config.find_project_config(str(self.project))['config']
-  with patch.object(config,'find_project_config',return_value={'config':cfg}),patch.object(shared,'_safe_root',return_value=self.root),patch.object(EvaluationQueue,'pending',return_value=[{'cycle_id':'existing'}]),patch.object(automatic_staging,'evaluate_pending',return_value={'status':'staged_evaluated'}) as evaluate,patch.object(shared,'train_due',side_effect=AssertionError('training forbidden')):
+  with patch.object(config,'find_project_config',return_value={'config':cfg}),patch.object(shared_root,'_safe_root',return_value=self.root),patch.object(EvaluationQueue,'pending',return_value=[{'cycle_id':'existing'}]),patch.object(automatic_staging,'evaluate_pending',return_value={'status':'staged_evaluated'}) as evaluate,patch.object(shared,'train_due',side_effect=AssertionError('training forbidden')):
    self.assertEqual(shared.run_training_pending(self.root,self.project)['status'],'staged_evaluated');evaluate.assert_called_once()
  def test_incomplete_apply_resumes_before_new_training_or_evaluation(self):
   from memvane.settings import api as config
-  from memvane.learning.context_learning import shared,candidate_apply
+  from memvane.learning.context_learning import shared_root, shared,candidate_apply
   plan=self.plan();P.activate(self.project,self.root,accepted_sha256=P.digest(plan),choice='local-auto-apply',mode='new',expires_at_unix_ms=self.expiry)
   cfg=config.find_project_config(str(self.project))['config']
   self.write(self.root/candidate_apply.JOURNAL,{'schema':candidate_apply.SCHEMA,'apply_id':'a'*32,'phase':'pointer_committed','cycle_id':'pending-cycle'})
-  with patch.object(config,'find_project_config',return_value={'config':cfg}),patch.object(shared,'_safe_root',return_value=self.root),patch.object(shared,'train_due',side_effect=AssertionError('new training skipped pending apply')),patch.object(candidate_apply,'apply_candidate',return_value={'status':'apply_deferred'}) as recover:
+  with patch.object(config,'find_project_config',return_value={'config':cfg}),patch.object(shared_root,'_safe_root',return_value=self.root),patch.object(shared,'train_due',side_effect=AssertionError('new training skipped pending apply')),patch.object(candidate_apply,'apply_candidate',return_value={'status':'apply_deferred'}) as recover:
    self.assertEqual(shared.run_training_pending(self.root,self.project)['status'],'apply_deferred');recover.assert_called_once_with(self.root,self.policy,'pending-cycle')
  def test_auto_apply_profile_waits_for_quality_sized_fresh_batch_within_budget(self):
   self.assertEqual(self.plan()['minFreshTrainCases'],100)

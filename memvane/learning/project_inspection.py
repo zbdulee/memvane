@@ -31,13 +31,13 @@ def _code(exc):
 def _namespace_with_config(project):
     """``(project, root, config)`` of the learning namespace, root None when learning is not set up."""
     from memvane.settings import api as settings
-    from memvane.learning.context_learning import shared
+    from memvane.learning.context_learning import shared_root
     project = Path(project).resolve(strict=True)
     found = settings.find_project_config(str(project))
     project = Path(found.get('projectRoot') or project).resolve(strict=True)
     config = found.get('config') if isinstance(found, dict) else None
-    root = shared._safe_root(config, project)
-    if root is None or not (Path(root) / shared.DATABASE_NAME).is_file():
+    root = shared_root._safe_root(config, project)
+    if root is None or not (Path(root) / shared_root.DATABASE_NAME).is_file():
         return project, None, config
     return project, Path(root), config
 
@@ -132,7 +132,7 @@ def _promotion(db, project, grant, tables):
 def _scores(db, project, root, gold, tables):
     """``prequential.score`` per checkpoint from the kept rows; no inference runs."""
     from memvane.learning.context_learning import prequential
-    from memvane.learning.context_learning.shared import _project_key
+    from memvane.learning.context_learning.shared_root import _project_key
     kinds = (prequential._kept_selections(db, _project_key(project))
              if 'prequential_selection' in tables else {})
     rows = []
@@ -216,7 +216,7 @@ def inspect_project(project_root, *, check_invariants=False, home=None):
     if root is None:
         return {'status': 'no_namespace'}
     from memvane.learning import project_training_inspection
-    from memvane.learning.context_learning import shared
+    from memvane.learning.context_learning import shared_root, shared
     mode = _selector_mode(root, project, config, home=home)
     result = {'status': 'read', 'caseRows': None, 'caseLimit': shared.CASE_LIMIT,
               'promotion': None, 'evaluation': None, 'scores': None,
@@ -233,7 +233,7 @@ def inspect_project(project_root, *, check_invariants=False, home=None):
         grant = None
         result.setdefault('errors', {})['grant'] = _code(exc)
     try:
-        with closing(_open(root / shared.DATABASE_NAME)) as db:
+        with closing(_open(root / shared_root.DATABASE_NAME)) as db:
             tables = _tables(db)
             if 'cases' in tables:
                 result['caseRows'] = db.execute('SELECT COUNT(*) FROM cases').fetchone()[0]

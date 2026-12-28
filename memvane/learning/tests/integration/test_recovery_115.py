@@ -10,7 +10,7 @@ from tests.support.case import FixtureCase
 from memvane.learning import default_enrollment, project_learning_setup as setup
 from memvane.learning import project_learning_recovery as recovery
 from memvane.learning.context_learning import bundle_adapter, learning_profile, selector_heal
-from memvane.learning.context_learning.shared import _project_key
+from memvane.learning.context_learning.shared_root import _project_key
 from memvane.learning.tests.integration import test_settings_profile_113 as settings_fixture
 
 

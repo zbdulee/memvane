@@ -36,7 +36,7 @@ def _enter_reader_lifetime(stack: ExitStack, project: Path):
 
 def _lock_single_contributor(stack: ExitStack, project: Path, ns_root: Path):
     from memvane.settings.api import settings_lock
-    from . import learning_db, seam, shared
+    from . import learning_db, seam, shared_root
     if not project.is_dir() or not ns_root.is_dir():
         raise ValueError('global_contributor_revoked')
     stack.enter_context(settings_lock(project))
@@ -47,7 +47,7 @@ def _lock_single_contributor(stack: ExitStack, project: Path, ns_root: Path):
     except BlockingIOError as exc:
         raise ResourceDeferred('global_contributor_busy') from exc
     _enter_reader_lifetime(stack, project)
-    cfg = shared._current_config(ns_root, project)
+    cfg = shared_root._current_config(ns_root, project)
     priv = seam._private_state(cfg, project, create=False) if cfg is not None else None
     db_path = priv / 'learning.sqlite3' if priv is not None else None
     if db_path is None or db_path.is_symlink() or not db_path.is_file():

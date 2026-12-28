@@ -176,7 +176,7 @@ def rotate(root, project, grant, *, limit=None) -> dict:
     row changed under the delete; the transaction then rolls back and no row
     is gone.
     """
-    from .shared import DATABASE_NAME, _db, _project_key
+    from .shared_root import DATABASE_NAME, _db, _project_key
     root, project = Path(root), Path(project).resolve(strict=True)
     limit = ROTATE_LIMIT if limit is None else limit
     if not prequential.default_teacher_grant(grant):

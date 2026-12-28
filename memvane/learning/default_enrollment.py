@@ -178,7 +178,7 @@ def _same_default(root, project, policy, row, plan):
 
 
 def _shared_consent_matches(root, project, plan):
-    from memvane.learning.context_learning.shared import _project_key
+    from memvane.learning.context_learning.shared_root import _project_key
     path=Path(root)/'consents'/(_project_key(project)+'.json')
     if not path.exists() and not path.is_symlink():return False
     return read_private_json(path)==plan.get('localConsent')

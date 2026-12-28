@@ -15,7 +15,7 @@ from unittest import mock
 from tests.support.case import FixtureCase
 from memvane.learning import default_enrollment, project_learning_setup as setup, selector_maintenance
 from memvane.learning.context_learning import adapter, dataset, host_inventory
-from memvane.learning.context_learning import learning_profile, project_scope, selector_heal, shared
+from memvane.learning.context_learning import learning_profile, project_scope, selector_heal, shared_root, shared
 from memvane.learning.context_learning.inference_identity import file_sha
 from memvane.learning.context_learning.selector_heal import heal
 from memvane.learning.context_learning.store import canonical
@@ -33,7 +33,7 @@ class DefaultRenewal(RenewalFixture):
         known=json.loads((plugins/'known_marketplaces.json').read_text())
         known['unrelated']={'source':{'source':'github','repo':'other/example'}}
         self.write(plugins/'known_marketplaces.json',known)
-        self.assertTrue(project_scope.require(self.root,shared._policy(self.root),'local_train'))
+        self.assertTrue(project_scope.require(self.root,shared_root._policy(self.root),'local_train'))
 
     def test_claude_projection_ignores_other_entries_and_timestamp_but_binds_self_source(self):
         from memvane.learning.context_learning.host_self import selection
@@ -53,8 +53,8 @@ class DefaultRenewal(RenewalFixture):
         old_profile=self.read(learning_profile.NAME)['proposal']
         self.select()
         self.maintenance()
-        grant=project_scope.require(self.root,shared._policy(self.root),'local_train')
-        profile=learning_profile.require(self.root,shared._policy(self.root),'local_train')
+        grant=project_scope.require(self.root,shared_root._policy(self.root),'local_train')
+        profile=learning_profile.require(self.root,shared_root._policy(self.root),'local_train')
         self.assertEqual({k:v for k,v in grant.items() if k!='binding'},
                          {k:v for k,v in old_grant.items() if k!='binding'})
         allowed={'runtimeApprovalSha256','policySha256','livePolicySha256','trainerArgv','codeSha256'}
@@ -81,7 +81,7 @@ class DefaultRenewal(RenewalFixture):
                     with self.assertRaisesRegex((ValueError,RuntimeError),'renewal_pending'):consumer()
                 self.assertEqual(self.renew()['status'],'renewed')
                 self.assertFalse((self.root/'project-learning-renewal.json').exists())
-                self.assertTrue(learning_profile.require(self.root,shared._policy(self.root),'local_train'))
+                self.assertTrue(learning_profile.require(self.root,shared_root._policy(self.root),'local_train'))
 
     def test_removed_old_cache_can_update(self):
         import shutil
@@ -89,7 +89,7 @@ class DefaultRenewal(RenewalFixture):
         self.select()
         shutil.rmtree(old)
         self.maintenance()
-        self.assertTrue(project_scope.require(self.root,shared._policy(self.root),'local_train'))
+        self.assertTrue(project_scope.require(self.root,shared_root._policy(self.root),'local_train'))
 
     def test_removed_approved_anchor_of_previous_install_needs_owner_without_self_retry(self):
         from memvane.diagnostics import api as diagnostics
@@ -173,7 +173,7 @@ class DefaultRenewal(RenewalFixture):
             with mock.patch.object(selector_heal, 'heal', return_value={'status': 'selector_ready'}):
                 self.assertEqual(default_enrollment.prepare(
                     self.project, new_install, new_install_id, lease_fd=-1)['status'], 'selected')
-            self.assertTrue(learning_profile.require(new_root, shared._policy(new_root), 'local_train'))
+            self.assertTrue(learning_profile.require(new_root, shared_root._policy(new_root), 'local_train'))
             self.assertEqual(self.snapshot_targets(), self.original)
 
             spawn.reset_mock()
@@ -198,7 +198,7 @@ class DefaultRenewal(RenewalFixture):
         before=self.read(project_scope.NAME)['proposal']
         self.select('claude','1.0.16','B')
         self.maintenance()
-        after=project_scope.require(self.root,shared._policy(self.root),'local_train')
+        after=project_scope.require(self.root,shared_root._policy(self.root),'local_train')
         self.assertEqual(after['binding']['installations'][0]['host'],'claude')
         self.assertEqual({k:v for k,v in before.items() if k!='binding'},
                          {k:v for k,v in after.items() if k!='binding'})
@@ -264,7 +264,7 @@ class DefaultRenewal(RenewalFixture):
         self.interrupted(2)
         self.maintenance()
         self.assertFalse((self.root/'project-learning-renewal.json').exists())
-        self.assertTrue(learning_profile.require(self.root,shared._policy(self.root),'local_train'))
+        self.assertTrue(learning_profile.require(self.root,shared_root._policy(self.root),'local_train'))
 
     def test_rollback_interruption_is_resumable(self):
         from memvane.learning import default_renewal as renewal
@@ -278,7 +278,7 @@ class DefaultRenewal(RenewalFixture):
             with self.assertRaises(InterruptedError):self.renew()
         self.assertEqual(self.read('project-learning-renewal.json')['phase'],'rolling_back')
         self.assertEqual(self.renew()['status'],'renewed')
-        self.assertTrue(learning_profile.require(self.root,shared._policy(self.root),'local_train'))
+        self.assertTrue(learning_profile.require(self.root,shared_root._policy(self.root),'local_train'))
 
     def test_actual_cas_conflict_keeps_fence(self):
         from memvane.learning import default_renewal as renewal
@@ -384,7 +384,7 @@ class CrossHostRenewal:
         self.assertEqual(self.registry()['host'],other)
         self.select(host,'1.0.16','B')
         self.assertEqual(self.renew()['status'],'renewed')
-        grant=project_scope.require(self.root,shared._policy(self.root),'local_train')
+        grant=project_scope.require(self.root,shared_root._policy(self.root),'local_train')
         self.assertEqual(grant['binding']['installations'][0]['host'],host)
         self.assertEqual((grant['binding']['hostRegistry']['host'],
                           grant['binding']['hostRegistry']['marketplace']['source']),(host,source))

@@ -7,7 +7,7 @@ from memvane.learning.context_learning import global_selector_apply as apply
 from memvane.learning.context_learning import global_selector_read as read
 from memvane.learning.context_learning import global_selector_recovery as recovery
 from memvane.learning.context_learning import global_selector_rules as rules
-from memvane.learning.context_learning import project_scope, shared
+from memvane.learning.context_learning import project_scope, shared_root, shared
 from memvane.learning.tests.integration.test_global_selector import READY
 from memvane.kernel.resource_deferred import ResourceDeferred
 from memvane.runtime import api as runtime, runtime_work
@@ -29,8 +29,8 @@ class GlobalHandoffRecovery(GlobalWakeFixture):
         project_b = self.proj_b.root
         self.capture_b()
         self.assertEqual(self.run_project(project_b)['teacher']['outcomes'], ['gold'])
-        self.assertTrue((self.root_b/shared.DATABASE_NAME).is_file())
-        policy_b = shared._policy(self.root_b)
+        self.assertTrue((self.root_b/shared_root.DATABASE_NAME).is_file())
+        policy_b = shared_root._policy(self.root_b)
         options = {'expires_at_unix_ms': other['expiresAtUnixMs'],
                    'not_before_unix_ms': other['cohort']['notBeforeUnixMs'],
                    'cohort_id': other['cohort']['id'], 'default_teacher': True}
@@ -42,7 +42,7 @@ class GlobalHandoffRecovery(GlobalWakeFixture):
         self.assertEqual(result['status'], 'activated')
         self.assertNotEqual(project_scope._envelope(self.root_b)['binding']['modelIdentitySha256'],
                             project_scope._envelope(self.root)['binding']['modelIdentitySha256'])
-        policy = shared._policy
+        policy = shared_root._policy
         unchecked = []
         def read_policy(root):
             if root == self.root_b:
@@ -54,7 +54,7 @@ class GlobalHandoffRecovery(GlobalWakeFixture):
                                  ('modelIdentitySha256', 'baseArtifactSha256', 'modelInputView')])
         self.assertNotEqual(anchor, family)
         with patch.object(selector, '_target_family', return_value=anchor), \
-                patch.object(shared, '_policy', side_effect=read_policy), \
+                patch.object(shared_root, '_policy', side_effect=read_policy), \
                 patch.object(selector, 'verify_contributors', wraps=verification) as verified:
             self.assertEqual(self.cycle()['status'], 'applied')
         sources = [ref['projectRoot'] for check in verified.call_args_list for ref in check.args[0]]
@@ -100,7 +100,7 @@ class GlobalHandoffRecovery(GlobalWakeFixture):
         with patch.object(learning_db, 'read_database', side_effect=sqlite3.OperationalError('locked')):
             self.assertEqual(self.dispatch()['runs'], 1)
         self.assertEqual((self.queue.pending(), self.ledger_due(), len(self.train_calls)), ([], self.now + 60, 0))
-        with patch.object(shared, '_current_config', side_effect=OSError('temporarily unavailable')):
+        with patch.object(shared_root, '_current_config', side_effect=OSError('temporarily unavailable')):
             self.assertEqual(self.dispatch_due(), 1)
         self.assertEqual((self.queue.pending(), self.ledger_due(), len(self.train_calls)), ([], self.now + 120, 0))
         self.assertEqual(self.dispatch_due(), 1)

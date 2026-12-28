@@ -14,7 +14,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from memvane.learning.context_learning import candidate_apply as A
-from memvane.learning.context_learning import candidate_close, prequential, runtime_authorization, shared
+from memvane.learning.context_learning import candidate_close, prequential, runtime_authorization, shared_root, shared
 from memvane.learning.context_learning.evaluation_queue import EvaluationQueue
 from memvane.learning.tests.integration import test_context_learning_candidate_apply as apply_tests
 
@@ -224,7 +224,7 @@ class StaleAtTheResident(Case):
                     'state_dir': str(case.root), 'namespace': service.namespace(case.root), 'apply_id': row['apply_id'],
                     'queued_at_epoch': time.time(), 'deadline_epoch': time.time() + 20}
         for reason, code in ((A.STALE, A.STALE), ('apply_quality_regression', 'worker_error')):
-            with patch.object(shared, '_policy', return_value=case.policy), \
+            with patch.object(shared_root, '_policy', return_value=case.policy), \
                     patch.object(A, 'validate_candidate', side_effect=ValueError(reason)):
                 with self.assertRaises(Exception) as caught:
                     service._validate_apply(envelope)

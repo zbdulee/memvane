@@ -36,7 +36,7 @@ from memvane.kernel.memvane_version import plugin_version
 from memvane.learning import default_enrollment, default_teacher_enable as enable
 from memvane.learning.context_learning import adapter, edit_git_migration, general_cohort
 from memvane.learning.context_learning import general_gold_ledger as ledger
-from memvane.learning.context_learning import bundle_adapter, shared, teacher_consent, teacher_state
+from memvane.learning.context_learning import bundle_adapter, shared_root, teacher_consent, teacher_state
 from memvane.learning.context_learning.contracts import digest
 from memvane.learning.context_learning.inference_identity import file_sha
 from memvane.learning.context_learning.store import canonical
@@ -307,7 +307,7 @@ class EnabledInstall(RenewalFixture):
         return self.read('shared-policy.json')
 
     def key(self):
-        return shared._project_key(self.project)
+        return shared_root._project_key(self.project)
 
     def namespace_files(self):
         """Every regular file under the namespace (relative path -> bytes), DB files apart."""
@@ -324,9 +324,9 @@ class EnabledInstall(RenewalFixture):
     def rows(self):
         """Every row of the four G-9 tables, in rowid order (a missing table is None)."""
         from memvane.kernel.errors import _query_only_uri
-        if not (self.root / shared.DATABASE_NAME).is_file():
+        if not (self.root / shared_root.DATABASE_NAME).is_file():
             return dict.fromkeys(TABLES)
-        with closing(sqlite3.connect(_query_only_uri(self.root / shared.DATABASE_NAME), uri=True)) as db:
+        with closing(sqlite3.connect(_query_only_uri(self.root / shared_root.DATABASE_NAME), uri=True)) as db:
             db.execute('PRAGMA query_only=ON')
             names = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             return {table: (list(db.execute('SELECT * FROM %s ORDER BY rowid' % table))
@@ -340,7 +340,7 @@ class EnabledInstall(RenewalFixture):
         key = self.key()
         statuses = (('queued', 'queued', 'first_done', 'gold', 'trained') if include_queued
                     else ('first_done', 'gold', 'trained'))
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             general_cohort._tables(db)
             ledger.ensure(db)
             LearningQueue(self.root).schema(db)

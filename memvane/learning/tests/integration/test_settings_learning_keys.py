@@ -125,7 +125,7 @@ class SettingsLearningKeys(FixtureCase):
             (root / name).write_text(json.dumps(row), encoding='utf-8')
             (root / name).chmod(0o600)
         expiry = int(time.time() * 1000) + 3600000
-        with mock.patch('memvane.learning.context_learning.shared._policy', return_value=policy), \
+        with mock.patch('memvane.learning.context_learning.shared_root._policy', return_value=policy), \
                 mock.patch.object(runtime_authorization, 'require_operation', return_value=grant), \
                 mock.patch.object(adapter, 'model_identity', return_value='a' * 64):
             plan = profile.proposal(self.project.root, root, choice='local-auto-apply', mode=mode,
@@ -206,13 +206,13 @@ class SettingsLearningKeys(FixtureCase):
         self.assertEqual(refused, 2)
 
     def test_shared_learning_enabled_reaches_the_shared_queue(self):
-        from memvane.learning.context_learning import shared
+        from memvane.learning.context_learning import shared_root, shared
         from memvane.learning.context_learning.runtime_setup import learning_state_base
         from memvane.learning.context_learning.seam import observe
         consent = self.shared / 'consents'
         consent.mkdir(mode=0o700)
         project = self.project.root.resolve()
-        row = consent / (shared._project_key(project) + '.json')
+        row = consent / (shared_root._project_key(project) + '.json')
         row.write_text(json.dumps({'schema': 'qmd-shared-consent-v1', 'projectRoot': str(project),
                                    'sharedRoot': str(self.shared.resolve()), 'capture': True,
                                    'localTraining': True, 'externalTeacher': False}), encoding='utf-8')
@@ -228,11 +228,11 @@ class SettingsLearningKeys(FixtureCase):
             states = []
             for enabled in (True, False, True):
                 config = self.found({**self.base, **self.learning(enabled=enabled)})['config']
-                current = shared._current_config(self.shared, project)
+                current = shared_root._current_config(self.shared, project)
                 states.append((current is not None, observe({'prompt': 'synthetic question'}, config,
                                                             project, hit), enqueue.call_count))
             config = self.found({**self.base, 'sharedLearning': {'enabled': True, 'mode': 'x'}})['config']
-            states.append((shared._current_config(self.shared, project) is not None,
+            states.append((shared_root._current_config(self.shared, project) is not None,
                            observe({'prompt': 'synthetic question'}, config, project, hit),
                            enqueue.call_count))
         self.assertEqual(states, [(True, 'stored', 1), (False, 'stored', 1), (True, 'stored', 2),

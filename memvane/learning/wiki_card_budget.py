@@ -118,7 +118,7 @@ def _selection_state(config: dict, project_root: Path):
             from memvane.learning.context_learning.learning_profile import selection_root
             return selection_root(config, project_root)
         if shared.get('trialSelection') is True:
-            from memvane.learning.context_learning.shared import _safe_root
+            from memvane.learning.context_learning.shared_root import _safe_root
             return _safe_root(config, project_root)
     return _private_state(config, Path(project_root), create=False)
 

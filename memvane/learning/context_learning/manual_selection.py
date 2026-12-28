@@ -28,7 +28,7 @@ SHA = re.compile(r'[a-f0-9]{64}')
 
 def _scope(project, *, for_write=False):
     from memvane.settings import api as settings
-    from . import learning_profile, shared
+    from . import learning_profile, shared_root
 
     project = Path(project).resolve(strict=True)
     found = settings.find_project_config(str(project))
@@ -37,7 +37,7 @@ def _scope(project, *, for_write=False):
     root = learning_profile.selection_root(found['config'], project)
     if root is None:
         raise ValueError('selector_unavailable')
-    policy = shared._policy(root) if for_write else read_private_json(root / shared.POLICY_NAME)
+    policy = shared_root._policy(root) if for_write else read_private_json(root / shared_root.POLICY_NAME)
     return project, root, policy
 
 
@@ -234,7 +234,7 @@ def _applied_stage(db, root, cycle):
 
 def _published_stage(root, target):
     from memvane.learning.project_inspection import _open
-    from .shared import DATABASE_NAME
+    from .shared_root import DATABASE_NAME
 
     with closing(_open(root / DATABASE_NAME)) as db:
         stage = _applied_stage(db, root, target['cycle_id'])
@@ -267,10 +267,10 @@ def _lineage(db, root, stage):
 
 def _check_model_sources(root, project, stage):
     from memvane.learning.project_inspection import _open
-    from . import shared
+    from . import shared_root
 
     seen = set()
-    with closing(_open(root / shared.DATABASE_NAME)) as db:
+    with closing(_open(root / shared_root.DATABASE_NAME)) as db:
         for part in _lineage(db, root, stage):
             for case in part['trainCases']:
                 gid = _case_identity(project, case)
@@ -337,7 +337,7 @@ def _schedule_resume(project):
 def _scored_candidates(root, policy, grant):
     """Current-cohort evaluated candidates. Their evidence is re-proved on apply."""
     from memvane.learning.project_inspection import _open, _tables
-    from .shared import DATABASE_NAME
+    from .shared_root import DATABASE_NAME
     from .learning_queue import LearningQueue
     from .runtime_authorization import proposal_sha256
 
@@ -417,7 +417,8 @@ def _retained_sources(db, root, project, stage, retained, deadline):
 def _disabled_historical(root, project, stages):
     """Look only at scoped case row keys; mutation rechecks private source proofs."""
     from memvane.learning.project_inspection import _open
-    from .shared import CASE_LIMIT, DATABASE_NAME
+    from .shared import CASE_LIMIT
+    from .shared_root import DATABASE_NAME
 
     if not stages:
         return set()

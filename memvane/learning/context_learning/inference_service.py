@@ -642,7 +642,8 @@ def _policy(state, pointer_name, *, deadline):
         active = read_private_json(state / pointer_name)
         from .adapter import EDIT_INPUT_VIEW
         if active.get('model_input_view') == EDIT_INPUT_VIEW:
-            from .shared import _policy as shared_policy, inference_argv as shared_argv, trial_eligible
+            from .shared import trial_eligible
+            from .shared_root import _policy as shared_policy, inference_argv as shared_argv
             shared = shared_policy(state)
             if shared.get('modelInputView') != EDIT_INPUT_VIEW or not trial_eligible(state, deadline=deadline):
                 raise ServiceFailure('request_rejected')
@@ -781,7 +782,7 @@ def predict(state, policy, request, artifact_sha, *, deadline, pointer_name='act
 def _validate_apply(envelope):
     from .dataset import read_private_json
     from . import candidate_apply as application
-    from .shared import _policy as shared_policy
+    from .shared_root import _policy as shared_policy
     from .contracts import digest
     from .store import canonical
     if (set(envelope)!={'command','schema','signature','state_dir','namespace','apply_id','queued_at_epoch','deadline_epoch'}

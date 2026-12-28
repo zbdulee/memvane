@@ -6,6 +6,7 @@ import subprocess
 from pathlib import Path
 import uuid
 
+from . import shared_root
 from .contracts import digest, request
 from .store import capture
 from memvane.wiki.card.api import bounded_snapshot as _snapshot
@@ -381,7 +382,8 @@ def _store(sample, config, root, state, compact_sources, current_corpus, decisio
         # It never runs an external teacher in the prompt hook.
         failure = {}; stage = 'enqueue'
         try:
-            from .shared import _safe_root, enqueue, launch
+            from .shared import enqueue, launch
+            from .shared_root import _safe_root
             if sample.get('context_origin') == 'tool_edit':
                 # Before the first checked edit case is queued (decision 8).
                 shared_root = _safe_root(config, root)

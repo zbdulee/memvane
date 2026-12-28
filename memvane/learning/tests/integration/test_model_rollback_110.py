@@ -611,7 +611,7 @@ class Project(Restore):
 
     def test_a_worker_pass_over_a_restore_it_cannot_finish_evaluates_and_applies_nothing(self):
         # 1.1.x double fault: the restore stopped after its decision and the pass's resume fails too.
-        from memvane.learning.context_learning import automatic_staging, candidate_close, shared
+        from memvane.learning.context_learning import automatic_staging, candidate_close, shared_root, shared
         from memvane.settings import api as config
         case = self.stopped('journal_closed')
         pointer = self.read(case, 'active-checkpoint.json')
@@ -621,8 +621,8 @@ class Project(Restore):
         refuse = mock.Mock(side_effect=AssertionError('a step over the model being undone'))
         events = []
         with mock.patch.object(config, 'find_project_config', return_value={'config': cfg}), \
-                mock.patch.object(shared, '_safe_root', return_value=case.root), \
-                mock.patch.object(shared, '_policy', return_value={**case.policy, '_runtime_authorization_v2': True}), \
+                mock.patch.object(shared_root, '_safe_root', return_value=case.root), \
+                mock.patch.object(shared_root, '_policy', return_value={**case.policy, '_runtime_authorization_v2': True}), \
                 mock.patch.object(learning_profile, 'present', return_value=True), \
                 mock.patch.object(candidate_close, '_project_of', return_value=str(case.project)), \
                 mock.patch.object(prequential, '_emit',

@@ -201,7 +201,7 @@ class DefaultLearning(unittest.TestCase):
 
     def profile_transaction(self, *, teacher_off):
         from memvane.learning import default_enrollment, project_learning_setup
-        from memvane.learning.context_learning import adapter, project_scope, shared
+        from memvane.learning.context_learning import adapter, project_scope, shared_root
         model = self.root / 'model'
         model.mkdir(mode=0o700)
         for name in adapter.MODEL_FILES:
@@ -229,7 +229,7 @@ class DefaultLearning(unittest.TestCase):
             default_enrollment._activate_profile(self.project, root)
             grant = json.loads((root / project_scope.NAME).read_text())['proposal']
             profile = json.loads((root / 'learning-profile.json').read_text())['proposal']
-            policy = shared._policy(root)
+            policy = shared_root._policy(root)
             self.assertEqual(default_enrollment.default_local_only(root, self.project, policy), teacher_off)
             self.assertEqual(default_enrollment.default_teacher(root, self.project, policy), not teacher_off)
             with self.assertRaisesRegex(ValueError, 'operation_invalid'):

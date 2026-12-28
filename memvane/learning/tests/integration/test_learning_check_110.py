@@ -6,7 +6,7 @@ import sys
 import unittest
 
 from memvane.learning.context_learning import general_gold_ledger as ledger
-from memvane.learning.context_learning import invariants, shared
+from memvane.learning.context_learning import invariants, shared_root
 from memvane.learning.context_learning import candidate_apply, candidate_rollback
 from memvane.learning.tests.integration import test_model_rollback_110 as rollback
 from memvane.learning.tests.old_bundle_121 import ROOT, EnabledInstall
@@ -32,7 +32,7 @@ class LearningCheck(EnabledInstall):
         self.assertEqual(json.loads(self.entry('--json'))['learningCheck'], clean)
         self.assertEqual((self.rows(), self.namespace_files()), before)
         # A job blocked without a reason and a second open job of one family: two rules, counted.
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             namespace, approval, cohort, family, manifest = db.execute(
                 'SELECT namespace,approval,cohort,family,manifest FROM learning_jobs').fetchone()
             for index, (status, reason) in enumerate((('blocked', None), ('queued', None), ('deferred', None))):
@@ -53,18 +53,18 @@ class LearningCheck(EnabledInstall):
         before = invariants.counts(self.root).get('G-1', 0)
         key = self.key()
         # The ledger refuses a second reservation of one input, so the old rows are written as rows.
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             ledger.reserve(db, key, 'legacy-two-opinions', 'first', 'e' * 64, None, rearm=True)
             ledger.reserve(db, key, 'legacy-two-opinions', 'second', 'f' * 64, None, rearm=True)
             db.execute("UPDATE project_gold_attempts SET input_sha256=? WHERE phase='second'", ('e' * 64,))
         self.assertEqual(invariants.counts(self.root).get('G-1', 0), before)
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             ledger.reserve(db, key, 'another-case', 'first', 'd' * 64, None, rearm=True)
             db.execute("UPDATE project_gold_attempts SET input_sha256=? WHERE request_id='another-case'", ('e' * 64,))
         self.assertEqual(invariants.counts(self.root).get('G-1', 0), before + 1)
 
     def test_a_project_without_a_namespace_or_a_path_that_is_gone_answers_without_raising(self):
-        self.assertFalse((self.root / shared.DATABASE_NAME).exists())
+        self.assertFalse((self.root / shared_root.DATABASE_NAME).exists())
         self.assertEqual(invariants.project_counts(self.project), {'status': 'no_namespace'})
         self.assertEqual(invariants.project_counts(self.project / 'gone'),
                          {'status': 'unreadable', 'error': 'FileNotFoundError'})

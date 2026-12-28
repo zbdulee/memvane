@@ -17,7 +17,7 @@ import json
 import unittest
 
 from memvane.learning.context_learning import candidate_apply as A
-from memvane.learning.context_learning import shared
+from memvane.learning.context_learning import shared_root
 from memvane.learning.tests.integration import test_worker_teacher_121 as workers
 from memvane.learning.tests.statemachine import test_m06_apply as table
 
@@ -174,7 +174,7 @@ class WorkerPasses(workers.WorkerFixture):
             if row.get('retry_at'):
                 row['retry_at'] = 0
                 A.put(path, row)
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             db.execute("UPDATE learning_evaluations SET retry_at=0 WHERE status IN ('queued','deferred')")
 
     def rejected(self):

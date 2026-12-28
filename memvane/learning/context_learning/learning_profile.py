@@ -206,7 +206,7 @@ def proposal(project,root,*,choice,mode,expires_at_unix_ms,enable_learning=False
         preferences.setdefault('contextLearning',{}).update(capture=True,autoCycle=True)
         preferences.setdefault('sharedLearning',{})['enabled']=True
     cfg,train,apply=_preferences(preferences,root,choice,project)
-    from .shared import _policy,_safe_root
+    from .shared_root import _policy,_safe_root
     from memvane.settings import api as config
     # A namespace cannot be a source collection or another project's store.
     from memvane.settings import types as project_types
@@ -280,7 +280,7 @@ def selection_enabled(root,project):
             and row['settings']['sharedLearning']['enabled'] is True)
 
 def selection_root(cfg,project):
-    from .shared import _safe_root
+    from .shared_root import _safe_root
     if cfg.get('sharedLearning',{}).get('profile')!=SCHEMA:return None
     root=_safe_root(cfg,project)
     if root is None or not selection_enabled(root,project):return None
@@ -307,7 +307,7 @@ def activate(project,root,*,accepted_sha256,choice,mode,expires_at_unix_ms,
                 row=proposal(project,root,choice=choice,mode=mode,expires_at_unix_ms=expires_at_unix_ms,
                     enable_learning=enable_learning,staged_no_selection=staged_no_selection)
                 if accepted_sha256!=digest(row):raise ValueError('profile_acceptance_required')
-            from .shared import _policy
+            from .shared_root import _policy
             if row['projectRoot']!=str(project) or row['namespaceRoot']!=str(root):raise ValueError('profile_scope_invalid')
             _check_scope(row,root,_policy(root),'quality_evaluate',settings=False)
             current=_settings(project)

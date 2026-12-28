@@ -28,7 +28,7 @@ from memvane.learning.context_learning.dataset import read_private_json
 from memvane.learning.context_learning.inference_identity import code_identity, file_sha
 from memvane.learning.context_learning.adapter import EDIT_INPUT_VIEW, model_identity
 from memvane.learning.context_learning.local_cycle import _atomic_json
-from memvane.learning.context_learning.shared import _project_key
+from memvane.learning.context_learning.shared_root import _project_key
 from memvane.learning.context_learning.store import canonical
 from memvane.learning.context_learning.training_cursor import _sync
 

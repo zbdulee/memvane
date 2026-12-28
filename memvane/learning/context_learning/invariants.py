@@ -37,7 +37,7 @@ import json
 from pathlib import Path
 
 from . import general_gold_ledger as ledger
-from . import shared
+from . import shared_root, shared
 from .contracts import digest
 from .store import canonical
 
@@ -55,9 +55,9 @@ def _json(text):
 def check(root):
     """Violations of the namespace at ``root``; ``[]`` when none."""
     found = []
-    if not (Path(root) / shared.DATABASE_NAME).is_file():
+    if not (Path(root) / shared_root.DATABASE_NAME).is_file():
         return found
-    with shared.read_only_validation(), shared._db(root) as db:
+    with shared_root.read_only_validation(), shared_root._db(root) as db:
         tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if 'cases' not in tables:
             return found
@@ -191,8 +191,8 @@ def project_counts(project):
         from memvane.settings import api as settings
         # Asked from a folder inside the project, the namespace is still the project's.
         found = settings.find_project_config(str(Path(project).resolve(strict=True)))
-        root = shared._safe_root(found['config'], Path(found.get('projectRoot') or project).resolve(strict=True))
-        if root is None or not (Path(root) / shared.DATABASE_NAME).is_file():
+        root = shared_root._safe_root(found['config'], Path(found.get('projectRoot') or project).resolve(strict=True))
+        if root is None or not (Path(root) / shared_root.DATABASE_NAME).is_file():
             return {'status': 'no_namespace'}
         rules = counts(root)
         return {'status': 'checked', 'violations': sum(rules.values()), 'rules': dict(sorted(rules.items()))}

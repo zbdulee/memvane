@@ -46,7 +46,7 @@ import tempfile
 import time
 from unittest import mock
 
-from memvane.learning.context_learning import automatic_staging, candidate_apply, general_teacher, shared
+from memvane.learning.context_learning import automatic_staging, candidate_apply, general_teacher, shared_root
 from memvane.learning.tests import lp1
 from memvane.learning.tests.old_bundle_121 import ROOT
 from memvane.learning.tests.support import invariants
@@ -202,7 +202,7 @@ class Lp2Fixture(lp1.Lp1Fixture):
 
     def due(self):
         """The driver is the wake: a deferred job or evaluation is due for the next pass."""
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             for table in ('learning_jobs', 'learning_evaluations'):
                 if db.execute('SELECT 1 FROM sqlite_master WHERE name=?', (table,)).fetchone():
                     db.execute("UPDATE %s SET retry_at=0 WHERE status IN ('queued','running','deferred')" % table)
@@ -217,7 +217,7 @@ class Lp2Fixture(lp1.Lp1Fixture):
         return [json.loads(line) for line in path.read_text(encoding='utf8').splitlines()] if path.exists() else []
 
     def evaluations(self):
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             if not db.execute("SELECT 1 FROM sqlite_master WHERE name='learning_evaluations'").fetchone():
                 return []
             return [list(row) for row in db.execute('SELECT status,reason FROM learning_evaluations')]
@@ -240,7 +240,7 @@ class Lp2Fixture(lp1.Lp1Fixture):
         """The four rates of the incumbent and the candidate, and the training resources, per cycle."""
         rates = ('exact_rate', 'necessary_recall', 'none_exact_rate', 'irrelevant_injection_rate', 'questions')
         found = []
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             for status, raw in db.execute('SELECT status,evidence FROM cycles ORDER BY started_at'):
                 evidence = json.loads(raw)
                 measured = evidence.get('metrics') or {}

@@ -12,7 +12,7 @@ import tempfile
 import time
 from unittest.mock import patch
 
-from memvane.learning.context_learning import automatic_cohort, automatic_staging, shared, project_scope; from memvane.runtime import api as runtime_api
+from memvane.learning.context_learning import automatic_cohort, automatic_staging, shared_root, shared, project_scope; from memvane.runtime import api as runtime_api
 from memvane.learning.context_learning.store import canonical
 from memvane.learning.context_learning.contracts import digest
 
@@ -34,7 +34,7 @@ with tempfile.TemporaryDirectory(prefix='qmd-auto-stage-', dir='/tmp') as tmp:
     grant = {'scope': project_scope.SCOPE, 'cohort': cohort,
         'projectRoot': str(project),
         'operations': ['gold', 'local_train', 'quality_evaluate']}
-    policy = {'schema': shared.SCHEMA, 'enabled': True,
+    policy = {'schema': shared_root.SCHEMA, 'enabled': True,
         '_runtime_authorization_v2': True,
         'modelInputView': 'tool-edit-8192-choice-v1',
         'trainerArgv': ['/fake/python', '/fake/adapter', str(model)],
@@ -42,13 +42,13 @@ with tempfile.TemporaryDirectory(prefix='qmd-auto-stage-', dir='/tmp') as tmp:
         'safetySeconds': 900, 'maxRssMib': 4096}
     # The coordinator's default root is the service root under the fixture HOME.
     coord=Path(runtime_api.service_root(create=True))
-    dbpath = root / shared.DATABASE_NAME
-    with shared._db_at(dbpath):
+    dbpath = root / shared_root.DATABASE_NAME
+    with shared_root._db_at(dbpath):
         pass
 
     @contextmanager
     def local_db(_):
-        with shared._db_at(dbpath) as db:
+        with shared_root._db_at(dbpath) as db:
             yield db
 
     def insert(rid, cid, path, at, *, split='train', status='gold',
@@ -65,7 +65,7 @@ with tempfile.TemporaryDirectory(prefix='qmd-auto-stage-', dir='/tmp') as tmp:
         key = 'project-key'
         families = canonical(['target:' + digest(canonical(
             [key, 'edit:' + path]))])
-        with shared._db_at(dbpath) as db:
+        with shared_root._db_at(dbpath) as db:
             db.execute("INSERT INTO cases (project_key,project_root,request_id,"
                 "input_sha256,sample,bodies,corpus_fingerprint,captured_at,split,"
                 "family_keys,use_state,status,gold) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -148,7 +148,7 @@ with tempfile.TemporaryDirectory(prefix='qmd-auto-stage-', dir='/tmp') as tmp:
         # This synthetic fixture can run for more than the two-second runtime
         # observation lifetime on CI. Keep each mocked observation fresh.
         return {**ready, 'observed_at_mono': time.monotonic()}
-    with patch.object(shared, '_db', local_db), patch.object(
+    with patch.object(shared_root, '_db', local_db), patch.object(
             shared, '_case_active',
             side_effect=lambda *_args: runtime_state['source_active']), patch.object(
             runtime_api, 'resource_report', side_effect=fresh_ready), patch.object(
@@ -172,11 +172,11 @@ with tempfile.TemporaryDirectory(prefix='qmd-auto-stage-', dir='/tmp') as tmp:
         assert deferred['status'] == 'deferred_resource', deferred
         receipt = json.loads((root / 'resource-defer.json').read_text())
         assert receipt['completionAck'] is False and not calls
-        with shared._db_at(dbpath) as db:
+        with shared_root._db_at(dbpath) as db:
             assert db.execute('SELECT COUNT(*) FROM cycles').fetchone()[0] == 0
             assert db.execute('SELECT COUNT(*) FROM cases WHERE trained_cycle IS NOT NULL').fetchone()[0] == 0
         # Advance the durable retry eligibility in this disposable fixture.
-        with shared._db_at(dbpath) as db:
+        with shared_root._db_at(dbpath) as db:
             assert db.execute("SELECT retry_at FROM learning_jobs").fetchone()[0] > 0
             db.execute("UPDATE learning_jobs SET retry_at=0")
         class DeferredTrainer:
@@ -185,25 +185,25 @@ with tempfile.TemporaryDirectory(prefix='qmd-auto-stage-', dir='/tmp') as tmp:
         deferred = shared.train_due(root, policy,
             trainer_factory=lambda _: DeferredTrainer())
         assert deferred['status'] == 'deferred_resource', deferred
-        with shared._db_at(dbpath) as db:
+        with shared_root._db_at(dbpath) as db:
             assert db.execute('SELECT status FROM cycles').fetchone()[0] == 'deferred'
             assert db.execute('SELECT COUNT(*) FROM cases WHERE trained_cycle IS NOT NULL').fetchone()[0] == 0
         assert not (root / 'experimental-checkpoint.json').exists()
-        with shared._db_at(dbpath) as db:
+        with shared_root._db_at(dbpath) as db:
             db.execute("UPDATE learning_jobs SET retry_at=0")
         result = shared.train_due(root, policy,
             trainer_factory=lambda _: FakeTrainer())
         assert result['status'] == 'staged_waiting_quality_cohort', result
         assert len(calls) == 1 and len(calls[0]['train']) == 5
         assert not (root / 'experimental-checkpoint.json').exists()
-        with patch.object(shared, '_policy', return_value=policy), patch.object(
+        with patch.object(shared_root, '_policy', return_value=policy), patch.object(
                 shared, 'sync_reviewed',
                 side_effect=AssertionError('unscoped historical sync')), patch.object(
                 shared, '_run_impl',
                 return_value={'status': 'staged_waiting_quality_cohort'}):
             assert shared.run(root, project=project,
                 sync_config={})['status'] == 'staged_waiting_quality_cohort'
-        with shared._db_at(dbpath) as db:
+        with shared_root._db_at(dbpath) as db:
             assert db.execute("SELECT status FROM cases WHERE request_id='old-queued'").fetchone()[0] == 'queued'
             assert db.execute("SELECT status FROM cases WHERE request_id='old-awaiting'").fetchone()[0] == 'awaiting_local'
             assert db.execute("SELECT status FROM cases WHERE request_id='old-pending'").fetchone()[0] == 'pending_review'
@@ -231,7 +231,7 @@ with tempfile.TemporaryDirectory(prefix='qmd-auto-stage-', dir='/tmp') as tmp:
         assert waiting_for_train['validation_families'] == 50
         assert len(calls) == 1
         # Available historical labels cannot satisfy this head's train gate.
-        with shared._db_at(dbpath) as db:
+        with shared_root._db_at(dbpath) as db:
             existing_train, existing_validation = automatic_cohort.training_and_validation(db,project,grant)
         historical=[]
         for n in range(95):
@@ -253,7 +253,7 @@ with tempfile.TemporaryDirectory(prefix='qmd-auto-stage-', dir='/tmp') as tmp:
             deferred_evaluation = shared.train_due(root, policy,trainer_factory=lambda _:FakeTrainer())
         assert deferred_evaluation['status']=='staged_evaluation_deferred',deferred_evaluation
         assert hasattr(automatic_staging,'evaluate_pending'),'quality-only recovery missing'
-        with shared._db_at(dbpath) as db:
+        with shared_root._db_at(dbpath) as db:
             assert db.execute("SELECT COUNT(*) FROM learning_evaluations WHERE status='deferred'").fetchone()[0]==1
             db.execute('UPDATE learning_evaluations SET retry_at=0')
         def quality_only(_root,_policy,op,**kwargs):
@@ -273,7 +273,7 @@ with tempfile.TemporaryDirectory(prefix='qmd-auto-stage-', dir='/tmp') as tmp:
             assert str(exc) == 'automatic_cohort_publication_not_authorized'
         else:
             raise AssertionError('staged cohort entered pointer publication')
-        with shared._db_at(dbpath) as db:
+        with shared_root._db_at(dbpath) as db:
             assert db.execute("SELECT status FROM cycles WHERE cycle_id=?",
                 (evaluated['cycle_id'],)).fetchone()[0] == 'staged_evaluated'
 
@@ -287,7 +287,7 @@ with tempfile.TemporaryDirectory(prefix='qmd-auto-stage-', dir='/tmp') as tmp:
         assert interrupted['status'] == 'staged_authorization_expired', interrupted
         assert len(calls) == 3
         assert not (root / 'experimental-checkpoint.json').exists()
-        with shared._db_at(dbpath) as db:
+        with shared_root._db_at(dbpath) as db:
             assert db.execute("SELECT COUNT(*) FROM cycles WHERE status='staged'").fetchone()[0] == 2
         runtime_state['revoked'] = False
         runtime_state['revoke_during_train'] = False

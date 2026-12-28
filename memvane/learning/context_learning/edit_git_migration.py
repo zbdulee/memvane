@@ -33,8 +33,8 @@ SCHEMA = 'memvane-edit-git-migration-v1'
 
 
 def _name(prefix, project):
-    from . import shared
-    return prefix + shared._project_key(project) + '.json'
+    from . import shared_root
+    return prefix + shared_root._project_key(project) + '.json'
 
 
 def record_fix_time(root, project) -> None:
@@ -111,7 +111,7 @@ def migrate(root, project, config) -> dict:
     """
     from .dataset import read_private_json
     from .local_cycle import _atomic_json
-    from . import shared
+    from . import shared_root
     root, project = Path(root), Path(project).resolve(strict=True)
     marker = root / _name(MARKER_PREFIX, project)
     pending_path = root / _name(PENDING_PREFIX, project)
@@ -136,11 +136,11 @@ def migrate(root, project, config) -> dict:
             return {'status': 'not_affected', 'count': 0, 'privateSamples': 0}
         fixed_at = _fix_time(root, project)
         cutoff = started if fixed_at is None else min(fixed_at, started)
-    key = shared._project_key(project)
-    database = root / shared.DATABASE_NAME
+    key = shared_root._project_key(project)
+    database = root / shared_root.DATABASE_NAME
     ids = []
     if os.path.lexists(database):
-        with shared._db(root) as db:
+        with shared_root._db(root) as db:
             ids = [rid for rid, sample in db.execute(
                 'SELECT request_id,sample FROM cases WHERE project_key=? AND captured_at<?',
                 (key, cutoff)) if _unchecked(sample)]
@@ -172,7 +172,7 @@ def migrate(root, project, config) -> dict:
                 for rid in ids:
                     db.execute('DELETE FROM samples WHERE request_id=? AND schema_version=5',
                                (rid,))
-        with shared._db(root) as db:
+        with shared_root._db(root) as db:
             for rid in ids:
                 db.execute('DELETE FROM cases WHERE project_key=? AND request_id=?', (key, rid))
     count = pending['count'] if pending is not None else 0

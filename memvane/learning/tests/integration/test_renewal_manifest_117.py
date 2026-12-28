@@ -12,7 +12,7 @@ import types
 from unittest import mock
 
 from memvane.learning import default_renewal as renewal, project_learning_recovery as recovery
-from memvane.learning.context_learning import dataset, learning_profile, project_scope, shared
+from memvane.learning.context_learning import dataset, learning_profile, project_scope, shared_root, shared
 from memvane.learning.tests.renewal_fixture import RenewalFixture
 
 
@@ -58,7 +58,7 @@ class ManifestCases:
     def assert_admitted(self):
         self.assertFalse((self.root/learning_profile.RENEWAL).exists())
         self.assertEqual(stat.S_IMODE(self.manifest().stat().st_mode),0o644)
-        self.assertTrue(learning_profile.require(self.root,shared._policy(self.root),'local_train'))
+        self.assertTrue(learning_profile.require(self.root,shared_root._policy(self.root),'local_train'))
         result=self.run_project_entry()
         self.assertEqual(result['teacher'],{'status':'disabled_local_only'})
         self.assertEqual(result['cycle']['status'],'no_synthetic_cases')

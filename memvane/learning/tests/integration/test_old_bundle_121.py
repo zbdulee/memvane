@@ -65,6 +65,10 @@ result = {'failures': maintenance._failure_count(row),
 GATES = '''
 from pathlib import Path
 from memvane.learning.context_learning import learning_profile, project_scope, shared
+if hasattr(shared, '_policy'):
+    shared_root = shared
+else:
+    from memvane.learning.context_learning import shared_root
 root, project = Path(%r), Path(%r)
 def reason(call):
     try:
@@ -72,11 +76,11 @@ def reason(call):
     except Exception as exc:
         return '%%s:%%s' %% (type(exc).__name__, exc)
     return 'returned:%%s' %% (type(value).__name__ if isinstance(value, dict) else value,)
-result = {'policy': reason(lambda: shared._policy(root)),
+result = {'policy': reason(lambda: shared_root._policy(root)),
           'local_train': reason(lambda: project_scope.require(
               root, json.loads((root / 'shared-policy.json').read_text()), 'local_train')),
           'selection': reason(lambda: learning_profile.selection_enabled(root, project)),
-          'consent': reason(lambda: shared._consent(root, project))}
+          'consent': reason(lambda: shared_root._consent(root, project))}
 '''
 
 

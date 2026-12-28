@@ -6,7 +6,7 @@ import sys
 import tempfile
 from unittest.mock import patch
 
-from memvane.learning.context_learning import live_select, shared, inference_service
+from memvane.learning.context_learning import live_select, shared_root, inference_service
 from memvane.runtime.types import ServiceFailure
 from memvane.learning.context_learning.contracts import digest
 from memvane.learning.context_learning.adapter import EXPERIMENT_INPUT_VIEW, EDIT_INPUT_VIEW
@@ -25,7 +25,7 @@ with tempfile.TemporaryDirectory(prefix='qmd-live-selector-') as temporary:
         'artifact_sha256': hashlib.sha256(artifact.read_bytes()).hexdigest()})
     adapter = Path('memvane/learning/context_learning/adapter.py').resolve()
     candidate_sha = hashlib.sha256(adapter.read_bytes()).hexdigest()
-    production_pin = shared.REVIEWED_ADAPTER_SHA256
+    production_pin = shared_root.REVIEWED_ADAPTER_SHA256
     different_pin = '0' * 64
     assert candidate_sha not in (production_pin, different_pin)
     private(state / 'live-selector.json', {
@@ -100,19 +100,19 @@ with tempfile.TemporaryDirectory(prefix='qmd-live-selector-') as temporary:
         return {'schema_version': 1, 'predictions': [{
             'request_id': case['request_id'], 'input_sha256': case['input_sha256'],
             'selected_ids': ['wiki/card.md']}]}, {'rerank_wall_seconds': .2}
-    with patch('memvane.learning.context_learning.shared._policy', return_value={
+    with patch('memvane.learning.context_learning.shared_root._policy', return_value={
             'modelInputView': EDIT_INPUT_VIEW,
             'trainerArgv': [sys.executable, str(adapter), str(multilingual_dir)],
             'maxRssMib': 4096}), patch(
             'memvane.learning.context_learning.inference_service.predict', side_effect=resident_stub) as resident:
         for unapproved in (production_pin, different_pin):
-            with patch.object(shared, 'REVIEWED_ADAPTER_SHA256', unapproved):
+            with patch.object(shared_root, 'REVIEWED_ADAPTER_SHA256', unapproved):
                 ids, reason, _ = live_select.choose(state, 'Synthetic edit content', rows,
                     corpus_fingerprint='a' * 64, pointer_name='experimental-checkpoint.json')
             assert ids is None and reason == 'selector_unavailable', (ids, reason)
             resident.assert_not_called()
         # Explicit candidate review applies only inside this synthetic fixture.
-        with patch.object(shared, 'REVIEWED_ADAPTER_SHA256', candidate_sha):
+        with patch.object(shared_root, 'REVIEWED_ADAPTER_SHA256', candidate_sha):
             edit_ids, edit_reason, edit_resources = live_select.choose(
                 state, 'Synthetic edit content', rows,
                 corpus_fingerprint='a' * 64,
@@ -120,13 +120,13 @@ with tempfile.TemporaryDirectory(prefix='qmd-live-selector-') as temporary:
             assert edit_ids == ['wiki/card.md'] and edit_reason == 'selected', (edit_ids, edit_reason, edit_resources)
             assert edit_resources['model_input_view'] == EDIT_INPUT_VIEW
         assert resident.call_count == 1
-    with patch('memvane.learning.context_learning.shared._policy', return_value={
+    with patch('memvane.learning.context_learning.shared_root._policy', return_value={
             'modelInputView': EDIT_INPUT_VIEW,
             'trainerArgv': [sys.executable, str(adapter), str(multilingual_dir)],
             'maxRssMib': 4096}), patch(
             'memvane.learning.context_learning.inference_service.predict', side_effect=ServiceFailure(
                 'input_budget_exceeded', {'queue_wait_seconds': .123})), patch.object(
-            shared, 'REVIEWED_ADAPTER_SHA256', candidate_sha):
+            shared_root, 'REVIEWED_ADAPTER_SHA256', candidate_sha):
         missed, reason, metrics = live_select.choose(state,
             'Synthetic edit content', rows, corpus_fingerprint='a' * 64,
             pointer_name='experimental-checkpoint.json')
@@ -138,7 +138,7 @@ with tempfile.TemporaryDirectory(prefix='qmd-live-selector-') as temporary:
                               corpus_fingerprint='a' * 64)[1] == 'checkpoint_changed'
     assert live_select.choose(state, 'Synthetic user request', rows,
                               corpus_fingerprint=None)[1] == 'corpus_unavailable'
-    assert shared.REVIEWED_ADAPTER_SHA256 == production_pin
+    assert shared_root.REVIEWED_ADAPTER_SHA256 == production_pin
     print(json.dumps({'fullBodyInput': True, 'rankedSelection': True,
                       'semanticZero': True, 'invalidOutputFallback': True,
                       'timeoutFallback': True, 'checkpointPin': True,

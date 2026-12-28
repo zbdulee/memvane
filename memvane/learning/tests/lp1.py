@@ -22,7 +22,7 @@ import time
 from unittest import mock
 
 from memvane.learning.context_learning import (automatic_staging, candidate_apply, general_teacher,
-                                               shared)
+                                               shared_root, shared)
 from memvane.learning.context_learning.contracts import digest
 from memvane.learning.context_learning.store import canonical
 from memvane.learning.tests.fake_teacher_cli_121 import edit_sample
@@ -84,10 +84,10 @@ class ChildFixture:
         self.trained, self.predicted = _Logged(self.log, 'trained'), _Logged(self.log, 'predicted')
 
     def policy(self):
-        return shared._policy(self.root)
+        return shared_root._policy(self.root)
 
     def gold_choices(self):
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             return {rid: json.loads(gold)['selected_ids'] for rid, gold in
                     db.execute("SELECT request_id,gold FROM cases WHERE status='gold'")}
 
@@ -235,7 +235,7 @@ class Lp1Fixture(EnabledInstall):
 
     # -- what the namespace says ------------------------------------------------------
     def counts(self):
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             cases = dict(db.execute('SELECT status,COUNT(*) FROM cases GROUP BY status'))
             tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             jobs = (dict(db.execute('SELECT status,COUNT(*) FROM learning_jobs GROUP BY status'))
@@ -244,7 +244,7 @@ class Lp1Fixture(EnabledInstall):
         return {'cases': cases, 'jobs': jobs, 'cycles': cycles}
 
     def gold_choices(self):
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             return {rid: json.loads(gold)['selected_ids'] for rid, gold in
                     db.execute("SELECT request_id,gold FROM cases WHERE status='gold'")}
 
@@ -329,8 +329,8 @@ class Lp1Fixture(EnabledInstall):
 
     def seed_gold(self, prefix, count, *, empty=0):
         """Gold cases written as rows (no teacher call): for tests that start past the teacher."""
-        key, self.clock = shared._project_key(self.project), getattr(self, 'clock', time.time())
-        with shared._db(self.root) as db:
+        key, self.clock = shared_root._project_key(self.project), getattr(self, 'clock', time.time())
+        with shared_root._db(self.root) as db:
             for index in range(count):
                 rid = '%s-%03d' % (prefix, index)
                 sample, bodies = edit_sample(rid)
@@ -345,5 +345,5 @@ class Lp1Fixture(EnabledInstall):
                             canonical(value)))
 
     def jobs(self):
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             return [row[0] for row in db.execute('SELECT job_id FROM learning_jobs ORDER BY rowid')]

@@ -8,7 +8,7 @@ from __future__ import annotations
 from unittest import mock
 
 from memvane.kernel.resource_deferred import ResourceDeferred
-from memvane.learning.context_learning import general_teacher, shared, teacher_consent, teacher_state
+from memvane.learning.context_learning import general_teacher, shared_root, teacher_consent, teacher_state
 from memvane.learning.tests.fake_teacher_cli_121 import TeacherFixture
 
 INTERRUPTED = 'interrupted_external_attempt'
@@ -95,7 +95,7 @@ class TeacherCounts(TeacherFixture):
         self.assertEqual(self.teacher_events('deferred'), [])
 
     def test_a_readable_pass_with_no_count_does_not_write_the_state_file(self):
-        with shared._db(self.root):
+        with shared_root._db(self.root):
             pass
         self.run_pass()
         self.assertFalse((self.root / teacher_state.STATE_NAME).exists())

@@ -13,7 +13,7 @@ from unittest import mock
 
 from memvane.kernel.resource_deferred import ResourceDeferred
 from memvane.learning.context_learning import general_gold_ledger as ledger
-from memvane.learning.context_learning import (candidate_close, general_teacher, shared,
+from memvane.learning.context_learning import (candidate_close, general_teacher, shared_root,
                                                teacher_consent)
 from memvane.learning.context_learning.evaluation_queue import EvaluationQueue
 from memvane.learning.context_learning.store import canonical
@@ -32,7 +32,7 @@ class RunningEvaluation(CarryFixture):
         cycle = self.legacy_job(5)
         queue = EvaluationQueue(self.root)
         queue.ensure(cycle, 'stage', 'validation')
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             db.execute("UPDATE learning_evaluations SET status='running',attempts=1 WHERE cycle_id=?", (cycle,))
         self.assertEqual(self.evaluations()[cycle][0], 'running')
         self.renew()
@@ -115,7 +115,7 @@ class PreSendPressure(ParkMixin, TeacherFixture):
         codes = ('project_scope_binding_changed', 'teacher_consent_scope', 'gold_other_failure')
         for index, code in enumerate(codes):
             with self.subTest(code=code):
-                with shared._db(self.root) as db:
+                with shared_root._db(self.root) as db:
                     ledger.ensure(db)
                     db.execute('DELETE FROM cases')
                     db.execute('DELETE FROM project_gold_attempts')

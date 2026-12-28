@@ -198,11 +198,13 @@ code/executable/manifest/adapter 지문과 기본 승인 체인, 현재 공식 r
 
 학습 전후 자원 관측과 trainer 실행 중 압력 probe는 `memvane.runtime.api.resource_report`를 사용한다.
 
-공유 학습 queue의 기존 진입점은 `context_learning/shared.py`다. 이 모듈은 policy·DB·동의,
-owned worker 자식에서 실행할 학습과 CLI `main`을 두고 역할 모듈의 기존 이름을 다시 내보낸다.
+공유 학습 queue의 진입점은 `context_learning/shared.py`다. 이 모듈은 owned worker 자식의
+실행 흐름과 CLI `main`을 두고 역할 모듈의 이름을 다시 내보낸다.
+`shared_root.py`는 루트 검증, 정책과 동의, 추론 인자, SQLite 스키마와 읽기 전용 검증을 맡는다.
 `shared_cases.py`는 사례 수락·학습 출처·holdout, `shared_queue.py`는 capture queue·상태·후보 채점,
 `shared_train.py`는 학습 주기·학습 실행·되돌리기·trial 관찰, `shared_run.py`는 계측·hook launch·학습 전용
-pass를 맡는다. 이 네 모듈은 공통 이름을 실행 시점에 `shared`에서 읽는다.
+pass를 맡는다. 이 네 모듈은 공유 루트의 정책과 데이터를 `shared_root`에서 읽고 역할 간 공통 이름을
+실행 시점에 `shared`에서 읽는다.
 `shared_dispatch.py`는 전체 워커 요청 기록, 두 실행 모드가 공유하는 lease, 자식 시작과 결과 기록을 맡는다.
 hook은 요청을 기록하고 wake를 예약한다. dispatcher와 자식은 같은 lease 아래에서 상태를 갱신한다.
 

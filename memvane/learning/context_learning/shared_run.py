@@ -16,6 +16,7 @@ import threading
 import time
 from pathlib import Path
 
+from . import shared_root
 from .shared_dispatch import write_full_worker_request
 
 
@@ -78,7 +79,7 @@ def run(root, *, project=None, sync_config=None, wait_for_lock=False):
             from .learning_profile import NAME
             project=Path(_shared.read_private_json(root/NAME)['proposal']['projectRoot'])
         return _shared.run_training_pending(root,project)
-    if _shared._policy(root).get('_runtime_authorization_v2') is True:
+    if shared_root._policy(root).get('_runtime_authorization_v2') is True:
         # The generic local-review import scans every historical queued row.
         # A v2 normal worker admits fresh ticket cases inside _run_impl only.
         sync_config = None
@@ -106,7 +107,7 @@ def run(root, *, project=None, sync_config=None, wait_for_lock=False):
     try:
         if telemetry_job:
             try:
-                before_report = runtime_api.resource_report(_shared._policy(root), detailed=True)
+                before_report = runtime_api.resource_report(shared_root._policy(root), detailed=True)
             except Exception:
                 before_report = {}
         synced = _shared.sync_reviewed(sync_config, project) if sync_config is not None else None
@@ -125,7 +126,7 @@ def run(root, *, project=None, sync_config=None, wait_for_lock=False):
         if telemetry_job:
             resources = meter.stop()
             try:
-                after_report = runtime_api.resource_report(_shared._policy(root), detailed=True)
+                after_report = runtime_api.resource_report(shared_root._policy(root), detailed=True)
             except Exception:
                 after_report = {}
             _shared.telemetry_emit(telemetry_path, "finished", status=worker_status,
@@ -138,7 +139,7 @@ def run(root, *, project=None, sync_config=None, wait_for_lock=False):
 
 def _run_impl(root, *, project=None, wait_for_lock=False):
     root = Path(root)
-    policy = _shared._policy(root)
+    policy = shared_root._policy(root)
     automatic_grant = None
     if policy.get('_runtime_authorization_v2') is True:
         from .runtime_authorization import require_operation
@@ -203,7 +204,7 @@ def _run_impl(root, *, project=None, wait_for_lock=False):
 
 def launch(config, project, *, parent_id=None, episode=None,
            after_index=False):
-    root = _shared._safe_root(config, project)
+    root = shared_root._safe_root(config, project)
     if root is None:
         return {"status": "disabled"}
     from . import project_scope
@@ -214,19 +215,19 @@ def launch(config, project, *, parent_id=None, episode=None,
         flags=config.get('contextLearning',{})
         if flags.get('capture') is not True or flags.get('autoCycle') is not True:
             return {'status':'disabled'}
-        try:granted=_shared._policy(root)
+        try:granted=shared_root._policy(root)
         except ValueError as exc:
             # The enable fence: a capture queued under it waits; no worker starts.
             if str(exc)=='project_scope_teacher_enable_pending':return {'status':'teacher_enable_pending'}
             raise
         project_scope.require(root,granted,'local_train')
         from memvane.learning import project_learning_setup
-        if project_learning_setup.synthetic_local_only(root,project,_shared._policy(root)):
+        if project_learning_setup.synthetic_local_only(root,project,shared_root._policy(root)):
             # Editing/capture must not start the expressly manual QA job.
             return {'status':'manual_synthetic_training_required'}
     from .learning_profile import present,SCHEMA
     selected_profile=present(root) or config.get('sharedLearning',{}).get('profile')==SCHEMA
-    policy = _shared._policy(root)
+    policy = shared_root._policy(root)
     # A selected profile's normal worker is training/evaluation only. Let the
     # durable wake own its start, admission and retries instead of spawning a
     # competing detached trainer directly from the hook. General project and
@@ -272,11 +273,11 @@ def wake_after_index(project):
     try:
         owner = requested.resolve(strict=True)
         cfg=config.find_project_config(str(owner))['config']
-        enrolled=_shared._safe_root(cfg,owner)
+        enrolled=shared_root._safe_root(cfg,owner)
         from . import project_scope
         if enrolled is None or not project_scope.present(enrolled):
             return {"status": "ignored"}
-        project_scope.require(enrolled,_shared._policy(enrolled),'local_train')
+        project_scope.require(enrolled,shared_root._policy(enrolled),'local_train')
         return _shared.launch(cfg,owner,after_index=True)
     except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
         return {"status": "ignored"}
@@ -348,8 +349,8 @@ def run_training_pending(root,project):
     from memvane.runtime.api import coordination_lock as _lock
     root,project=Path(root),Path(project)
     cfg=config.find_project_config(str(project))['config']
-    if _shared._safe_root(cfg,project)!=root:return {'status':'disabled'}
-    policy=_shared._policy(root)
+    if shared_root._safe_root(cfg,project)!=root:return {'status':'disabled'}
+    policy=shared_root._policy(root)
     if policy.get('_runtime_authorization_v2') is not True:return {'status':'disabled'}
     from memvane.learning import project_learning_setup
     if project_learning_setup.synthetic_local_only(root,project,policy):
@@ -389,13 +390,13 @@ def run_training_pending(root,project):
             handed = _global_handoff(root, project, policy, cfg)
             if handed is not None:
                 return handed
-            if (root/_shared.DATABASE_NAME).exists():
+            if (root/shared_root.DATABASE_NAME).exists():
                 # Before the staged selection: carry or close cycles of an earlier approval.
                 from .candidate_close import supersede
                 try:supersede(root,policy,project)
                 except _shared.ResourceDeferred as exc:return {'status':'deferred_resource','reason':str(exc)}
         # Existing fixtures without a shared ledger have no evaluation work.
-        if (root/_shared.DATABASE_NAME).exists():
+        if (root/shared_root.DATABASE_NAME).exists():
             from .evaluation_queue import EvaluationQueue
             from .automatic_staging import evaluate_pending
             evaluations=EvaluationQueue(root).pending()
@@ -403,7 +404,7 @@ def run_training_pending(root,project):
                 result=evaluate_pending(root,policy,evaluations[0]['cycle_id'])
                 return _shared._profile_apply(root,policy,profile,result)
             if selected_profile:
-                with _shared._db(root) as db:
+                with shared_root._db(root) as db:
                     from .learning_queue import LearningQueue
                     LearningQueue(root).schema(db)
                     stage=db.execute("SELECT c.cycle_id FROM cycles c JOIN learning_jobs j ON j.job_id=c.cycle_id LEFT JOIN learning_evaluations e ON e.cycle_id=c.cycle_id AND e.namespace=j.namespace WHERE j.namespace=? AND c.status IN ('staged','staged_evaluated') AND (e.status IS NULL OR e.status!='blocked') AND (e.retry_at IS NULL OR e.retry_at<=?) ORDER BY c.started_at DESC LIMIT 1",(EvaluationQueue(root).scope,time.time())).fetchone()

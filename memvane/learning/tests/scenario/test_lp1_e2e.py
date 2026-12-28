@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import json
 
-from memvane.learning.context_learning import shared
+from memvane.learning.context_learning import shared_root, shared
 from memvane.learning.tests.lp1 import Lp1Fixture
 from memvane.learning.tests.old_bundle_121 import ROOT
 from memvane.learning.tests.support import invariants
@@ -124,7 +124,7 @@ class LearningPath(Lp1Fixture):
             self.restore()
             if row:
                 # ``LearningQueue.defer``/``block`` move only an open job (a failed training): this one is staged.
-                with shared._db(self.root) as db:
+                with shared_root._db(self.root) as db:
                     db.execute('UPDATE learning_jobs SET status=?,reason=?,attempts=?,failures=?,retry_at=? '
                                'WHERE job_id=?', (*row[:5], second))
                     db.execute('UPDATE cycles SET status=? WHERE cycle_id=?', (row[5], second))

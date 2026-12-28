@@ -263,13 +263,13 @@ class Annotation(TeacherFixture):
 
     def test_admitted_skips_non_edit_and_before_cohort_rows(self):
         from memvane.learning.tests.fake_teacher_cli_121 import prompt_sample
-        from memvane.learning.context_learning import shared
+        from memvane.learning.context_learning import shared_root
         self.add('edit', tag='e')
         sample, bodies = prompt_sample('prompt')
         self.add('prompt', sample=sample, bodies=bodies)
         self.add('early', captured_at=1, tag='early')
         self.grant['cohort']['notBeforeUnixMs'] = 500_000
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             rows = prequential.admitted(db, self.project, self.grant)
             tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         self.assertEqual([row[1][1] for row in rows], ['edit'])

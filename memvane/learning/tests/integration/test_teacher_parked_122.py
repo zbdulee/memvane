@@ -13,7 +13,7 @@ from unittest import mock
 
 from memvane.kernel.resource_deferred import ResourceDeferred
 from memvane.learning.context_learning import general_gold_ledger as ledger
-from memvane.learning.context_learning import general_teacher, shared, teacher_state
+from memvane.learning.context_learning import general_teacher, shared_root, teacher_state
 from memvane.learning.context_learning.default_teacher import NOT_HOST_FAILURES
 from memvane.learning.tests.fake_teacher_cli_121 import TeacherFixture
 from memvane.learning.tests.integration.test_worker_teacher_121 import WorkerFixture
@@ -45,7 +45,7 @@ class ParkMixin:
         return True
 
     def stage(self, request_id):
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             ledger.ensure(db)
         return super().stage(request_id)
 
@@ -56,8 +56,8 @@ class ParkMixin:
         return self.host_state()['hosts'][host]['consecutiveFailures']
 
     def retries(self, rid='a1'):
-        with shared._db(self.root) as db:
-            return ledger.retries(db, shared._project_key(self.project), rid)
+        with shared_root._db(self.root) as db:
+            return ledger.retries(db, shared_root._project_key(self.project), rid)
 
     def park(self):
         self.add('a1')
@@ -113,7 +113,7 @@ class Parked(ParkMixin, TeacherFixture):
             'bodies': None, 'inactive': None}
         for name in ('consent', 'bodies', 'inactive', 'binding'):
             with self.subTest(change=name):
-                with shared._db(self.root) as db:
+                with shared_root._db(self.root) as db:
                     ledger.ensure(db)
                     db.execute('DELETE FROM cases')
                     db.execute('DELETE FROM project_gold_attempts')
@@ -124,7 +124,7 @@ class Parked(ParkMixin, TeacherFixture):
                         self.assertEqual(self.run_pass()['status'], 'consent_required')
                     expected = ('pending_review', 'teacher_consent_required')
                 elif name == 'bodies':
-                    with shared._db(self.root) as db:
+                    with shared_root._db(self.root) as db:
                         bodies = json.loads(db.execute("SELECT bodies FROM cases WHERE request_id='a1'").fetchone()[0])
                         bodies['wiki/card1.md'] += ' changed'
                         db.execute("UPDATE cases SET bodies=? WHERE request_id='a1'", (json.dumps(bodies),))
@@ -153,8 +153,8 @@ class Parked(ParkMixin, TeacherFixture):
 
     def test_t1_4_recovery_after_a_crash_keeps_the_kept_answer(self):
         self.park()
-        with shared._db(self.root) as db:
-            ledger.recover(db, shared._project_key(self.project))
+        with shared_root._db(self.root) as db:
+            ledger.recover(db, shared_root._project_key(self.project))
         self.assertEqual(self.stage('a1'), 'answer_parked')
         self.assertEqual(self.cases()['a1'][0], 'first_done')
         self.run_pass()
@@ -230,7 +230,7 @@ class Parked(ParkMixin, TeacherFixture):
                                            'teacher_cohort_changed', 'gold_case_changed_before_commit'})
         for index, code in enumerate(codes):
             with self.subTest(code=code):
-                with shared._db(self.root) as db:
+                with shared_root._db(self.root) as db:
                     ledger.ensure(db)
                     db.execute('DELETE FROM cases')
                     db.execute('DELETE FROM project_gold_attempts')

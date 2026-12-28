@@ -41,8 +41,8 @@ def _private_db(path: Path) -> Path:
 
 
 def _open_project_db(ns_root: Path):
-    from . import shared
-    path = _private_db(Path(ns_root) / shared.DATABASE_NAME)
+    from . import shared_root
+    path = _private_db(Path(ns_root) / shared_root.DATABASE_NAME)
     db = sqlite3.connect(_query_only_uri(path), uri=True, timeout=1)
     db.execute('PRAGMA query_only=ON')
     return db
@@ -53,10 +53,10 @@ def _family_id(model_sha: str, base_sha: str, view: str) -> str:
 
 
 def _namespace_ready(ns_root: Path) -> bool:
-    from . import learning_profile, project_scope, project_worker, shared
+    from . import learning_profile, project_scope, project_worker, shared_root
     return (project_scope.present(ns_root) and learning_profile.present(ns_root)
             and project_worker.setup_ready(ns_root)
-            and (ns_root / shared.DATABASE_NAME).is_file())
+            and (ns_root / shared_root.DATABASE_NAME).is_file())
 
 
 def _settings_opted_in(cfg) -> bool:
@@ -95,7 +95,7 @@ def namespace_withdrawn(ns_root, project=None, *, home=None):
 
 def _verified_namespace(ns_root, *, fresh_inventory, strict, target_family):
     from memvane.learning import default_enrollment
-    from . import adapter, learning_profile, project_scope, shared
+    from . import adapter, learning_profile, project_scope, shared_root
     ns_root = private_state(ns_root)
     if not _namespace_ready(ns_root):
         return None  # A directory without a complete namespace is not an inventory member.
@@ -106,7 +106,7 @@ def _verified_namespace(ns_root, *, fresh_inventory, strict, target_family):
         authorized_family = _family_id(binding['modelIdentitySha256'], binding['baseArtifactSha256'],
                                        binding['modelInputView'])
         if authorized_family != target_family:raise ValueError('global_family_mismatch')
-    ns_policy = shared._policy(ns_root)
+    ns_policy = shared_root._policy(ns_root)
     if (ns_policy.get('_runtime_authorization_v2') is not True
             or ns_policy.get('modelInputView') != adapter.EDIT_INPUT_VIEW):
         raise ValueError('runtime_authorization_unavailable')
@@ -116,8 +116,8 @@ def _verified_namespace(ns_root, *, fresh_inventory, strict, target_family):
     if target_family is not None and family != target_family:
         raise ValueError('global_family_mismatch')
     kind = default_enrollment.profile_kind(ns_root, project, ns_policy)
-    cfg = (shared._current_config(ns_root, project, strict=True) if strict else
-           shared._current_config(ns_root, project))
+    cfg = (shared_root._current_config(ns_root, project, strict=True) if strict else
+           shared_root._current_config(ns_root, project))
     if kind not in ('default-teacher', 'default-local'):
         raise ValueError('profile_not_default')
     if cfg is None or not _settings_opted_in(cfg):
@@ -610,9 +610,9 @@ def _current_model_identity(proj_state: Path, model_dir_raw: str) -> str:
 
 
 def _global_model_compatible(proj_state: Path, pointer: dict, *, policy=None) -> bool:
-    from . import shared
+    from . import shared_root
     try:
-        pol = policy if isinstance(policy, dict) else read_private_json(proj_state / shared.POLICY_NAME)
+        pol = policy if isinstance(policy, dict) else read_private_json(proj_state / shared_root.POLICY_NAME)
         live = read_private_json(proj_state / 'live-selector.json')
         argv = live.get('trainerArgv') if isinstance(live, dict) else None
         if not (isinstance(argv, list) and len(argv) == 3 and isinstance(argv[2], str)):
@@ -688,14 +688,14 @@ def project_selector_status(groot: Path, proj_state, config, project_root):
 def active_for_project(groot: Path, proj_state, config, project_root):
     """Return the active global pointer if ``project_root`` may read it, else None."""
     from memvane.learning import default_enrollment
-    from . import learning_profile, shared
+    from . import learning_profile, shared_root
     try:
         project = Path(project_root).resolve(strict=True)
         proj_state = Path(proj_state)
-        cfg = config if config is not None else shared._current_config(proj_state, project)
+        cfg = config if config is not None else shared_root._current_config(proj_state, project)
         if not project_uses_global(cfg) or not learning_profile.selection_enabled(proj_state, project):
             return None
-        policy = read_private_json(proj_state / shared.POLICY_NAME)
+        policy = read_private_json(proj_state / shared_root.POLICY_NAME)
         if default_enrollment.profile_kind(proj_state, project, policy) not in ('default-teacher', 'default-local'):
             return None
         pointer = apply_mod.readable(groot)

@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import time
 
-from memvane.learning.context_learning import shared
+from memvane.learning.context_learning import shared_root, shared
 from memvane.learning.context_learning.state_model import CYCLE_RESULTS
 from memvane.learning.context_learning.store import canonical
 from memvane.learning.tests.integration import test_old_bundle_121 as old_tests
@@ -34,7 +34,7 @@ class PreviousBundles(old_tests.OldBundles):
     def open_states(self):
         self.seed_122_rows(include_queued=False)
         later = time.time() + 86400
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             namespace, approval, cohort, manifest = db.execute(
                 'SELECT namespace,approval,cohort,manifest FROM learning_jobs').fetchone()
             for index, (status, reason, attempts, failures, waits) in enumerate(OPEN_JOBS):

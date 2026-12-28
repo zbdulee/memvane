@@ -25,8 +25,8 @@ class ProjectWorkerTests(unittest.TestCase):
             self.events.append('gold');return {'status':gold_status}
         def train(*args,**kwargs):
             self.events.append('train');return {'status':'waiting_fresh_train','train':0,'required':5}
-        with patch('memvane.learning.context_learning.shared._safe_root',return_value=self.state), \
-             patch('memvane.learning.context_learning.shared._policy',return_value={'enabled':True}), \
+        with patch('memvane.learning.context_learning.shared_root._safe_root',return_value=self.state), \
+             patch('memvane.learning.context_learning.shared_root._policy',return_value={'enabled':True}), \
              patch('memvane.runtime.api.resource_report',return_value={'ready':ready}), \
              patch('memvane.learning.context_learning.project_scope.require',return_value={'projectRoot':str(self.project)}), \
              patch('memvane.learning.context_learning.general_teacher.process_pending',side_effect=gold), \
@@ -60,9 +60,9 @@ class ProjectWorkerTests(unittest.TestCase):
         with patch('memvane.learning.context_learning.general_teacher.read_weekly_quota',side_effect=ValueError('weekly_quota_checkpoint')):
             # execute patches the default successful probe, so invoke the
             # worker with the remaining dependencies at their real boundary.
-            from memvane.learning.context_learning import shared,project_scope,general_teacher
-            with patch.object(shared,'_safe_root',return_value=self.state), \
-                 patch.object(shared,'_policy',return_value={}), \
+            from memvane.learning.context_learning import shared_root, shared,project_scope,general_teacher
+            with patch.object(shared_root,'_safe_root',return_value=self.state), \
+                 patch.object(shared_root,'_policy',return_value={}), \
                  patch.object(runtime_api,'resource_report',return_value={'ready':True}), \
                  patch.object(project_scope,'require',return_value={}), \
                  patch.object(general_teacher,'process_pending',return_value={'status':'drained'}), \
@@ -76,7 +76,7 @@ class ProjectWorkerTests(unittest.TestCase):
         self.assertEqual(answer['teacher']['status'],'drained')
         self.assertFalse(answer['activeCheckpointChanged'])
     def test_general_policy_resolves_other_verified_installed_host_adapter(self):
-        from memvane.learning.context_learning import shared
+        from memvane.learning.context_learning import shared_root, shared
         from memvane.learning.context_learning.local_cycle import _atomic_json
         model=self.root/'model';model.mkdir()
         _atomic_json(model/'rl_agent_config.json',{'encoder':'jhu-clsp/mmBERT-base','max_len':1024,'head_max_len':256})
@@ -89,14 +89,14 @@ class ProjectWorkerTests(unittest.TestCase):
         _atomic_json(self.state/'shared-policy.json',policy)
         with patch('memvane.learning.context_learning.project_scope.present',return_value=True), \
              patch('memvane.learning.context_learning.runtime_authorization.active',return_value={'scope':'single-project-local-learning'}):
-            resolved=shared._policy(self.state)
+            resolved=shared_root._policy(self.state)
         self.assertEqual(resolved['trainerArgv'][1],str(Path(shared.__file__).with_name('adapter.py')))
         self.assertTrue(resolved['_runtime_authorization_v2'])
     def test_training_only_retry_rechecks_weekly_quota(self):
-        from memvane.learning.context_learning import shared,project_scope,general_teacher
+        from memvane.learning.context_learning import shared_root, shared,project_scope,general_teacher
         with patch('memvane.settings.api.find_project_config',return_value={'config':self.cfg}), \
-             patch.object(shared,'_safe_root',return_value=self.state), \
-             patch.object(shared,'_policy',return_value={'_runtime_authorization_v2':True}), \
+             patch.object(shared_root,'_safe_root',return_value=self.state), \
+             patch.object(shared_root,'_policy',return_value={'_runtime_authorization_v2':True}), \
              patch.object(project_scope,'present',return_value=True), \
              patch.object(general_teacher,'read_weekly_quota',side_effect=ValueError('weekly_quota_checkpoint')):
             result=shared.run_training_pending(self.state,self.project)
@@ -106,7 +106,7 @@ class ProjectWorkerTests(unittest.TestCase):
         # 1.1.x: the grant binds the base file's bytes, so the scope check raised and the pass
         # ended with no stored result and no event.
         import hashlib
-        from memvane.learning.context_learning import shared,project_scope,general_teacher
+        from memvane.learning.context_learning import shared_root, shared,project_scope,general_teacher
         from memvane.learning.context_learning.candidate_apply import INCUMBENT_DAMAGED
         from memvane.learning.context_learning.local_cycle import _atomic_json
         base=self.state/'base.artifact';base.write_bytes(b'base');base.chmod(0o600)
@@ -118,8 +118,8 @@ class ProjectWorkerTests(unittest.TestCase):
                 'artifact_sha256':hashlib.sha256(active.read_bytes()).hexdigest(),'cycle_id':'base'})
             active.write_bytes(b'damaged')
             emitted=[]
-            with patch.object(shared,'_safe_root',return_value=self.state), \
-                 patch.object(shared,'_policy',return_value=policy), \
+            with patch.object(shared_root,'_safe_root',return_value=self.state), \
+                 patch.object(shared_root,'_policy',return_value=policy), \
                  patch.object(runtime_api,'resource_report',return_value={'ready':True}), \
                  patch.object(project_scope,'require',side_effect=ValueError('project_scope_binding_changed')), \
                  patch.object(general_teacher,'process_pending',side_effect=AssertionError('teacher')), \

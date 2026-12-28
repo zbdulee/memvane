@@ -20,7 +20,7 @@ import time
 from . import general_gold_ledger as ledger
 from .contracts import EDIT_SCHEMA, digest, validate_request
 from .egress_guard import inspect_payload
-from .shared import _db, _project_key
+from .shared_root import _db, _project_key
 from .store import canonical
 
 

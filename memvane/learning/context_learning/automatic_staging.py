@@ -157,7 +157,8 @@ def job_family(policy):
 
 
 def _prepare_staged(root,policy,grant):
-    from .shared import _db, _case_active
+    from .shared import _case_active
+    from .shared_root import _db
     from .adapter import EDIT_INPUT_VIEW, model_identity
     from .learning_queue import FINAL_BLOCKS, LearningQueue
     root = Path(root)
@@ -261,14 +262,14 @@ def _prepare_staged(root,policy,grant):
 
 
 def _train_pinned(root,policy,grant,job,queue,train,validation,cohort_train,*,trainer_factory=None,claim_fd=None,coordination=None,continuation=False):
-    from .shared import _case_active, _db, read_only_validation
+    from .shared import _case_active
+    from .shared_root import _db, read_only_validation
     from .adapter import EDIT_INPUT_VIEW
     from .training_source import stage_authorization, training_cutoff, training_request
     from memvane.runtime.api import admission_policy
     controller,(coord_fd,admission)=coordination
     from .trainer_footprint import record
-    # The policy as configured: the control is part of the training request's identity
-    # (``train-intent.json``), so a measured estimate never changes a job's identity.
+    # The training intent binds the configured policy regardless of measured estimates.
     control={'schema':1,'root':str(controller.root),'policy':admission_policy(policy),
              'namespace':queue.scope,'job_id':job['id']}
     fds=tuple(fd for fd in (claim_fd,coord_fd) if fd is not None)
@@ -429,7 +430,8 @@ def _requeue_after_trainer(queue, cycle_id, exc, *, deferred, advanced):
 def _evaluate_staged(root,policy,grant,job,stage,train,validation,cohort_train,*,trainer_factory,coordination):
     from .evaluation_queue import EvaluationQueue
     from memvane.runtime.api import admission_policy
-    from .shared import _db,_predict,_case,_case_active,read_only_validation
+    from .shared import _predict, _case, _case_active
+    from .shared_root import _db, read_only_validation
     from .adapter import EDIT_INPUT_VIEW
     from .training_source import comparison_holdout
     cycle_id=job['id'];project=_project(root, grant);grant_sha=proposal_sha256(grant)
@@ -502,7 +504,8 @@ def evaluate_pending(root,policy,cycle_id,*,trainer_factory=None,coordinator=Non
 
 
 def _prepare_evaluation(root,policy,cycle_id):
-    from .shared import _db,_case_active,read_only_validation
+    from .shared import _case_active
+    from .shared_root import _db, read_only_validation
     from .learning_queue import LearningQueue
     from .evaluation_queue import EvaluationQueue
     from memvane.runtime.api import coordinator as Coordinator
@@ -552,7 +555,8 @@ def _prepare_evaluation(root,policy,cycle_id):
 
 
 def _evaluate_impl(root,policy,grant,stage,train,validation,cohort_train,*,cycle_id,project,grant_sha,folder,incumbent,trainer_factory,control,fds,coord_fd,quality_epoch,job=None):
-    from .shared import _db,_predict,_case,_case_active,read_only_validation
+    from .shared import _predict, _case, _case_active
+    from .shared_root import _db, read_only_validation
     from .adapter import EDIT_INPUT_VIEW
     from .training_source import comparison_holdout
     artifact=Path(stage['artifactPath'])

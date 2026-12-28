@@ -15,7 +15,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from memvane.learning.context_learning import shared
+from memvane.learning.context_learning import shared_root, shared
 from memvane.learning.context_learning.state_model import ABSENT, M8
 
 REAL_POPEN = subprocess.Popen
@@ -54,8 +54,8 @@ class WorkerRequestTable(unittest.TestCase):
 
     # -- the real writers ----------------------------------------------------------
     def launch(self):
-        with patch.object(shared, '_policy', return_value={'checked': True}), \
-                patch.object(shared, '_safe_root', return_value=self.root), \
+        with patch.object(shared_root, '_policy', return_value={'checked': True}), \
+                patch.object(shared_root, '_safe_root', return_value=self.root), \
                 patch.object(shared, 'telemetry_emit'), \
                 patch('memvane.runtime.api.request', return_value={'status': 'queued'}):
             self.assertEqual(shared.launch({}, self.project), {'status': 'queued'})

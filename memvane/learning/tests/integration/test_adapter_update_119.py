@@ -29,7 +29,7 @@ from memvane.learning import selector_maintenance
 from memvane.learning.context_learning import bundle_adapter
 from memvane.learning.context_learning import (adapter, adapter_binding, inference_identity,
                                                learning_profile, live_select, project_scope,
-                                               selector_heal, shared)
+                                               selector_heal, shared_root)
 from memvane.learning.context_learning.inference_identity import file_sha
 from memvane.learning.context_learning.local_cycle import _atomic_json
 from memvane.learning.tests.renewal_fixture import RenewalFixture
@@ -252,8 +252,8 @@ class AdapterUpdate(RenewalFixture):
         self.assertEqual(receipt['verified']['adapter_sha256'], hashlib.sha256(self.new_bytes).hexdigest())
         self.assertTrue(selector_heal.admitted(self.root, argv))
         self.assertEqual(selector_heal.check_scope(self.root, self.read('live-selector.json'))['trainerArgv'], argv)
-        self.assertTrue(project_scope.require(self.root, shared._policy(self.root), 'local_train'))
-        self.assertTrue(learning_profile.require(self.root, shared._policy(self.root), 'local_train'))
+        self.assertTrue(project_scope.require(self.root, shared_root._policy(self.root), 'local_train'))
+        self.assertTrue(learning_profile.require(self.root, shared_root._policy(self.root), 'local_train'))
 
     # 5-4 (1): maintenance renews, heals and admits; authority is unchanged.
     def test_update_maintenance_renews_heals_and_keeps_authority(self):

@@ -61,7 +61,7 @@ class LearningQueue:
         self.root = private_state(Path(root))
         self.scope = digest(str(self.root.resolve()))
         if connect is None:
-            from .shared import _db
+            from .shared_root import _db
             connect = lambda: _db(self.root)
         self.connect = connect
 

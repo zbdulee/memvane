@@ -38,20 +38,20 @@ def retire(root, project, config, *, profile=None) -> dict:
     """
     from .dataset import read_private_json
     from .local_cycle import _atomic_json
-    from . import shared
+    from . import shared_root
     root, project = Path(root), Path(project).resolve(strict=True)
     marker = root / MARKER
     if marker.exists() or marker.is_symlink():
         done = read_private_json(marker)  # an unsafe marker refuses, it is never replaced
         if isinstance(done, dict) and done.get('schema') == SCHEMA and done.get('profile') == profile:
             return {'status': 'already_retired', 'count': 0}
-    database = root / shared.DATABASE_NAME
+    database = root / shared_root.DATABASE_NAME
     ids = []
     if database.exists() or database.is_symlink():
-        with shared._db(root) as db:
+        with shared_root._db(root) as db:
             ids = [rid for rid, sample in db.execute(
                 'SELECT request_id,sample FROM cases WHERE project_key=?',
-                (shared._project_key(project),)) if _retired(sample)]
+                (shared_root._project_key(project),)) if _retired(sample)]
     private = 0
     if ids:
         # Private rows first: a crash before the case delete leaves the case,
@@ -64,11 +64,11 @@ def retire(root, project, config, *, profile=None) -> dict:
                 for rid in ids:
                     private += db.execute('DELETE FROM samples WHERE request_id=? AND schema_version<=4',
                                           (rid,)).rowcount
-        with shared._db(root) as db:
+        with shared_root._db(root) as db:
             count = 0
             for rid in ids:
                 count += db.execute('DELETE FROM cases WHERE project_key=? AND request_id=?',
-                                    (shared._project_key(project), rid)).rowcount
+                                    (shared_root._project_key(project), rid)).rowcount
     else:
         count = 0
     _atomic_json(marker, {'schema': SCHEMA, 'profile': profile, 'count': count,

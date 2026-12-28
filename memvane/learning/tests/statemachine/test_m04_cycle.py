@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 from unittest import mock
 
-from memvane.learning.context_learning import automatic_staging, learning_queue, shared
+from memvane.learning.context_learning import automatic_staging, learning_queue, shared_root, shared
 from memvane.learning.context_learning.state_model import ABSENT, M1T, M4
 from memvane.learning.tests.support import invariants
 from memvane.learning.tests.integration.test_carry_122 import CarryFixture, FakeTrainer
@@ -55,7 +55,7 @@ class ScriptedTrainer(FakeTrainer):
             raise automatic_staging.ResourceDeferred('trainer_failed:learning_yield', {'reason': 'learning_yield'})
         if step == 'over_cap':
             # The hard ceiling stopped the owned group above the approved cap and confirmed its cleanup.
-            cap = shared._policy(self.case.root)['maxRssMib']
+            cap = shared_root._policy(self.case.root)['maxRssMib']
             raise automatic_staging.ResourceDeferred('trainer_memory_budget', {
                 'observed_peak_rss_kib': (cap + 1) * 1024, 'cleanup_confirmed': True})
         if step == 'artifact_then_fail':
@@ -116,12 +116,12 @@ class CycleFixture(CarryFixture):
         return json.loads(out.getvalue())
 
     def due_now(self):
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             if db.execute("SELECT 1 FROM sqlite_master WHERE name='learning_jobs'").fetchone():
                 db.execute("UPDATE learning_jobs SET retry_at=0 WHERE status IN ('queued','running','deferred')")
 
     def job(self):
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             if not db.execute("SELECT 1 FROM sqlite_master WHERE name='learning_jobs'").fetchone():
                 return None
             rows = db.execute('SELECT job_id,status,failures,reason,retry_at FROM learning_jobs').fetchall()
@@ -135,7 +135,7 @@ class CycleFixture(CarryFixture):
 
     def marks(self):
         """How many gold cases carry each training mark (M1T)."""
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             return dict(db.execute("SELECT CASE WHEN trained_cycle IS NULL THEN 'unmarked' ELSE 'marked' END,"
                                    "COUNT(*) FROM cases WHERE status='gold' GROUP BY 1"))
 
@@ -197,7 +197,7 @@ class CycleTable(CycleFixture):
         self.assertEqual(set(M4.events) - set(TRAIN_EVENTS), NOT_DRIVEN)
 
     def reset(self):
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             for table in ('cycles', 'learning_jobs', 'learning_consumption', 'learning_evaluations'):
                 if db.execute('SELECT 1 FROM sqlite_master WHERE name=?', (table,)).fetchone():
                     db.execute('DELETE FROM %s' % table)
@@ -343,12 +343,12 @@ class EvaluationAndApplication(CycleFixture):
         self.assertEqual((self.cycle(), self.evaluation()), ('staged_evaluated', 'completed'))
         scored = len(self.predicted)
         # The evaluation grows old while the application waits (M4 ``reevaluation_needed``).
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             evidence = json.loads(db.execute('SELECT evidence FROM cycles').fetchone()[0])
             evidence['metrics']['evaluatedAt'] = 1
             db.execute('UPDATE cycles SET evidence=?', (json.dumps(evidence, sort_keys=True, separators=(',', ':')),))
         del self.transport
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             db.execute("UPDATE learning_evaluations SET retry_at=0")
         journal = self.root / 'candidate-apply.json'
         waiting = json.loads(journal.read_text())
@@ -381,7 +381,7 @@ class StoppedApplications(CycleFixture):
         row['retry_at'] = 0
         path.write_text(json.dumps(row))
         path.chmod(0o600)
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             db.execute('UPDATE learning_evaluations SET retry_at=0')
 
     def test_a_process_gone_after_the_resident_prepared_then_new_gold_ends_applied(self):
@@ -457,7 +457,7 @@ class UnrepeatableFailures(CycleFixture):
         self.assertEqual((status, failures, reason), ('blocked', 0, 'learning_train_intent_changed'))
         self.assertEqual(self.outcomes()[-1], 'failed')
         # Not rearmed however long it waits; new gold pins another job, which trains.
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             db.execute('UPDATE learning_jobs SET retry_at=0')
         self.due_now()
         self.worker()
@@ -466,7 +466,7 @@ class UnrepeatableFailures(CycleFixture):
         self.golds('n', 3)
         self.due_now()
         self.worker()
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             rows = dict(db.execute('SELECT job_id,status FROM learning_jobs'))
         self.assertEqual((len(rows), rows[job_id], len(self.trained)), (2, 'blocked', 1))
 
@@ -476,12 +476,12 @@ class RevokedMembers(CycleFixture):
         self.assertEqual(self.attempt('fail')['status'], 'failed')
         first = self.job()
         self.assertEqual(first[1], 'deferred')
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             db.execute("DELETE FROM cases WHERE request_id='t-000'")
         self.gold('replacement')
         result = self.attempt()
         self.assertEqual(result['status'], 'staged_source_revoked', result)
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             rows = db.execute('SELECT job_id,status,reason FROM learning_jobs').fetchall()
         self.assertEqual(rows, [(first[0], 'blocked', 'source_revoked')])
         self.assertEqual([(e['outcome'], e.get('reason')) for e in self.cycle_events][-1],
@@ -489,7 +489,7 @@ class RevokedMembers(CycleFixture):
         self.assertEqual(self.trained, [])
         self.due_now()
         self.worker()
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             rows = dict(db.execute('SELECT job_id,status FROM learning_jobs'))
         self.assertEqual(len(rows), 2)
         self.assertEqual((rows[first[0]], self.trained), ('blocked', [100]))
@@ -502,7 +502,7 @@ class RevokedMembers(CycleFixture):
                 break
         first = self.job()
         self.assertEqual((first[1], first[3] in learning_queue.FINAL_BLOCKS), ('blocked', False))
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             db.execute("DELETE FROM cases WHERE request_id='t-000'")
         self.gold('replacement')
         self.assertEqual(self.attempt()['status'], 'staged_source_revoked')
@@ -510,7 +510,7 @@ class RevokedMembers(CycleFixture):
         self.assertEqual([(e['outcome'], e.get('reason')) for e in self.cycle_events][-1],
                          ('blocked', 'source_revoked'))
         self.worker()
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             rows = dict(db.execute('SELECT job_id,status FROM learning_jobs'))
         self.assertEqual((len(rows), rows[first[0]], self.trained), (2, 'blocked', [100]))
         # A job closed for good keeps its reason: no second row, no second event.
@@ -530,13 +530,13 @@ class TrainingAttempts(CycleFixture):
         artifact.write_bytes(b'other bytes')
         self.assertEqual(self.violations(), ['I-4 cycle %s artifact differs from its evidence' % job_id])
         artifact.write_bytes(kept)
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             db.execute("UPDATE learning_jobs SET status='blocked',reason=NULL")
         found = self.violations()
         self.assertEqual(found[0], 'I-8 job %s blocked without a reason' % job_id)
         self.assertEqual(found[-1], 'I-4 cycle %s staged with job blocked' % job_id)
         self.assertEqual({line.split()[0] for line in found}, {'I-8', 'I-5', 'I-4'})
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             db.execute("UPDATE learning_jobs SET status='staged'")
             row = db.execute('SELECT namespace,approval,cohort,family,manifest FROM learning_jobs').fetchone()
             for name in ('twin-a', 'twin-b'):
@@ -557,7 +557,7 @@ class TrainingAttempts(CycleFixture):
         self.assertEqual(self.attempt()['status'], 'learning_job_blocked')
         self.assertEqual((self.trained, self.outcomes()[-1]), ([], 'blocked'))
         self.assertNotIn('rearmed', self.outcomes())
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             db.execute('UPDATE learning_jobs SET retry_at=retry_at-?', (learning_queue.REARM_SECONDS,))
         result = self.attempt()
         self.assertEqual(result['cycle_id'], job_id)
@@ -624,7 +624,7 @@ class TrainingAttempts(CycleFixture):
         self.assertEqual(self.attempt('fail')['status'], 'failed')
         cycle_id = self.job()[0]
         # A cycle row in a state no training attempt owns: every pass answers the same.
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             db.execute("UPDATE cycles SET status='rejected' WHERE cycle_id=?", (cycle_id,))
         with mock.patch('memvane.diagnostics.api.emit') as emit:
             self.due_now()

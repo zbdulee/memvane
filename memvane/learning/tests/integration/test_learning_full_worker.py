@@ -16,7 +16,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
-from memvane.learning.context_learning import shared
+from memvane.learning.context_learning import shared_root, shared
 from memvane.learning.context_learning.local_cycle import _atomic_json as atomic_json
 REAL_POPEN=subprocess.Popen
 NONCE='a'*32
@@ -71,7 +71,7 @@ class FullWorkerChecks(unittest.TestCase):
     def handler_env(self,train=no_inline_training):
         from memvane.settings import api as config
         with patch.object(config,'find_project_config',return_value={'config':{}}), \
-             patch.object(shared,'_safe_root',return_value=self.shared), \
+             patch.object(shared_root,'_safe_root',return_value=self.shared), \
              patch('memvane.learning.context_learning.learning.ready',return_value=True), \
              patch.object(shared,'run_training_pending',side_effect=train), \
              patch.object(shared.subprocess,'Popen',side_effect=self.spawn):
@@ -84,8 +84,8 @@ class FullWorkerChecks(unittest.TestCase):
 
     def test_launch_persists_request_and_wake_without_direct_popen(self):
         self.assertNotIn('Popen',inspect.getsource(shared.launch))
-        with patch.object(shared,'_policy',return_value={'checked':True}), \
-             patch.object(shared,'_safe_root',return_value=self.shared), \
+        with patch.object(shared_root,'_policy',return_value={'checked':True}), \
+             patch.object(shared_root,'_safe_root',return_value=self.shared), \
              patch.object(shared,'telemetry_emit'), \
              patch.object(shared.subprocess,'Popen',side_effect=AssertionError('direct worker spawn')), \
              patch('memvane.runtime.api.request',return_value={'status':'queued'}) as wake:
@@ -194,7 +194,7 @@ class FullWorkerChecks(unittest.TestCase):
         fcntl.flock(fd,fcntl.LOCK_EX)
         from memvane.settings import api as config
         with patch.object(config,'find_project_config',return_value={'config':{}}), \
-             patch.object(shared,'_safe_root',return_value=self.shared), \
+             patch.object(shared_root,'_safe_root',return_value=self.shared), \
              patch.object(shared,'run',side_effect=result) as worker, \
              patch('memvane.runtime.api.request') as wake:
             answer=shared._run_owned_worker(str(self.project),str(fd))
@@ -206,7 +206,7 @@ class FullWorkerChecks(unittest.TestCase):
         fcntl.flock(fd,fcntl.LOCK_EX)
         from memvane.settings import api as config
         with patch.object(config,'find_project_config',return_value={'config':{}}), \
-             patch.object(shared,'_safe_root',return_value=self.shared), \
+             patch.object(shared_root,'_safe_root',return_value=self.shared), \
              patch('memvane.learning.context_learning.learning.ready',return_value=setup=='ready'), \
              patch.object(shared,'run',side_effect=AssertionError('teacher path entered')), \
              patch.object(shared,'run_training_pending',side_effect=result) as train, \
@@ -267,7 +267,7 @@ class FullWorkerChecks(unittest.TestCase):
         try:
             from memvane.settings import api as config
             with patch.object(config,'find_project_config',return_value={'config':{}}), \
-                 patch.object(shared,'_safe_root',return_value=self.shared), \
+                 patch.object(shared_root,'_safe_root',return_value=self.shared), \
                  patch.object(shared,'run',side_effect=AssertionError('duplicate owner')), \
                  patch.object(shared,'run_training_pending',side_effect=AssertionError('duplicate owner')):
                 with self.assertRaises(BlockingIOError):shared._run_owned_worker(str(self.project),str(stray))

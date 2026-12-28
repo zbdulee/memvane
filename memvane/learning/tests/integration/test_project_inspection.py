@@ -8,7 +8,7 @@ import sqlite3
 from unittest import mock
 
 from memvane.learning import api
-from memvane.learning.context_learning import invariants, prequential, project_scope, shared
+from memvane.learning.context_learning import invariants, prequential, project_scope, shared_root
 from memvane.learning.context_learning.contracts import digest
 from memvane.learning.context_learning.dataset import read_private_json
 from memvane.learning.context_learning.store import canonical
@@ -39,7 +39,7 @@ class InspectProject(EnabledInstall):
     def gold(self, count):
         """Gold edit cases captured inside the accepted cohort, shaped as the capture writer stores them."""
         start = self.grant()['cohort']['notBeforeUnixMs'] / 1000 + 1
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             for index in range(count):
                 rid = 'inspect-%d' % index
                 sample, bodies = edit_sample(rid)
@@ -54,10 +54,10 @@ class InspectProject(EnabledInstall):
                                        'review': 'single_pass'})))
 
     def test_a_namespace_without_a_database_is_no_namespace_and_none_is_created(self):
-        self.assertFalse((self.root / shared.DATABASE_NAME).exists())
+        self.assertFalse((self.root / shared_root.DATABASE_NAME).exists())
         self.assertEqual(self.inspect(), {'status': 'no_namespace'})
         self.assertEqual(self.inspect(check_invariants=True), {'status': 'no_namespace'})
-        self.assertFalse((self.root / shared.DATABASE_NAME).exists())
+        self.assertFalse((self.root / shared_root.DATABASE_NAME).exists())
 
     def test_default_inspection_does_not_hash_invariants_until_requested(self):
         self.gold(2)
@@ -75,7 +75,7 @@ class InspectProject(EnabledInstall):
         self.assertNotIn('errors', result)
         self.assertNotIn('invariants', result)
         # The worker pass's own counts (``learning.score``) are the oracle for the four promotion counts.
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             progress = prequential.progress(db, self.project, self.grant())
         self.assertEqual(result['caseRows'], progress['caseRows'])
         self.assertEqual(result['caseLimit'], progress['caseLimit'])
@@ -122,7 +122,7 @@ class InspectProject(EnabledInstall):
 
     def test_an_unsafe_database_names_the_failure_and_the_files_still_read(self):
         self.seed_122_rows(include_queued=False)
-        os.chmod(self.root / shared.DATABASE_NAME, 0o644)
+        os.chmod(self.root / shared_root.DATABASE_NAME, 0o644)
         result = self.inspect()
         self.assertEqual((result['status'], result['errors'], result['caseRows']),
                          ('read', {'database': 'unsafe_shared_database'}, None))
@@ -135,7 +135,7 @@ class InspectProject(EnabledInstall):
     def test_the_database_is_opened_query_only(self):
         from memvane.learning import project_inspection
         self.seed_122_rows(include_queued=False)
-        with closing(project_inspection._open(self.root / shared.DATABASE_NAME)) as db:
+        with closing(project_inspection._open(self.root / shared_root.DATABASE_NAME)) as db:
             self.assertEqual(db.execute('PRAGMA query_only').fetchone()[0], 1)
             with self.assertRaises(sqlite3.OperationalError):
                 db.execute('CREATE TABLE probe (x)')

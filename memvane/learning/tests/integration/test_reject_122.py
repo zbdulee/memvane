@@ -14,7 +14,7 @@ from unittest import mock
 from memvane.learning.context_learning import (automatic_cohort, automatic_staging, candidate_apply,
                                                general_teacher, learning_profile, prequential,
                                                project_scope, runtime_authorization, selector_heal,
-                                               shared)
+                                               shared_root, shared)
 from memvane.learning.tests.integration.test_worker_teacher_121 import WorkerFixture
 from memvane.learning.tests.renewal_fixture import RenewalFixture
 
@@ -33,7 +33,7 @@ class ApplyCounter(WorkerFixture):
         self.patches.enter_context(mock.patch.object(shared, 'train_due', self.due))
 
     def evaluation(self, cycle):
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             row = db.execute('SELECT status,reason FROM learning_evaluations WHERE cycle_id=?', (cycle,)).fetchone()
         return tuple(row) if row else None
 
@@ -81,7 +81,7 @@ class Explicit(ApplyCounter):
         self.worker()
         older, newer = [job['id'] for job in self.jobs()]
         # The shape a pre-1.0.22 refusal left: evaluated, completed and still open.
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             db.execute("UPDATE cycles SET status='staged_evaluated' WHERE cycle_id=?", (older,))
             db.execute("UPDATE learning_evaluations SET status='completed' WHERE cycle_id=?", (older,))
         self.golds('v', 50, empty=10)

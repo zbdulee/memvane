@@ -19,7 +19,7 @@ import unittest
 from unittest import mock
 
 from memvane.learning.context_learning import (general_teacher, learning_profile, project_scope,
-                                               shared)
+                                               shared_root, shared)
 from memvane.learning.tests.old_bundle_121 import PROMPT, EnabledInstall, edit_payload
 from tests.support.install_builder import ROOT
 
@@ -71,10 +71,10 @@ class EnableIntentFence(EnabledInstall):
         self.assertEqual(len(self.rows()['cases']), 2)
 
     def test_g3_only_capture_passes_the_fence(self):
-        policy = shared._policy(self.root, capture=True)
+        policy = shared_root._policy(self.root, capture=True)
         self.assertNotIn('_runtime_authorization_v2', policy)
         with self.assertRaisesRegex(ValueError, 'project_scope_teacher_enable_pending'):
-            shared._policy(self.root)
+            shared_root._policy(self.root)
         # Training retry (the worker's cycle and the owned training child), the
         # trainer dispatch and the selector all stay refused.
         with self.assertRaisesRegex(ValueError, 'project_scope_teacher_enable_pending'):

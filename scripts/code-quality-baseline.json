@@ -132,7 +132,7 @@
   "memvane/learning/context_learning/shared_run.py:run_training_pending": [33],
   "memvane/learning/context_learning/shared_train.py:observe_trial": [19],
   "memvane/learning/context_learning/shared_train.py:train_due": [32],
-  "memvane/learning/context_learning/shared.py:_policy": [26],
+  "memvane/learning/context_learning/shared_root.py:_policy": [26],
   "memvane/learning/context_learning/shared.py:main": [14],
   "memvane/learning/context_learning/store.py:capture": [17],
   "memvane/learning/context_learning/teacher_budget.py:_policy": [12],

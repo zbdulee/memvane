@@ -8,7 +8,8 @@ from unittest.mock import patch
 
 
 from memvane.learning.context_learning.contracts import digest, request
-from memvane.learning.context_learning.shared import _db, _selection_fence, train_due
+from memvane.learning.context_learning.shared import _selection_fence, train_due
+from memvane.learning.context_learning.shared_root import _db
 from memvane.learning.context_learning.store import canonical
 from memvane.learning.tests.support import REPO
 

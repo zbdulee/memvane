@@ -5,6 +5,7 @@ each name it shares with ``shared`` through that module when it runs.
 """
 from __future__ import annotations
 
+from . import shared_root
 import json
 import time
 from pathlib import Path
@@ -15,11 +16,11 @@ CASE_LIMIT = 2000  # Case rows of any status; capture stops here (``queue_full``
 
 def enqueue(config, project, sample, compact_sources):
     """Copy an exact eligible capture once; no current source reread is needed."""
-    root = _shared._safe_root(config, project)
+    root = shared_root._safe_root(config, project)
     if root is None:
         return "disabled"
-    _shared._policy(root, capture=True)  # A malformed shared policy refuses the write.
-    if not _shared._consent(root, project):
+    shared_root._policy(root, capture=True)  # A malformed shared policy refuses the write.
+    if not shared_root._consent(root, project):
         return "missing_shared_consent"
     _shared.validate_request(sample)
     if sample["schema_version"] == 4:
@@ -42,16 +43,16 @@ def enqueue(config, project, sample, compact_sources):
         if cid not in compact_sources:
             return "incomplete_body"
         bodies[cid] = _shared.derive(compact_sources[cid], candidate["revision_sha256"])["body_text"]
-    key = _shared._project_key(project)
+    key = shared_root._project_key(project)
     families = _shared._family_keys(key, sample, bodies)
     encoded = _shared.canonical(sample)
-    with _shared._db(root) as db:
+    with shared_root._db(root) as db:
         old = db.execute("SELECT input_sha256 FROM cases WHERE project_key=? AND request_id=?",
                          (key, sample["request_id"])).fetchone()
         if old:
             return "duplicate" if old[0] == _shared.digest(encoded) else "conflict"
         if (db.execute("SELECT COUNT(*) FROM cases").fetchone()[0] >= _shared.CASE_LIMIT
-                or (root / _shared.DATABASE_NAME).stat().st_size > 512 * 1024 * 1024):
+                or (root / shared_root.DATABASE_NAME).stat().st_size > 512 * 1024 * 1024):
             return "queue_full"
         # A target can have several paraphrased questions. Their provisional
         # split follows the same pinned family, even if a common background
@@ -126,7 +127,7 @@ def _queue_summary(db, table, namespace):
 
 def status(root):
     """Read durable counts without opening any captured body."""
-    with _shared._db(root) as db:
+    with shared_root._db(root) as db:
         counts = dict(db.execute("SELECT status,COUNT(*) FROM cases GROUP BY status"))
         use_states = dict(db.execute("SELECT use_state,COUNT(*) FROM cases GROUP BY use_state"))
         latest = db.execute("SELECT cycle_id,status,evidence FROM cycles ORDER BY started_at DESC LIMIT 1").fetchone()
@@ -145,16 +146,16 @@ def status(root):
         return {"status": "ok", "cases": counts, "use_states": use_states,"learning_jobs":learning_jobs,
                 "pending_review_reasons": reasons,
                 "learning_queue":learning_queue,"quality_queue":quality_queue,
-                "gold_calls_used": _shared._meta(db, "gold_calls_used", 0),
-                "next_batch": _shared._meta(db, "next_batch", None),
-                "holdout_diagnostic": _shared._meta(db, "holdout_diagnostic", None),
+                "gold_calls_used": shared_root._meta(db, "gold_calls_used", 0),
+                "next_batch": shared_root._meta(db, "next_batch", None),
+                "holdout_diagnostic": shared_root._meta(db, "holdout_diagnostic", None),
                 "latest_cycle": {"id": latest[0], "status": latest[1],
                                  "evidence": json.loads(latest[2])} if latest else None}
 
 
 def sync_reviewed(config, project):
     """Import only independently reviewed local gold from an enrolled project."""
-    root = _shared._safe_root(config, project)
+    root = shared_root._safe_root(config, project)
     if root is None:
         return {"status": "disabled"}
     from .seam import _private_state
@@ -162,9 +163,9 @@ def sync_reviewed(config, project):
     state = _private_state(config, Path(project).resolve())
     if state is None:
         return {"status": "missing_project_state"}
-    key = _shared._project_key(project)
+    key = shared_root._project_key(project)
     imported = 0
-    with _shared._db(root) as shared_db, database(state) as project_db:
+    with shared_root._db(root) as shared_db, database(state) as project_db:
         if not project_db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='selection_gold'").fetchone():
             return {"status": "waiting_review"}
         rows = shared_db.execute("SELECT request_id,input_sha256,sample FROM cases WHERE project_key=? AND status='queued' AND use_state='active'",
@@ -312,7 +313,7 @@ def _publish_evaluated(root, cycle_id, evidence, rows):
     metrics = {**evidence["metrics"], "applied": retention_reason is None,
                "retention_reason": retention_reason}
     terminal = "complete" if retention_reason is None else "retained"
-    with _shared._db(root) as db:
+    with shared_root._db(root) as db:
         latest = _shared._rows_for_model_view(db.execute("SELECT project_key,request_id,input_sha256,sample,bodies,gold,split,project_root FROM cases WHERE status='gold' AND use_state='active' AND split!='final' ORDER BY captured_at,request_id").fetchall(), record.get('model_input_view'))
         if _shared.digest(_shared.canonical([(r[0], r[1], r[2], r[5]) for r in latest])) != expected:
             raise ValueError("shared_queue_changed_during_cycle")
@@ -323,8 +324,8 @@ def _publish_evaluated(root, cycle_id, evidence, rows):
         for case in rows:
             db.execute("UPDATE cases SET trained_cycle=? WHERE project_key=? AND request_id=? AND status='gold' AND use_state='active' AND trained_cycle IS NULL",
                        (cycle_id, case[0], case[1]))
-        _shared._put_meta(db, "next_batch", evidence["metrics"]["next_batch"])
-        _shared._put_meta(db, "holdout_diagnostic", None)
+        shared_root._put_meta(db, "next_batch", evidence["metrics"]["next_batch"])
+        shared_root._put_meta(db, "holdout_diagnostic", None)
     return {"status": terminal, "cycle_id": cycle_id, "metrics": metrics}
 
 

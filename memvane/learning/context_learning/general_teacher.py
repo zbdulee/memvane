@@ -26,7 +26,8 @@ from . import codex_adapter, general_gold_ledger as ledger
 from .contracts import EDIT_SCHEMA, digest, validate_request
 from .dataset import read_private_json
 from .egress_guard import inspect_payload
-from .shared import _case_active, _db, _policy, _project_key
+from .shared import _case_active
+from .shared_root import _db, _policy, _project_key
 from .store import canonical
 from memvane.kernel.process import stop_owned as _stop_owned
 from .transport import _unique_object

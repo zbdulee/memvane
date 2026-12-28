@@ -888,6 +888,11 @@
       "layer": "adapter",
       "pinned": false
     },
+    "memvane/learning/context_learning/shared_root.py": {
+      "context": "learning",
+      "layer": "adapter",
+      "pinned": false
+    },
     "memvane/learning/context_learning/shared_run.py": {
       "context": "learning",
       "layer": "adapter",

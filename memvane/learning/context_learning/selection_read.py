@@ -8,7 +8,7 @@ Not read-only in the strict sense: `seam._private_state` may create the
 private state directory.
 
 Every learning name is imported inside the entry on each call, so tests that
-replace module attributes (`live_select.choose`, `shared._policy`, ...) keep
+replace module attributes (`live_select.choose`, `shared_root._policy`, ...) keep
 working. `HookDeadlineExceeded` is a BaseException and is not caught.
 """
 from __future__ import annotations
@@ -125,7 +125,8 @@ def select_published(pool, *, prompt, config, project_root,
                 if state is not None:
                     pointer = _select_pointer(state, config, project_root)
             elif shared.get('trialSelection') is True:
-                from .shared import _safe_root, _policy, _current_config, trial_eligible
+                from .shared import trial_eligible
+                from .shared_root import _safe_root, _policy, _current_config
                 state = _safe_root(config, project_root)
                 if state is not None:
                     _policy(state)

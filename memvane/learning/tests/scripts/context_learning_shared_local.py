@@ -11,7 +11,8 @@ import time
 from unittest.mock import patch
 
 from memvane.learning.context_learning.contracts import digest, request
-from memvane.learning.context_learning.shared import _cadence, _db, _due_threshold, _policy, _reconcile_cases, _training_provenance, enqueue, observe_trial, rollback, run, status, sync_reviewed, train_due, trial_eligible
+from memvane.learning.context_learning.shared import _cadence, _due_threshold, _reconcile_cases, _training_provenance, enqueue, observe_trial, rollback, run, status, sync_reviewed, train_due, trial_eligible
+from memvane.learning.context_learning.shared_root import _db, _policy
 from memvane.learning.context_learning.store import canonical, capture
 from memvane.learning.context_learning.seam import observe
 from memvane.learning.context_learning.safe_source import snapshot_beneath

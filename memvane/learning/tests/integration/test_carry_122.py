@@ -16,7 +16,7 @@ from contextlib import redirect_stdout
 from unittest import mock
 
 from memvane.learning.context_learning import (automatic_staging, candidate_apply, candidate_close,
-                                               general_teacher, prequential, project_scope, runtime_authorization, shared)
+                                               general_teacher, prequential, project_scope, runtime_authorization, shared_root, shared)
 from memvane.learning.context_learning.learning_queue import LearningQueue
 from memvane.learning.context_learning.contracts import digest
 from memvane.learning.context_learning.store import canonical
@@ -100,7 +100,7 @@ class CarryFixture(RenewalFixture):
         return {'status': 'prepared' if command == 'prepare' else 'activated', 'token': record['apply_id']}
 
     def policy(self):
-        return shared._policy(self.root)
+        return shared_root._policy(self.root)
 
     def grant(self):
         return project_scope.require(self.root, self.policy(), 'local_train')
@@ -113,14 +113,14 @@ class CarryFixture(RenewalFixture):
         selected = [] if empty else [sample['candidates'][0]['candidate_id']]
         self.clock += 1
         value = {'selected_ids': selected, 'input_sha256': digest(canonical(sample)), 'review': 'single_pass'}
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             db.execute('INSERT INTO cases (project_key,project_root,request_id,input_sha256,sample,'
                        'bodies,corpus_fingerprint,captured_at,split,family_keys,use_state,status,gold) '
                        'VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
-                       (shared._project_key(self.project), str(self.project), rid,
+                       (shared_root._project_key(self.project), str(self.project), rid,
                         digest(canonical(sample)), canonical(sample), canonical(bodies), 'corpus',
                         self.clock, 'train', '[]', 'active', 'gold', canonical(value)))
-        self.gold_ids[shared._project_key(self.project)[:12] + ':' + rid] = selected
+        self.gold_ids[shared_root._project_key(self.project)[:12] + ':' + rid] = selected
 
     def golds(self, prefix, count, *, empty=0):
         for index in range(count):
@@ -133,16 +133,16 @@ class CarryFixture(RenewalFixture):
         return json.loads(out.getvalue())
 
     def jobs(self):
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             return [dict(json.loads(m), _approval=a) for m, a in
                     db.execute('SELECT manifest,approval FROM learning_jobs ORDER BY rowid')]
 
     def cycle_rows(self):
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             return dict(db.execute('SELECT cycle_id,status FROM cycles'))
 
     def evaluations(self):
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             if not db.execute("SELECT 1 FROM sqlite_master WHERE name='learning_evaluations'").fetchone():
                 return {}
             return {row[0]: row[1:] for row in db.execute(
@@ -160,7 +160,7 @@ class CarryFixture(RenewalFixture):
     def legacy_job(self, count):
         """A 1.0.21-shaped staged job (no ``lineage``) of the first ``count`` gold, at the current approval."""
         grant, policy = self.grant(), self.policy()
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             rows = prequential.training_rows(db, self.project, grant)[:count]
         queue = LearningQueue(self.root)
         approval = runtime_authorization.proposal_sha256(grant)
@@ -182,7 +182,7 @@ class CarryFixture(RenewalFixture):
                  'model_input_view': 'tool-edit-8192-choice-v1',
                  'trainCases': [{'projectRoot': r[7], 'requestId': r[1], 'inputSha256': r[2]} for r in rows],
                  'sourceActiveAtStage': True}
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             db.execute("INSERT INTO cycles VALUES (?,'staged',?,?,NULL)", (job['id'], canonical(stage), time.time()))
         return job['id']
 
@@ -213,7 +213,7 @@ class Carry(CarryFixture):
         self.assertEqual(self.trained, [100])
         moved = self.jobs()[-1]
         self.assertEqual((moved['id'], moved['_approval'], moved['approval']), (job['id'], new, new))
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             stage = json.loads(db.execute('SELECT evidence FROM cycles WHERE cycle_id=?', (job['id'],)).fetchone()[0])
         self.assertEqual((stage['authorizationSha256'], stage['carriedFrom']), (new, [old]))
         self.assertEqual(len(self.promotions('carried')), 1)
@@ -234,7 +234,7 @@ class Carry(CarryFixture):
         self.assertNotEqual(second, first['id'], result)
         self.assertEqual(first['family'], automatic_staging.job_family(self.policy()))
         self.assertNotEqual(self.jobs()[-1]['family'], first['family'])
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             prior_stage = json.loads(db.execute(
                 'SELECT evidence FROM cycles WHERE cycle_id=?', (first['id'],)).fetchone()[0])
         expected = {'cycle_id': first['id'], 'artifact_sha256': active['artifact_sha256'],
@@ -249,7 +249,7 @@ class Carry(CarryFixture):
         first = self.frozen()
         self.golds('v', 50, empty=10)
         self.assertEqual(self.worker()['cycle']['status'], 'applied')
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             evidence = db.execute('SELECT evidence FROM cycles WHERE cycle_id=?', (first['id'],)).fetchone()[0]
             legacy = json.loads(evidence)
             cutoff = legacy.pop('trainingCutoff')
@@ -262,7 +262,7 @@ class Carry(CarryFixture):
         second = self.jobs()[-1]['id']
         self.assertNotEqual(first['id'], second, report)
         self.assertEqual(self.initial_heads[-1]['training_cutoff'], cutoff)
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             evidence = db.execute('SELECT evidence FROM cycles WHERE cycle_id=?', (second,)).fetchone()[0]
         stage = json.loads(evidence)
         self.assertEqual(stage['trainingCutoff'], cutoff)
@@ -282,7 +282,7 @@ class Carry(CarryFixture):
         self.clock = early
         self.golds('late-labeled', 128)
         grant = self.grant()
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             rows = prequential.training_rows(db, self.project, grant)
         old = LearningQueue(self.root).plan(
             rows, approval=self.approval(), cohort=grant['cohort']['id'],
@@ -294,7 +294,7 @@ class Carry(CarryFixture):
         self.assertEqual(self.initial_heads, [None, None])
         evidence = json.loads((self.root / 'cycles' / old['id'] / 'train-intent.json').read_text())
         self.assertEqual(set(evidence), {'schema', 'request_sha256'})
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             stage = json.loads(db.execute(
                 'SELECT evidence FROM cycles WHERE cycle_id=?', (old['id'],)).fetchone()[0])
         self.assertEqual({case['requestId'] for case in stage['validationCases']},
@@ -433,11 +433,11 @@ class Prequential(CarryFixture):
         self.clock += 1
         value = {'selected_ids': [sample['candidates'][0]['candidate_id']],
                  'input_sha256': digest(canonical(sample)), 'review': 'single_pass'}
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             db.execute('INSERT INTO cases (project_key,project_root,request_id,input_sha256,sample,'
                        'bodies,corpus_fingerprint,captured_at,split,family_keys,use_state,status,gold) '
                        'VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
-                       (shared._project_key(self.project), str(self.project), 'dup',
+                       (shared_root._project_key(self.project), str(self.project), 'dup',
                         digest(canonical(sample)), canonical(sample), canonical(bodies), 'corpus',
                         self.clock, 'train', '[]', 'active', 'gold', canonical(value)))
         result = self.worker()['cycle']
@@ -470,7 +470,7 @@ class Prequential(CarryFixture):
         names = [f'a-{i:03d}' for i in range(100)] + [f'b-{i:03d}' for i in range(90)] + [f'c-{i:03d}' for i in range(10)]
         self.assertEqual(len(members), 128)
         self.assertEqual(sorted(members), sorted(names[-128:]))
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             rows = prequential.training_rows(db, self.project, self.grant())
         newest = max(r[11] for r in rows if r[1] in members)
         self.assertEqual(prequential.cutoff(rows, latest), newest)
