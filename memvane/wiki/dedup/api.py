@@ -47,3 +47,43 @@ def review(cwd, *, deadline, local_pairs, revisit=None):
 def recover_published_merges(cwd):
     from memvane.wiki.dedup.wiki_dedup_review import recover_published_merges as implementation
     return implementation(cwd)
+
+
+def opened_directory(path):
+    from memvane.wiki.dedup.sweep_state import opened_directory as implementation
+    return implementation(path)
+
+
+def check_overlay(fd):
+    from memvane.wiki.dedup.sweep_state import check_overlay as implementation
+    return implementation(fd)
+
+
+def init_overlay_state(db):
+    from memvane.wiki.dedup.sweep_state import init_overlay_state as implementation
+    return implementation(db)
+
+
+def reset_overlay_state(db, identity):
+    from memvane.wiki.dedup.sweep_state import reset_overlay_state as implementation
+    return implementation(db, identity)
+
+
+def overlay_value(db, key):
+    from memvane.wiki.dedup.sweep_state import overlay_value as implementation
+    return implementation(db, key)
+
+
+def set_overlay_value(db, key, value):
+    from memvane.wiki.dedup.sweep_state import set_overlay_value as implementation
+    return implementation(db, key, value)
+
+
+def sweep_pending(root):
+    from memvane.wiki.dedup.sweep_state import sweep_pending as implementation
+    return implementation(root)
+
+
+def runnable_sweep(root):
+    from memvane.wiki.dedup.wiki_dedup_review import runnable_sweep as implementation
+    return implementation(root)

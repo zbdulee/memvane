@@ -1651,7 +1651,8 @@ def _has_resumable_publish_held(root: Path, tables: dict, *, skip_paths=None) ->
 
 
 def _has_open_wiki_work(root: Path, *, skip_paths=None) -> bool:
-    """True when 1.x migration, pending lifecycle, capacity holds, publish_held, or open ledger work awaits."""
+    """Check durable work before consulting the disposable sweep marker."""
+    from memvane.wiki.dedup import api as dedup
     from memvane.wiki.pipeline import api as pipeline
     from memvane.wiki.verify import api as verify
     from memvane.wiki.workspace import api as workspace
@@ -1676,8 +1677,10 @@ def _has_open_wiki_work(root: Path, *, skip_paths=None) -> bool:
     # R15-C3: discard recovery wakes compile even when all job queues are empty.
     if ((tables.get('suppressions') or {}).get('byKind') or {}).get('discard_intent', 0) > 0:
         return True
-    return ((bool(((tables.get('verifyJobs') or {}).get('byState') or {}).get('deferred', 0)) or summary.get('recheckPending'))
-            and verify.has_runnable_deferred_reviews(root) is not False) or _has_resumable_publish_held(root, tables, skip_paths=skip_paths)
+    deferred = ((tables.get('verifyJobs') or {}).get('byState') or {}).get('deferred', 0)
+    return (((deferred or summary.get('recheckPending')) and verify.has_runnable_deferred_reviews(root) is not False)
+            or _has_resumable_publish_held(root, tables, skip_paths=skip_paths)
+            or (summary.get('ledger') != 'unreadable' and dedup.runnable_sweep(root)))
 
 
 def _wake_capacity_jobs(decision, proof, owner):

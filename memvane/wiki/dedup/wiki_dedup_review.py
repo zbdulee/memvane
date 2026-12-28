@@ -123,7 +123,15 @@ def _queue_local_pairs(root, wiki, bound, local_pairs, deadline):
     return local_pairs(root, wiki, bound, deadline, accept, enqueue)
 
 
-def review_context(cwd):
+def runnable_sweep(root):
+    from memvane.wiki.dedup.sweep_state import sweep_pending
+    try:
+        return sweep_pending(root) and review_context(str(root), create=False) is not None
+    except (OSError, ValueError, sqlite3.Error):
+        return False
+
+
+def review_context(cwd, *, create=True):
     found = settings.find_project_config(cwd)
     root, config = Path(found['projectRoot']).resolve(), found['config']
     compile_cfg = config.get('compile', {})
@@ -134,11 +142,17 @@ def review_context(cwd):
     bound = workspace.selected(root)
     if bound is None:
         return None
-    wiki = safe_managed_dir(root, config.get('wikiPath', settings_types.WIKI_REL))
+    rel = config.get('wikiPath', settings_types.WIKI_REL)
+    if create:
+        wiki = safe_managed_dir(root, rel)
+    else:
+        wiki = (root / rel).resolve()
+        if not wiki.is_relative_to(root) or not wiki.is_dir():
+            return None
     selected_wiki = next(item['sourceRoot'] for item in bound[0]['collections'] if item['role'] == 'wiki')
     if wiki is None or str(wiki) != selected_wiki:
         return None
-    folder = settings.compile_dir(root, create=True)
+    folder = settings.compile_dir(root, create=create)
     return (root, wiki, folder, bound, compile_cfg) if folder is not None else None
 
 

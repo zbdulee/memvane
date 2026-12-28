@@ -136,7 +136,7 @@ key가 같다는 것은 설치 기록 파일이 그대로라는 뜻이다. 아�
 - `_review_existing_cards`는 `dedupScanPending`일 때만 `request_lifecycle`을 부른다. 벡터 순회는 수명 주기 자식 안에서 돌기 때문이다.
 - 그 밖의 지연(어휘 순회 남음, 판정 대기, 재시도)은 `runtime.api.request('laya-compile', root, start=False, delay=min(delay, 10,800))`만 부른다. wake 종류는 그대로다.
 - `_run_service_lifecycle`은 요청이 없고 상태가 `none`일 때 `_has_pending_dedup` 또는 순회 표시가 있으면 검토만 돌린다. 이 회차는 표시가 켜져 있을 때만 `local_duplicate_pairs`를 넘긴다. 꺼져 있으면 `local_pairs=None`으로 대기 쌍의 판정만 한다. 표시는 기존 파일만 여는 `mode=rw`와 `PRAGMA query_only=ON`으로 읽는다. SQLite는 중단된 쓰기의 journal을 먼저 복구할 수 있다. 파일이 없거나 안전하지 않거나 읽지 못하면 거짓이다.
-- sync 게시가 다른 위키 작업을 찾지 못하면 `wiki/dedup` 공개 API가 같은 표시를 확인한다. sync(8)와 compile(9)이 하위 dedup(6)의 캐시 상태 접근을 공유한다. 평소 디렉터리와 고정된 파일 4개를 검사하고 기존 DB를 한 번 열어 state 기본 키 한 건을 조회한다. lock 대기는 없고 카드·FTS 순회는 없다. 중단 직후 SQLite 복구 비용은 journal 크기에 달렸다. 표시가 있을 때만 검토 설정·선택 경로와 위키 디렉터리를 확인한다. 진행할 수 없으면 표시만으로 깨우지 않는다. 이 확인 자체는 sync를 예약하지 않는다.
+- sync 게시가 다른 위키 작업을 찾지 못하면 `wiki/dedup` 공개 API가 같은 표시를 확인한다. sync(8)와 compile(9)이 하위 dedup(6)의 캐시 상태 접근을 공유한다. 평소 디렉터리와 고정된 파일 4개를 검사하고 기존 DB를 한 번 열어 state 기본 키 한 건을 조회한다. lock 대기는 없고 카드·FTS 순회는 없다. 중단 직후 SQLite 복구 비용은 journal 크기에 달렸다. 원장을 읽을 수 있고 표시가 있을 때만 검토 설정·선택 경로와 위키 디렉터리를 확인한다. 진행할 수 없으면 표시만으로 깨우지 않는다. 이 확인 자체는 sync를 예약하지 않는다.
 - 벡터 조사가 남으면 판정까지 마친 뒤 다음 요청을 먼저 기록하고 이전 요청을 ACK한다. 지연 요청을 기록할 때 처리 중인 revision은 600초를 넘어도 ACK 대상이다. 새 revision이 이미 있으면 그대로 둔다. ACK부터 하면 다음 기록 전 중단 때 마지막 요청을 잃는다.
 
 - `pair_missing`으로 쌍을 닫기 전에 양쪽의 `swept` 완료·해당 상대 기록을 무효화한다. 다른 상대의 기록은 유지한다. 캐시 변경을 먼저 커밋하므로 중단되어도 원장에 쌍이 남는다. 닫는 동작 자체는 순회를 시작하지 않는다.
@@ -238,7 +238,7 @@ key가 같다는 것은 설치 기록 파일이 그대로라는 뜻이다. 아�
 | 부재 쌍 무효화 전·후, 원장 닫기 전 중단 | 대기 쌍 유지, 무효화 재실행 가능 | 다음 compile | 부재 중 0 |
 | 캐시 갱신 중 SIGKILL, hot journal | SQLite가 직전 커밋까지 복구, 시작 표시 유지 | 다음 compile 또는 sync | 복구 0 |
 | 캐시 없음·심볼릭 링크·외부 파일 | 새 파일 생성·대상 변경 없음 | 표시로 깨우지 않음 | 0 |
-| 검토 꺼짐·선택 불가·위키 없음 | 표시 유지 | 표시로 깨우지 않음 | 0 |
+| 검토 꺼짐·선택 불가·위키 없음·원장 읽기 불가 | 표시 유지 | 표시로 깨우지 않음 | 0 |
 | 600초 초과, 벡터 재요청 기록 전 중단 | 기존 요청 미승인 | 다시 잡음 | 저장 판정 추가 0 |
 | 벡터 재요청 기록 뒤 ACK 전·후 중단 | 더 높은 revision 유지 | 지연 만료 후 조사 | 저장 판정 추가 0 |
 | 순회 도중 카드 삭제 | 행을 지움. 원장의 쌍은 `pair_missing`으로 닫힘 | 같음 | 0 |
@@ -305,6 +305,9 @@ key가 같다는 것은 설치 기록 파일이 그대로라는 뜻이다. 아�
 | `overlay`, `refresh` | `matches`, `local_duplicate_pairs`. `matches`는 `wiki_compile.query_wiki_candidates`, `wiki_compile_worker.gather_similar_pages`가 쓴다 |
 | `_review_existing_cards` | `_settle_lifecycle_result`, `_run_service_lifecycle` |
 | `_run_service_lifecycle` | `_pre_worker_lifecycle`, `_run`, `_service_lifecycle` |
+| `sweep_state`의 `opened_directory`, `check_overlay`, `init_overlay_state`, `reset_overlay_state`, `overlay_value`, `set_overlay_value` | 공개 API를 거쳐 `overlay`, `refresh`, `matches`, `local_duplicate_pairs`. 표시 조회는 `sweep_pending`이 사용 |
+| `revisit_missing_pair` | `_review_existing_cards` → `dedup.review` → `run` → `drain_pairs`에서 쌍을 닫기 전 호출 |
+| `review_context` | `run`, `recover_published_merges`, sync의 `runnable_sweep`(디렉터리 생성 안 함) |
 | `sweep_pending` | `_run_service_lifecycle`, sync의 `_after_sync` → `_wake_capacity_jobs` → `_has_open_wiki_work` → dedup API |
 | `record` | `lifecycle_requests.request` ← `workspace.request_lifecycle`. 지연 요청은 `_review_existing_cards`에서만 보냄 |
 | `wiki_dedup_review.run`, `drain_pairs` | `wiki/dedup/api.review`, `run` |
@@ -330,7 +333,8 @@ key가 같다는 것은 설치 기록 파일이 그대로라는 뜻이다. 아�
 | `runtime-host-inventory.json` | `host_inventory._reserve`(시작), `lookup`(결과), `take_failure`(reported) | `host_inventory._read` | 없음 |
 | `cards.sqlite`의 `dedup_cursor` | `local_duplicate_pairs` | `local_duplicate_pairs`, `selected_execution`, `product_sync_worker`(검토 가능할 때) | `local_duplicate_pairs`: 마지막 경로 또는 빈 값 |
 | `cards.sqlite`의 `swept` | `_sweep`, `refresh`·`revisit_missing_pair`(삭제), `overlay`(초기화) | `_sweep`, `_local_duplicate_for` | 없음 |
-| `cards.sqlite`의 `cards`·`search`·`seen`·`state` | `refresh`, `matches`(`status`) | 같은 모듈 | 같은 모양 |
+| `cards.sqlite`의 `cards`·`search`·`seen` | `overlay`, `refresh` | `refresh`, `overlay_paths`, `_sweep` | 같은 모양 |
+| `state`의 identity·메타데이터/본문 커서·검색 상태 | `overlay`, `refresh`, `matches` → `sweep_state` | `refresh` → `overlay_value`, 검색 상태는 시험에서 확인 | `wiki_compile_retrieval`에서 같은 모양으로 씀 |
 | `dedup_pairs` | `queue_dedup_pairs`(어휘·벡터), `finish_dedup_pair`, 판정 체크포인트 | 위 `dedup_queue` 호출부, `product_sync_worker._has_open_wiki_work` | 같은 모양 |
 | 수명 주기 요청·처리 파일 | `lifecycle_requests.record`·`claim`·`ack`·`release` | `pending_state`, `claim` | 같은 모양. `delay`가 붙은 순회용 요청이 있을 수 있음 |
 | `runtime-wakes.sqlite3` | `WakeQueue.offer`, `drain` | `drain`, timer, monitor, UI | 같은 모양 |
@@ -364,6 +368,10 @@ v1.1.18의 `runtime_work.WakeQueue.offer`, `wiki_compile_retrieval.local_duplica
 | `test_busy_queue_defers_instead_of_listing` | 큐 잠금 중 실행 0회, 해제 뒤 1회 |
 | `test_listing_timeout_is_reported_once_and_no_hook_reads_the_cache` | 120초 제한, 시간 초과 알림 1회, 빠른 조회의 큐 접근 0회 |
 | `test_one_event_records_a_failed_listing` | 공개 API가 실패 1건을 넘기는 wake 3개에서 `runtime.bundle` 1줄, 이유와 `failures`. 실제 파일에서 한 번만 가져오는 검사는 runtime 시험이 맡는다 |
+| `test_missing_pair_returns_with_identical_bytes` | 부재 시 판정 0, 같은 내용으로 복귀한 뒤 세 세션 합계 1 |
+| `test_sigkill_during_refresh_recovers_hot_journal` | 자식 SIGKILL 뒤 실제 journal 복구, 200장 완료, 파일 부재·링크·외부 파일은 보존 |
+| `test_sync_recovers_a_lost_sweep_wake_only_while_runnable` | 잠금 실패 뒤 sync에서 제안 1, 선택 불가·원장 읽기 불가·완료 시 0 |
+| `test_expired_claim_keeps_vector_request_before_ack` | 700초 경과 후 지연 요청으로 두 번째 조사 실행 |
 | `test_1200_cards_at_cursor_50_finish_in_24_passes` | v1.1.18 writer가 만든 overlay에서 301·1,200·1,251장 각각 회차 7·24·26, 조사 요청 0, 한 장 변경은 1회 |
 | `test_9567_cards_need_192_sweep_passes`(순수 모형, 조회는 가짜) | 회차 192, 방문 9,567, 두 번 본 카드 0 |
 | `test_queued_pairs_alone_finish_by_the_judge_limit` | 순회가 끝난 상태의 대기 쌍 20개에서 회차 3, 판정 8·8·4, 조사 요청 0 |

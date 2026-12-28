@@ -13,3 +13,5 @@
 - `wiki_dedup_resolve.py` — 백그라운드 검토와 내부 쌍 해결 CLI가 공유하는 병합 로직(`wiki-dedup-resolve`). `merge`는 지울 카드 B를 지우기 전에 B의 `canonicalKey`·`title`·`aliases`를 남길 카드 A의 `aliases`로, B의 `sources`를 A의 `sources`로 옮긴다(`transfer_labels`). A에 이미 있는 이름표와 출처는 다시 넣지 않는다. 옮길 이름표가 A·B가 아닌 다른 카드의 identity 키와 겹치면 `alias_conflict`로 거절한다. A는 UTC `updated` 날짜와 함께 카드 잠금 아래 읽은 바이트를 기대값으로 `publish_card`해 바꾸고, 게시가 `published`가 아니면(`label_transfer_failed`) 또는 A에 frontmatter가 없거나 어느 쪽 frontmatter가 해석되지 않으면 B를 지우지 않고 쌍을 큐에 남긴다. 이전이 끝난 뒤에만 복구 사본과 `audit_events`의 `dedup_deleted` 로그(카드 본문 포함, 30일 또는 2,000행 보존)를 쓰고 B를 보관한다. 그래서 B의 원문이 다시 compile되면 identity 조회가 A로 이어지고 B는 다시 생기지 않는다.
 
 대기 쌍의 한 카드가 사라져 판정 없이 쌍을 닫으면 먼저 양쪽 카드의 완료 표시와 서로를 가리키는 `swept` 행만 지운다. 같은 내용으로 돌아와도 다음 어휘 순회가 다시 비교한다. 다른 후보와 저장된 판정은 유지한다.
+
+`sweep_state.py`는 compile과 sync가 공유하는 `cards.sqlite`의 `state` 표와 캐시 경로 검사를 맡는다. `sweep_pending`은 순회 표시만 확인한다. `runnable_sweep`은 표시가 있을 때 검토 설정과 선택된 위키 경로도 확인한다. 두 조회 모두 파일과 디렉터리를 만들지 않는다.

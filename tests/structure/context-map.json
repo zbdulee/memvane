@@ -1734,6 +1734,11 @@
       "layer": "adapter",
       "pinned": false
     },
+    "memvane/wiki/dedup/sweep_state.py": {
+      "context": "wiki/dedup",
+      "layer": "adapter",
+      "pinned": false
+    },
     "memvane/wiki/dedup/types.py": {
       "context": "wiki/dedup",
       "layer": "domain",
