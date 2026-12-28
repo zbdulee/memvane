@@ -119,7 +119,7 @@ class RenewalFixture(FixtureCase):
             ('memvane.learning.context_learning.project_scope._code_snapshot',{'side_effect':self.snapshot}),
             ('memvane.learning.context_learning.project_scope.code_identity',{'side_effect':self.code}),
             ('memvane.learning.context_learning.inference_identity.code_identity',{'side_effect':self.code}),
-            ('memvane.learning.context_learning.selector_heal.running_adapter',{'side_effect':lambda:self.running/'memvane/learning/context_learning/adapter.py'}),
+            ('memvane.learning.context_learning.bundle_adapter.running_adapter',{'side_effect':lambda:self.running/'memvane/learning/context_learning/adapter.py'}),
             ('memvane.learning.context_learning.selector_heal.official_runtime',{'return_value':(str(self.runtime),str(self.model))}),
             ('memvane.learning.context_learning.selector_heal.pressure',{'return_value':None}),
             ('memvane.learning.context_learning.selector_heal.heal',{'return_value':{'status':'selector_ready'}}),

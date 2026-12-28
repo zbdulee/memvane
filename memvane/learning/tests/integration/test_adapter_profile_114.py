@@ -7,7 +7,7 @@ from unittest import mock
 
 from tests.support.case import FixtureCase
 from memvane.learning import default_enrollment
-from memvane.learning.context_learning import adapter_binding, selector_heal
+from memvane.learning.context_learning import adapter_binding, bundle_adapter, selector_heal
 from memvane.learning.tests.integration.test_settings_profile_113 import SettingsProfile
 
 
@@ -22,7 +22,7 @@ class AdapterProfile(FixtureCase):
         self.settings.chmod(0o644)
 
     def entry(self, *, host='codex', version='1.0.12', present=True, changed=None):
-        current = selector_heal.running_adapter()
+        current = bundle_adapter.running_adapter()
         original_cache = adapter_binding._official_cache
         before = {}
         def seed(root, runtime, model, source):

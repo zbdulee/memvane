@@ -1,6 +1,6 @@
 # 학습 공용 경로와 보정 API
 
-실행 중인 번들의 학습 어댑터는 `bundle_adapter.adapter_path()`에서 찾는다. 호출부는 경로를 해석하는 시점을 정한다. 이 시점은 저장된 `trainerArgv`와 결속 기록을 대조할 때 쓰는 문자열에 영향을 준다. `tests/structure/context-map.json`은 어댑터의 상대 경로를 고정하고 `v1_guard.py`는 경로가 없으면 G1 오류를 낸다.
+실행 중인 번들의 학습 어댑터는 `bundle_adapter.adapter_path()`에서 찾는다. `running_adapter()`는 같은 모듈에서 해석한 경로를 돌려준다. 이 시점은 저장된 `trainerArgv`와 결속 기록을 대조할 때 쓰는 문자열에 영향을 준다. `tests/structure/context-map.json`은 어댑터의 상대 경로를 고정하고 `v1_guard.py`는 경로가 없으면 G1 오류를 낸다.
 
 개발 가드의 명시적 보정은 `memvane.runtime.api`의 보정 창 로드, 자원 판정, 보정 해시를 사용한다. 짧은 검사 제한, 시작 전 거절, 진행 기록 이후의 중단은 기존 가드의 결과 처리 경로를 따른다.
 
@@ -14,7 +14,8 @@ CodeGraphContext의 worktree 경로 지정 호출·import 조회를 소스 검�
 |---|---|---|
 | 학습 상태 검사와 잠금 | `learning_profile`, `learning_queue`, `training_cursor`, `candidate_apply`, `candidate_rollback`, `global_selector`, `global_selector_apply`, `global_selector_read`, `inference_service`, `default_enrollment` | `test_learning_lease_aliases.py` |
 | 개발 가드 보정 | `development_guard.run_job → _run_job`, `_run_job → violation` | `tests/guard/development_guard_test.py`, runtime의 `test_calibration_capability.py` 및 `test_calibration_policy.py` |
-| 추론과 등록 | `inference_service._policy`, `live_select.choose`, `selector_heal.running_adapter`, `shared.inference_argv`, `shared._policy` | `test_adapter_update_119.py`, `test_host_inventory_119.py`, `test_inference_service_119.py`, `test_context_learning_inference_service.py`, `test_context_learning_selector_heal_rebind.py`, `context_learning_inference_argv.py` |
+| 현재 어댑터 경로 | `selector_heal`, `host_self`, `project_scope`, `runtime_activation`, `default_enrollment`, `default_renewal_plan` | host inventory·selector rebind·default enrollment·selector 유지보수·갱신 시험과 `renewal_fixture.py`·`old_bundle_121.py` |
+| 추론과 등록 | `inference_service._policy`, `live_select.choose`, `bundle_adapter.running_adapter`, `shared.inference_argv`, `shared._policy` | `test_adapter_update_119.py`, `test_host_inventory_119.py`, `test_inference_service_119.py`, `test_context_learning_inference_service.py`, `test_context_learning_selector_heal_rebind.py`, `context_learning_inference_argv.py` |
 | 학습 실행 | `local_cycle.VerifiedLayaTrainer.__init__`, `automatic_staging._trainer`, `shared_train.train_due`, `shared_train.observe_trial`, `global_selector._make_trainer`, `context_learning_auto.run`, `context_learning_cli.execute` | `test_context_learning_local_adapter_binding.py`, `test_context_learning_project_worker.py`, 공유 학습 scenario 스크립트, `renewal_fixture.py` 및 이를 사용하는 프로젝트·갱신·출시 이력 테스트 |
 | 구조 검사 | `tests/structure/v1_guard.py`의 `main → inspect` | `static.test.mjs`와 `guard-rules.test.mjs` |
 

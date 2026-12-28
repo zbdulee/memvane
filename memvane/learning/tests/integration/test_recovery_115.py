@@ -9,7 +9,7 @@ from unittest import mock
 from tests.support.case import FixtureCase
 from memvane.learning import default_enrollment, project_learning_setup as setup
 from memvane.learning import project_learning_recovery as recovery
-from memvane.learning.context_learning import learning_profile, selector_heal
+from memvane.learning.context_learning import bundle_adapter, learning_profile, selector_heal
 from memvane.learning.context_learning.shared import _project_key
 from memvane.learning.tests.integration import test_settings_profile_113 as settings_fixture
 
@@ -89,7 +89,7 @@ class Recovery115(FixtureCase):
             if old_profile:
                 anchor = self.home / 'old-cache/memvane/learning/context_learning/adapter.py'
                 anchor.parent.mkdir(mode=0o700, parents=True)
-                anchor.write_bytes(selector_heal.running_adapter().read_bytes())
+                anchor.write_bytes(bundle_adapter.running_adapter().read_bytes())
                 anchor.chmod(0o600)
                 policy = json.loads((root / 'live-selector.json').read_text())
                 policy['trainerArgv'][1] = str(anchor)

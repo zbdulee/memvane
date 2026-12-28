@@ -31,7 +31,7 @@ import unittest
 from unittest import mock
 
 from tests.support.case import FixtureCase, scaled
-from memvane.learning.context_learning import (adapter_binding, host_inventory, host_self,
+from memvane.learning.context_learning import (adapter_binding, bundle_adapter, host_inventory, host_self,
                                                project_scope, selector_heal)
 from memvane.learning.tests.integration import test_adapter_update_119 as base
 
@@ -274,7 +274,7 @@ class HostInventoryCache(FixtureCase):
              lambda: host_inventory._project_host_roots(self.home, self.project)),
         )
         with mock.patch.object(host_inventory, 'PROJECT_LISTING_SECONDS', scaled(1)), \
-                mock.patch.object(selector_heal, 'running_adapter', return_value=self.adapter):
+                mock.patch.object(bundle_adapter, 'running_adapter', return_value=self.adapter):
             for name, error, call in calls:
                 with self.subTest(name):
                     host_inventory._SETTLED.clear()
@@ -290,7 +290,7 @@ class HostInventoryCache(FixtureCase):
         self.adapter.parent.mkdir(parents=True)  # The new cache entry moves the stamp.
         self.adapter.write_text('# synthetic adapter\n')
         self.hosts.mode('codex', 'hang')
-        with mock.patch.object(selector_heal, 'running_adapter', return_value=self.adapter):
+        with mock.patch.object(bundle_adapter, 'running_adapter', return_value=self.adapter):
             self.assertEqual(project_scope._local_installations(self.project),
                              [{'host': 'codex', 'root': str(self.cache_root)}])
             rows, projection = host_self.selection(self.project, host='codex')
@@ -482,7 +482,7 @@ class HostInventoryCache(FixtureCase):
         )
         with mock.patch.object(host_inventory, 'INVENTORY_SECONDS', scaled(1)), \
                 mock.patch.object(host_inventory, 'PROJECT_LISTING_SECONDS', scaled(1)), \
-                mock.patch.object(selector_heal, 'running_adapter', return_value=self.adapter):
+                mock.patch.object(bundle_adapter, 'running_adapter', return_value=self.adapter):
             for refreshing in (True, False):
                 for name, call in calls:
                     with self.subTest(name, refreshing=refreshing):

@@ -31,7 +31,7 @@ import stat
 import subprocess
 import time
 
-from .bundle_adapter import adapter_path
+from . import bundle_adapter
 
 POLICY = 'live-selector.json'
 PREPARE_SECONDS = 120
@@ -39,10 +39,6 @@ PREPARE_SECONDS = 120
 
 class HealRefused(RuntimeError):
     pass
-
-
-def running_adapter():
-    return adapter_path().resolve()
 
 
 def namespace(project, home=None):
@@ -186,7 +182,7 @@ def rebind(state, *, home=None, deadline=None, canonicalize=False):
     """
     from memvane.kernel.atomic_rename import atomic_json
     policy = _policy(state)
-    adapter = running_adapter()
+    adapter = bundle_adapter.running_adapter()
     argv = policy['trainerArgv']
     if not canonicalize and argv[1] != str(adapter) and os.path.lexists(argv[1]):
         # Another host's installed copy of the same adapter (Claude and Codex
@@ -348,8 +344,8 @@ def heal(project, *, home=None, deadline=None, state=None, _lease_fd=None):
     # attestation runs this host's verified adapter (the trainer accepts only
     # its own sibling module). Preparation normalizes the anchor itself.
     argv = policy['trainerArgv']
-    run = (policy if argv[1] == str(running_adapter())
-           else {**policy, 'trainerArgv': [argv[0], str(running_adapter()), argv[2]]})
+    run = (policy if argv[1] == str(bundle_adapter.running_adapter())
+           else {**policy, 'trainerArgv': [argv[0], str(bundle_adapter.running_adapter()), argv[2]]})
     lease = _prepare_lease(home) if _lease_fd is None else _lease_fd
     try:
         reason = pressure(run, state)

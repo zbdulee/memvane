@@ -83,10 +83,15 @@ if _raw:
         hosts = ((host_inventory, '_project_listing', listing),
                  (adapter_binding, '_codex_installed', lambda *a: dict(config['codex'])))
         # A bundle that is a whole copy of the code keeps its real identity: only the host CLIs stand in.
+        try:
+            from memvane.learning.context_learning import bundle_adapter
+        except ImportError:
+            bundle_adapter = None
+        adapter_owner = bundle_adapter if hasattr(bundle_adapter, 'running_adapter') else selector_heal
         content = () if config.get('whole_bundle') else (
             (project_scope, '_code_snapshot', snapshot), (project_scope, 'code_identity', code),
             (inference_identity, 'code_identity', code),
-            (selector_heal, 'running_adapter', lambda: running / 'memvane/learning/context_learning/adapter.py'))
+            (adapter_owner, 'running_adapter', lambda: running / 'memvane/learning/context_learning/adapter.py'))
         for target, name, value in (*hosts, *content):
             mock.patch.object(target, name, value).start()
         if config.get('resource_ready'):
@@ -95,12 +100,10 @@ if _raw:
             for mod in (shared, general_teacher):
                 mock.patch.object(mod, 'resource_report', return_value=dict(ready)).start()
         if not config.get('whole_bundle'):
-            try:
-                from memvane.learning.context_learning import bundle_adapter
-            except ImportError:
-                shared.__file__ = str(running / 'memvane/learning/context_learning/shared.py')
-            else:
+            if bundle_adapter is not None:
                 bundle_adapter.__file__ = str(running / 'memvane/learning/context_learning/bundle_adapter.py')
+            else:
+                shared.__file__ = str(running / 'memvane/learning/context_learning/shared.py')
     _apply(json.loads(_raw))
 '''
 BUNDLE_PATHS = ('memvane', 'entry', 'hooks', 'package.json', '.claude-plugin', '.codex-plugin',
@@ -274,7 +277,7 @@ class EnabledInstall(RenewalFixture):
             ('memvane.learning.context_learning.project_scope._code_snapshot', {'side_effect': self.snapshot}),
             ('memvane.learning.context_learning.project_scope.code_identity', {'side_effect': self.code}),
             ('memvane.learning.context_learning.inference_identity.code_identity', {'side_effect': self.code}),
-            ('memvane.learning.context_learning.selector_heal.running_adapter',
+            ('memvane.learning.context_learning.bundle_adapter.running_adapter',
              {'side_effect': lambda: self.running / 'memvane/learning/context_learning/adapter.py'}),
             ('memvane.learning.context_learning.selector_heal.official_runtime',
              {'return_value': (str(self.runtime_file), str(self.model))}),

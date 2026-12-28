@@ -7,7 +7,7 @@ import unittest
 from unittest import mock
 
 from memvane.learning import selector_maintenance
-from memvane.learning.context_learning import runtime_installer, selector_heal
+from memvane.learning.context_learning import bundle_adapter, runtime_installer, selector_heal
 
 
 class SelectorMaintenance(unittest.TestCase):
@@ -214,7 +214,7 @@ print(json.dumps({'captured': len(captured), 'emitted': emitted, 'released': rel
                 patches.enter_context(mock.patch.object(project_learning_setup, 'proposal_sha256', return_value='synthetic'))
                 patches.enter_context(mock.patch.object(project_learning_setup, 'activate', side_effect=lambda *a, **k: events.append('activate')))
                 patches.enter_context(mock.patch.object(selector_heal, 'official_runtime', return_value=(python, '/model')))
-                patches.enter_context(mock.patch.object(selector_heal, 'running_adapter', return_value=Path('/adapter')))
+                patches.enter_context(mock.patch.object(bundle_adapter, 'running_adapter', return_value=Path('/adapter')))
                 patches.enter_context(mock.patch.object(selector_heal, 'pressure', return_value=None))
                 patches.enter_context(mock.patch.object(selector_heal, 'rebind', return_value=(policy, False)))
                 patches.enter_context(mock.patch.object(selector_heal, 'admitted', return_value=True))

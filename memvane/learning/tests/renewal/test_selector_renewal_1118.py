@@ -163,7 +163,7 @@ class HistoricalCacheRenewal(FixtureCase):
                 patch('memvane.learning.context_learning.host_inventory._project_listing', side_effect=bundle_listing), \
                 patch('memvane.learning.context_learning.adapter_binding._codex_installed',
                       return_value=listing['codex']), \
-                patch.object(selector_heal, 'running_adapter', side_effect=lambda: roots[selected[0]] /
+                patch.object(bundle_adapter, 'running_adapter', side_effect=lambda: roots[selected[0]] /
                              'memvane/learning/context_learning/adapter.py'), \
                 patch.object(bundle_adapter, '__file__', str(roots[order[0]] / 'memvane/learning/context_learning/bundle_adapter.py')), \
                 patch.object(selector_heal, 'official_runtime', return_value=(data['runtime_file'], data['model'])), \

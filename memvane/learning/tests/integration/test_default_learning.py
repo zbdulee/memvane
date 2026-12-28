@@ -69,7 +69,7 @@ class DefaultLearning(unittest.TestCase):
         entry = {'name': 'memvane', 'installed': True, 'enabled': True,
                  'marketplaceName': 'market', 'version': '1.0.7'}
         with mock.patch('pathlib.Path.home', return_value=home), \
-             mock.patch('memvane.learning.context_learning.selector_heal.running_adapter', return_value=adapter), \
+             mock.patch('memvane.learning.context_learning.bundle_adapter.running_adapter', return_value=adapter), \
              mock.patch('memvane.learning.context_learning.host_inventory._project_listing', return_value={'installed': [entry]}) as listing:
             self.assertEqual(project_scope._local_installations(self.project), [{'host': 'codex', 'root': str(root)}])
             listing.return_value = {'installed': [{**entry, 'enabled': False}]}

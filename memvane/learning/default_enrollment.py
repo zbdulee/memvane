@@ -678,7 +678,7 @@ def _verify_stripped(project, path, out, root, row):
 
 
 def _prepare_namespace(root, executable, model):
-    from memvane.learning.context_learning import adapter, selector_heal
+    from memvane.learning.context_learning import adapter, bundle_adapter, selector_heal
     from memvane.learning.context_learning.inference_identity import file_sha
     from memvane.learning.context_learning.runtime_setup import learning_state_base
     root = Path(root)
@@ -702,7 +702,7 @@ def _prepare_namespace(root, executable, model):
         raise ValueError('default_learning_base_changed')
     rows = {
         'live-selector.json': {'schema': 'qmd-live-selector-v1',
-                               'trainerArgv': [executable, str(selector_heal.running_adapter()), model],
+                               'trainerArgv': [executable, str(bundle_adapter.running_adapter()), model],
                                'timeoutSeconds': 30, 'maxRssMib': 4096},
         'active-checkpoint.json': {'schema_version': 1, 'artifact_path': str(base), 'artifact_sha256': file_sha(base),
                                    'cycle_id': 'base', 'model_input_view': adapter.EDIT_INPUT_VIEW},
@@ -752,7 +752,7 @@ def _activate_profile(project, root):
 
 
 def prepare(project, state, install_id, *, lease_fd):
-    from memvane.learning.context_learning import selector_heal
+    from memvane.learning.context_learning import bundle_adapter, selector_heal
     choice = record(project, state, install_id)
     if choice['status'] != 'pending_runtime':
         return choice
@@ -766,7 +766,7 @@ def prepare(project, state, install_id, *, lease_fd):
         return choice
     project = Path(project).resolve(strict=True)
     root = default_namespace(project, install_id)
-    policy = {'trainerArgv': [executable, str(selector_heal.running_adapter()), model], 'maxRssMib': 4096}
+    policy = {'trainerArgv': [executable, str(bundle_adapter.running_adapter()), model], 'maxRssMib': 4096}
     reason = selector_heal.pressure(policy)
     if reason is not None:
         raise selector_heal.HealDeferred(reason)

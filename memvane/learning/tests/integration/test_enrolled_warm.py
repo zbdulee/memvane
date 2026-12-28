@@ -10,7 +10,7 @@ from unittest import mock
 from tests.support.case import FixtureCase
 from memvane.learning import default_enrollment
 from memvane.learning.context_learning import adapter, inference_identity, inference_service
-from memvane.learning.context_learning import live_select, selector_heal
+from memvane.learning.context_learning import bundle_adapter, live_select, selector_heal
 
 
 class EnrolledWarm(FixtureCase):
@@ -30,7 +30,7 @@ class EnrolledWarm(FixtureCase):
             target.chmod(0o600)
         self.state = default_enrollment.default_namespace(self.project, 'fixture')
         self.state.parent.parent.mkdir(mode=0o700, parents=True)
-        self.argv = [sys.executable, str(selector_heal.running_adapter()), str(self.model)]
+        self.argv = [sys.executable, str(bundle_adapter.running_adapter()), str(self.model)]
         self.verified = {'runtime_identity_sha256': 'r' * 64, 'base_model_sha256': 'm' * 64,
                          'adapter_sha256': inference_identity.file_sha(self.argv[1])}
         self.seen = []

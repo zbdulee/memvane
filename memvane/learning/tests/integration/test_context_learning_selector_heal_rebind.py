@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from memvane.learning.context_learning import adapter_binding, selector_heal
+from memvane.learning.context_learning import adapter_binding, bundle_adapter, selector_heal
 
 
 class Fixture(unittest.TestCase):
@@ -39,7 +39,7 @@ class Fixture(unittest.TestCase):
         return json.loads((self.state / selector_heal.POLICY).read_text())
 
     def rebind(self, binding, **kwargs):
-        with patch.object(selector_heal, 'running_adapter', return_value=self.codex), \
+        with patch.object(bundle_adapter, 'running_adapter', return_value=self.codex), \
                 patch.object(adapter_binding, 'inference_argv', side_effect=binding), \
                 patch.object(selector_heal, 'check_scope',
                              side_effect=lambda state, policy, home=None: self.scoped.append(policy)), \
@@ -86,14 +86,14 @@ class RebindTests(Fixture):
         before = (self.state / selector_heal.POLICY).read_bytes()
         def unsupported(argv, adapter, **kw): raise ValueError('unsupported_adapter')
         unavailable = selector_heal.HealDeferred('host_inventory_unavailable')
-        with patch.object(selector_heal, 'running_adapter', return_value=self.codex), \
+        with patch.object(bundle_adapter, 'running_adapter', return_value=self.codex), \
                 patch.object(adapter_binding, 'inference_argv', side_effect=unsupported), \
                 patch.object(selector_heal, '_official', side_effect=unavailable), \
                 self.assertRaises(selector_heal.HealDeferred) as caught:
             selector_heal.rebind(self.state, home=self.state)
         self.assertEqual(str(caught.exception), 'host_inventory_unavailable')
         self.assertEqual((self.state / selector_heal.POLICY).read_bytes(), before)
-        with patch.object(selector_heal, 'running_adapter', return_value=self.codex), \
+        with patch.object(bundle_adapter, 'running_adapter', return_value=self.codex), \
                 patch.object(adapter_binding, 'inference_argv', side_effect=unsupported), \
                 patch.object(selector_heal, '_official', side_effect=ValueError('record_missing')), \
                 self.assertRaisesRegex(selector_heal.HealRefused, 'adapter_not_official'):
@@ -115,7 +115,7 @@ class HealTests(Fixture):
                 attested.append(argv)
             def _prepare(inner, mode, *, cwd): pass
         home = self.state.parent / 'home'; home.mkdir(mode=0o700)
-        with patch.object(selector_heal, 'running_adapter', return_value=self.codex), \
+        with patch.object(bundle_adapter, 'running_adapter', return_value=self.codex), \
                 patch.object(adapter_binding, 'inference_argv',
                              side_effect=lambda argv, adapter, **kw: [argv[0], str(adapter), argv[2]]), \
                 patch.object(selector_heal, 'check_scope', return_value=None), \

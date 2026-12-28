@@ -6,7 +6,7 @@ from pathlib import Path
 import time
 
 from memvane.learning import default_enrollment as enrollment, project_learning_setup as setup
-from memvane.learning.context_learning import host_self, learning_profile as profile, project_scope as scope
+from memvane.learning.context_learning import bundle_adapter, host_self, learning_profile as profile, project_scope as scope
 from memvane.learning.context_learning import selector_heal as heal
 from memvane.learning.context_learning.dataset import read_private_json
 from memvane.learning.context_learning.inference_identity import file_sha
@@ -287,12 +287,12 @@ def plan(project, root, values, *, notes=None):
                             'history_project_claude_ambiguous', 'history_project_codex_ambiguous'):
             raise
         raise ValueError('renewal_execution_changed') from exc
-    if rows[0]['root'] != str(heal.running_adapter().parents[3]):
+    if rows[0]['root'] != str(bundle_adapter.running_adapter().parents[3]):
         raise ValueError('renewal_execution_changed')
     # Current source is proved independently of version and old cache presence.
-    heal._official(heal.running_adapter(), Path.home(), None)
+    heal._official(bundle_adapter.running_adapter(), Path.home(), None)
     policy = deepcopy(values['shared-policy.json'])
-    policy['trainerArgv'][1] = str(heal.running_adapter())
+    policy['trainerArgv'][1] = str(bundle_adapter.running_adapter())
     fresh = scope._binding(project, root, policy, rows, local_only=True, policy_disk=policy)
     current = fresh['installations'][0]
     before, after = version_key(old['version']), version_key(current['version'])
