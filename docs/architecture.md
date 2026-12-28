@@ -345,9 +345,10 @@ edited paths inside the project. For a path outside the project,
 `memvane/wiki/intake/external_edits.py` `notify` finds the other selected
 project with the most specific raw root that contains it, leaves a bounded hint
 (path, content hash, host) in that installation's state and requests that
-project's `laya-sync`. The receiving sync owner proves its own route again and
-compares the hint with the current file and settings, then queues the source for
-compile or, for a deleted file, requests the lifecycle pass. A path with no
+project's `laya-sync`. The receiving sync owner checks its route and
+the current file again. It queues the source when the hint's hash matches the
+current file and compile is allowed, and requests the lifecycle pass when the
+hint and the current state both say deleted. A path with no
 matching root, or with two equally specific ones, is not routed.
 
 ### 5. PostToolUse Wiki Compile Enqueue

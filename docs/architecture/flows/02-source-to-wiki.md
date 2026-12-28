@@ -48,7 +48,7 @@ flowchart TD
   WK -.->|"비동기 실행"| AB
   IB -.-> AB
   AB --> PLG
-  AB -->|"원문별 최신 미해결 이벤트 중 큐에 없는 것"| SQ
+  AB -->|"큐에 없는 최신 미해결 이벤트 중 현재 compile 대상"| SQ
   SQ -.->|"queue claim 후 process_job"| RI
   RI -->|"불일치 또는 route 사라짐"| KP
   KP --> CL
