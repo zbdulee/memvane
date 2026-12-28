@@ -18,7 +18,7 @@ card bodies. Record a run with the
 
 | ID | Check | Evidence |
 |---|---|---|
-| P1 static | Every host manifest, the marketplace entries and `teacher_model_tiers.RELEASE` carry the version of `package.json`, and the plugin source `ref` of `.agents/plugins/marketplace.json` is `v` followed by that version (a test asserts both). The old-bundle compatibility tags are the three previous releases. Document links resolve. When a provider file changed, the known worker/provider SHA pair table holds the previous release. Every external address the product downloads from is pinned and listed (structure tests). The teacher tier table was compared with each host's model documentation (a person records the date). | guard run ids of the manifest and structure tests |
+| P1 static | Every host manifest, the marketplace entries and `teacher_model_tiers.RELEASE` carry the version of `package.json`, and the plugin source `ref` of `.agents/plugins/marketplace.json` is `v` followed by that version (a test asserts both). The old-bundle compatibility tags are the three previous releases. Document links resolve. When the sealed worker or provider adapter changed, the known-pair table holds the worker/provider SHA pair and embedding identity of the previous release. Every external address the product downloads from is pinned and listed (structure tests). The teacher tier table was compared with each host's model documentation (a person records the date). | guard run ids of the manifest and structure tests |
 | P2 focused | The changed domains and what they affect, on Python 3.13 and on `/usr/bin/python3` (3.9). | guard run ids |
 | P5 real model | The resident embedding smoke below. When the learning cycle path changed, also the real-model learning check. A guard refusal or stop is not a pass. | guard run id |
 | P6 independent review | A review of the final patch with no blocking finding. | review document |
@@ -85,17 +85,19 @@ keeps an installed bundle of the same version.
 User-visible changes:
 
 - When the first index of a newly onboarded project is due, it goes ahead of
-  the other due work. After three failed passes in a row without progress it
-  returns to the normal order. One pass is no longer limited to 64 cards,
+  the other due work. After three counted failures it returns to the normal
+  order, and gets its place back when its backlog reaches a new low. One pass is no longer limited to 64 cards,
   and running work is not interrupted. The build status shows the kind and
   count of the work ahead. A project that agreed to diagnostics can read
   why a first index failed through `memvane:logs`.
-- When semantic search did not run or was deferred and the keyword search
-  finds nothing, recall searches once more word by word if time is left.
+- When semantic search did not run or was deferred, recall can retry a
+  keyword search that found nothing word by word within the search deadline.
+  It does not retry when only cards already shown in the session were found.
 - The duplicate check over a large wiki continues where it stopped, skips
-  cards whose content did not change and stops when it is done. The next
-  call for a duplicate verdict that could not be saved is scheduled 600
-  seconds later by default, then at doubled intervals up to 3 hours.
+  cards whose content did not change and stops when it is done. Before
+  each paid duplicate verdict the time of the next try is recorded, 600
+  seconds ahead by default and doubled on each further try up to 3 hours, so
+  a verdict that could not be saved is not asked again at once.
 - The background processes share one result of the host's plugin list, so a
   list command that does not answer is not waited for by each of them.
 - While the project's Git or `skipPaths` policy cannot be read, a waiting
