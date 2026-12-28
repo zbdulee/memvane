@@ -69,9 +69,9 @@ class ProjectAdmission(GlobalWakeFixture):
             self.assertEqual(self.project_once(), 1)
             self.assertIn('run-owned-training', spawn.call_args.args[0])
         fd = runtime.coordination_lock(self.root/shared.FULL_WORKER_LOCK)
-        offer = selector._offer_wake
+        offer = selector.wake.offer
         with patch.object(shared, 'resource_report', side_effect=lambda *a, **kw: observed()), \
-                patch.object(selector, '_offer_wake', side_effect=lambda groot, **options:
+                patch.object(selector.wake, 'offer', side_effect=lambda groot, **options:
                              offer(groot, queue=self.queue)) as scheduled, \
                 patch.object(shared, 'run', side_effect=AssertionError('teacher ran twice')), \
                 patch.object(shared, 'train_due', side_effect=AssertionError('local trainer ran')):

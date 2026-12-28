@@ -913,7 +913,7 @@ test('the real repository: representative changes select exactly the tests that 
   const ui = realPlan(['memvane/ui/lifecycle.py']);
   assert.deepEqual(shape(ui), {
     scope: 'selected',
-    runners: { diagnostics: 2, host: 1, learning: 16, runtime: 2, ui: 12, 'wiki/compile': 6 },
+    runners: { diagnostics: 2, host: 1, learning: 17, runtime: 2, ui: 12, 'wiki/compile': 6 },
     standalone: guards('tests/manual-skills.test.mjs'),
   });
   assert.ok(modulesOf(ui, 'wiki/compile').includes('memvane/wiki/compile/tests/integration/test_discovery_upgrade_install.py'));

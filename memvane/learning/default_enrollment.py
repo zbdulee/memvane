@@ -254,15 +254,16 @@ def profile_kind_readonly(root, project):
 def authorized(project, root):
     """The intent belongs to the currently selected installation."""
     from memvane.journal.api import select_route, verify_selected_route_for_write
+    decision = select_route(str(Path(project).resolve(strict=True)), action='update')
+    return verify_selected_route_for_write(decision)['installId'] == decision['installId'] and bound(decision, project, root)
+
+
+def bound(decision, project, root):
+    """The selected installation's records name this namespace. No write proof: it authorizes nothing."""
     project, root = Path(project).resolve(strict=True), Path(root)
-    decision = select_route(str(project), action='update')
-    proof = verify_selected_route_for_write(decision)
-    install_id = decision['installId']
-    if proof['installId'] != install_id:
-        return False
-    state = Path(decision['journalPath']).parent
+    install_id, state = decision['installId'], Path(decision['journalPath']).parent
     if root != default_namespace(project, install_id):
-        return proof.get('stateFormat') == 2 and selected_namespace(project, state, install_id) == root
+        return decision.get('stateFormat') == 2 and selected_namespace(project, state, install_id) == root
     expected = _intent(project, root, install_id)
     return read_private_json(state / NAME) == expected and read_private_json(root / BINDING) == expected
 

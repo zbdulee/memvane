@@ -238,13 +238,12 @@ L2 후속 ── L3
 
 ### 전역 Selector 일정의 남은 경계
 
-- **현재 동작.** 전역 Selector는 미정산 갱신 namespace를 `global_inventory_unverified`로 제외하고 나머지를 학습하며, 제외한 pass도 다음 scan 만기를 남긴다. 다른 프로젝트의 배치가 학습을 마쳐도 미정산 namespace의 적용 저널이 열려 있으면 `apply_deferred`로 활성 모델 적용을 미루고, 갱신이 정산되면 기여자와 후보를 다시 확인한 뒤 적용 여부를 정한다. 세 경계가 남아 있다.
-  - 더 새 버전이 갱신을 소유해 정산이 계속 안 되고 다른 학습 대상도 없으면, 3시간마다 학습 없는 빈 pass가 반복된다(유료 호출·trainer는 0).
-  - 판정이 없는 sweep 대상 namespace가 미게시 버전이거나 Codex 목록이 낡았으면 timer tick마다 만기를 현재 시각으로 당긴다(`global_selector_sweep.py`).
-  - 미정산 namespace의 열린 job이 계정 만기를 잡으면 다른 namespace의 다음 scan이 최대 하루 늦어질 수 있다.
-- **범위.** 갱신 진행 근거에 scan 유지를 묶고, 판정 없는 sweep 대상과 열린 job의 만기 계산을 고친다. 혼합 job·journal 상태(I24)의 전용 회귀 시험을 더하고, 시스템 Python 3.9의 J20 부하성 실패 지점(admission 단정 시점의 trainer 사유, 첫 process-group 표본)을 계측한다. [전역 Selector 상태표](dev/progress-1.1.18-global-selector.md)
+- **현재 동작.** 전역 Selector는 미정산 갱신 namespace를 `global_inventory_unverified`로 제외하고 나머지를 학습한다. 외부 변화가 없으면 timer tick은 같은 pass를 다시 열지 않는다.
+  - 정산되지 않는 갱신만 남으면 학습 없는 점검은 하루에 한 번만 열린다(`RENEWAL_HOLD_SECONDS`, 유료 호출·trainer 0). 새 gold는 다음 tick에 보류를 푼다. 보류 중 갱신이 정산되면 그 프로젝트의 gold를 확인하는 pass를 바로 열고, I/O·잠금으로 inventory를 읽지 못한 pass는 60초부터 두 배로 재시도한다. 이 두 경우는 하루 한 번에 들지 않는다. 한 pass 안에서 갱신 대기로 바뀌었다가 정산되는 경합(S38)은 저널과 scan을 60초부터 두 배로 재시도한다. 알려진 한계이며, 매 pass 되풀이되면 하루 한 번을 넘는다.
+  - 미정산 namespace의 열린 job과 저널은 다른 namespace의 scan을 가리지 않는다. 그 저널이 열려 있는 동안 다른 배치는 학습을 마치고 `trained`로 적용 차례를 기다린다. 확정된 전환은 그 저널의 기여자를 다시 확인한 pass만 마무리한다.
+- **범위.** 갱신 진행 근거에 scan 유지를 묶고, 판정 없는 sweep 대상과 열린 job의 만기 계산을 고친다. 혼합 job·journal 상태(I24)의 전용 회귀 시험을 더하고, 시스템 Python 3.9의 J20 부하성 실패 지점(admission 단정 시점의 trainer 사유, 첫 process-group 표본)을 계측한다. [설계](dev/progress-1.1.19-global-selector.md)
 - **의존.** 없음. **크기.** M. **불변.** 확인.
-- **합격.** 정산되지 않는 갱신에서 빈 pass가 반복되지 않고, timer tick이 판정 없는 만기를 당기지 않으며, 다른 namespace의 scan 지연이 만기 계산상 0이다. I24가 회귀 시험으로 남는다.
+- **합격.** 정산되지 않는 갱신에서 학습 없는 pass가 하루 최대 한 번이고(정산을 확인하는 pass, 읽기 장애 재시도, 알려진 한계인 S38 경합은 제외), timer tick이 판정 없는 만기를 당기지 않으며, 다른 namespace의 scan 지연이 만기 계산상 0이다. I24가 회귀 시험으로 남는다.
 
 ### 출시 smoke AGED 도구 보강
 
