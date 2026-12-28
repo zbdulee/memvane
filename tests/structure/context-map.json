@@ -1689,11 +1689,6 @@
       "layer": "adapter",
       "pinned": false
     },
-    "memvane/wiki/compile/wiki_compile_defaults.py": {
-      "context": "wiki/compile",
-      "layer": "adapter",
-      "pinned": false
-    },
     "memvane/wiki/compile/wiki_compile_retrieval.py": {
       "context": "wiki/compile",
       "layer": "adapter",
@@ -1805,11 +1800,6 @@
       "pinned": false
     },
     "memvane/wiki/engines/extractors/lib.py": {
-      "context": "wiki/engines",
-      "layer": "adapter",
-      "pinned": false
-    },
-    "memvane/wiki/engines/qa_model_budget.py": {
       "context": "wiki/engines",
       "layer": "adapter",
       "pinned": false
