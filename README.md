@@ -114,6 +114,8 @@ codex plugin marketplace upgrade memvane-marketplace
 codex plugin add memvane@memvane-marketplace
 ```
 
+`codex plugin add memvane@memvane-marketplace`를 실행하면 이전에 비활성화한 MemVane도 다시 활성화됩니다.
+
 `git checkout v<버전> failed`가 나오면 그 출시 태그가 아직 게시되지 않은
 것이니 잠시 뒤 다시 실행하세요. `/plugins`에서 설치본을 확인하고 새 실행
 코드의 훅 신뢰를 다시 검토하세요.

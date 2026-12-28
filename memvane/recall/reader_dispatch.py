@@ -364,8 +364,10 @@ def _unsearched_fallback(store, pin, queries, lexical, shaped, excluded, query_v
 
     ``status`` is ``lexical_only`` or a ``deferred_*`` status; a completed or
     partial search keeps the lexical lists. A spent deadline skips the retry,
-    and a retry that runs out of time keeps the empty lists, so a deferred
-    recall answers empty as it would without the retry.
+    and a retry that hits a search deadline keeps the empty lists. If the
+    hook deadline expires, the caller serves an empty result for
+    ``deferred_deadline`` and refuses the other statuses with
+    ``reader_snapshot_deadline``.
     """
     from memvane.store.types import BlobStoreError
     if (query_vector is None or not status.startswith(('lexical_only', 'deferred_'))
