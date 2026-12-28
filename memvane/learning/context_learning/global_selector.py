@@ -709,8 +709,6 @@ def _diagnose_schedule(groot, schedule, *, phase, outcome, reason=None, **fields
          nextCheckAtEpoch=schedule.get('nextCheckAtEpoch'), inputDigest=schedule.get('inputDigest'), **fields)
 
 
-
-
 def project_selector_status(proj_state, config, project_root, *, home=None):
     """Read-only selector eligibility matching Recall (``selection_read`` + ``active_for_project``)."""
     return read_mod.project_selector_status(global_root(home, create=False), proj_state, config, project_root)

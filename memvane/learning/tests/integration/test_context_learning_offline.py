@@ -58,6 +58,12 @@ def _check(root):
  a3=dict(a,r3=assignment('train','task3','doc3','family3'))
  assert build_manifest(root,'abstained',a3,dict(revisions,doc3=digest('gamma evidence')))['excluded']['abstained']==1
  assert load_manifest(root,'stale')==stale
+ # Saved deletion records stay in force: no new capture, no revoked manifest.
+ with sqlite3.connect(root/'learning.sqlite3') as db:
+  db.execute('INSERT INTO tombstones VALUES (?)',(s1['request_id'],))
+  db.execute("UPDATE manifests SET revoked=1 WHERE version_id='stale'")
+ assert capture(s1,enabled=True,state_dir=root)=='deleted_case'
+ bad(lambda:load_manifest(root,'stale'))
  # Same exact query or document content cannot cross splits under new IDs.
  for name in ('query-copy','content-copy'):
   isolated=root/name;isolated.mkdir(mode=0o700)
