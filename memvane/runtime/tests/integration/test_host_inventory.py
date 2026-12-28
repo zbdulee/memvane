@@ -239,3 +239,58 @@ class Inventory(FixtureCase):
                         with patch.object(host_inventory, '_locked', side_effect=AssertionError('lost local backoff')):
                             host.background_installed()
                         self.assertEqual(self.calls() - before, 1)
+
+    def install(self, name):
+        root = self.home / ('.' + name) / 'plugins'
+        root = root / 'memvane' if name == 'hermes' else root / 'cache/market/memvane/1.1.18'
+        (root / 'entry').mkdir(parents=True)
+        (root / 'entry/run.py').touch()
+        manifest = '{"name":"memvane","version":"1.1.18"}'
+        (root / 'plugin.json').write_text(manifest)
+        if name != 'hermes':
+            meta = root / ('.' + name + '-plugin')
+            meta.mkdir()
+            (meta / 'plugin.json').write_text(manifest)
+            (root / 'package.json').write_text(manifest)
+        return root
+
+    def enable_codex(self):
+        self.answer.write_text(json.dumps({'installed': [
+            dict(name='memvane', marketplaceName='market', installed=True, enabled=True, version='1.1.18')]}))
+
+    def test_cached_roots_match_the_installation_layout(self):
+        for name in ('codex', 'claude', 'hermes'):
+            root = self.install(name)
+            self.answer.write_text('{"installed":[]}')
+            self.records.unlink(missing_ok=True)
+            if name == 'codex':
+                self.enable_codex()
+            elif name == 'claude':
+                row = dict(id='memvane@market', version='1.1.18', enabled=True, installPath=str(root))
+                self.records.write_text(json.dumps({'plugins': {row['id']: [row]}}))
+                cli = self.bin / 'claude'
+                cli.write_text("#!/bin/sh\necho '" + json.dumps([row]) + "'\n")
+                cli.chmod(0o700)
+            else:
+                (self.home / '.hermes/config.yaml').write_text('plugins:\n  enabled:\n    - memvane\n')
+            with self.subTest(host=name):
+                before = self.calls()
+                for mode in (0o700, 0o750, 0o755):
+                    root.chmod(mode)
+                    self.assertEqual(host.background_installed(), root)
+                    host._BACKGROUND_INVENTORY.clear()  # Read the shared answer as a new worker.
+                    self.assertEqual(host.background_installed(), root)
+                self.assertEqual(self.calls() - before, 1)
+                root.chmod(0o775)
+                self.assertIsNone(host.background_installed())
+                self.assertEqual(self.calls() - before, 2)
+                self.assertIsNone(host.background_absent_seconds())
+            if name != 'hermes':
+                with self.subTest(mismatch=name):
+                    root.chmod(0o755)
+                    self.cache.unlink(missing_ok=True)
+                    host._BACKGROUND_INVENTORY.clear()
+                    self.assertEqual(host.background_installed(), root)
+                    (root / 'plugin.json').write_text('{"name":"memvane","version":"1.1.17"}')
+                    self.assertIsNone(host.background_installed())
+                    self.assertIsNone(host.background_absent_seconds())

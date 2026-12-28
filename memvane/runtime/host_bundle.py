@@ -324,8 +324,10 @@ def _inventory(home=None):
                 item = _candidate(codex, row.get('marketplaceName'), row.get('version'), 'codex')
                 if item:
                     found.append(item)
+                else:
+                    certain = False  # An enabled but unverified copy is not proof of removal.
         if not found:
-            certain = _codex_config_off(codex)
+            certain = certain and _codex_config_off(codex)
     except (OSError, ValueError, KeyError, TypeError, UnicodeError, subprocess.TimeoutExpired):
         return None, False
     try:
@@ -495,10 +497,16 @@ def _valid_root(root):
         path = Path(root)
         if not path.is_absolute() or path.resolve(strict=True) != path or not _under_host_root(path):
             return False
+        _safe_node(path, directory=True)
         _safe_node(path / 'entry', directory=True)
         _safe_node(path / 'entry' / 'run.py', directory=False)
         manifest = _read_json(path / 'plugin.json', limit=65536)
-        key = version_key(manifest.get('version'))
+        version = manifest.get('version')
+        if path.name != version:
+            hermes = Path(os.environ.get('HERMES_HOME') or Path.home() / '.hermes')
+            if path != hermes.resolve() / 'plugins' / 'memvane':
+                return False
+        key = version_key(version)
         return bool(manifest.get('name') == 'memvane' and key and key[0] == 1)
     except (OSError, RuntimeError, ValueError, AttributeError, TypeError):
         return False
