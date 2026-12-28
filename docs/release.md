@@ -72,7 +72,8 @@ the release commit, then push the tag on it, with nothing in between.
   identity (Selector receipts, learning authority) no longer matches.
 
 A default branch commit without a tag change makes Codex clone the tagged tree
-again. The installed bytes stay the same.
+again. An install that already holds the tagged tree keeps the same bytes. One
+installed from the default branch since that tag goes back to the tagged code.
 
 The Claude marketplace entry is `./`, the marketplace clone itself, and has no
 such pin. A new install or a reinstall between releases takes the default
