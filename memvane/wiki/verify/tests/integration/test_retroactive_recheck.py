@@ -349,6 +349,20 @@ print(json.dumps({{'source': worker.__file__, 'row': result, 'boundaryCalls': bo
         self.assertNotEqual(transition['firstJobId'], old_id)
         self.assertEqual(verify.verify_transition_counts(self.root)['retroactive'], {'fail→verified': 1})
 
+    def test_retroactive_inventory_counts_skipped_source_as_ineligible(self):
+        self._publish_released_inconclusive([{'sourcePath': SOURCE_REL, 'quote': 'Durable claim'}])
+        config = {**self.config(), 'settingsModel': 'minimal', 'skipPaths': [SOURCE_REL]}
+        original_rows = self.rows()
+        with mock.patch('memvane.runtime.api.provider_run') as paid:
+            self.run_verify(config=config)
+            plan = pipeline.pipeline_summary(self.root)['recheckPlan']
+            self.assertEqual(plan['excluded'], {'card_ineligible': 1})
+            self.assertEqual((plan['eligible'], plan['regularMax'], plan['retryMax']), (0, 0, 0))
+            self.run_verify(config=config)
+            paid.assert_not_called()
+        self.assertEqual(self.rows(), original_rows)
+        self.assert_status('generated')
+
     def test_retroactive_inventory_rechecks_quote_io_once_before_publication(self):
         from memvane.wiki.verify import verification_stamp
 

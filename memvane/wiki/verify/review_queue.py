@@ -693,7 +693,7 @@ def _inventory(root, config, store, selected_route, blocked, current):
     excluded = Counter(current.get('excluded', {}))
     proposals = current.get('proposals', [])
     retry = []
-    skip = _skip_paths_of(config, selected_route)
+    skip = _skip_paths_of(root, config, selected_route)
     all_saved = store.suppression_rows(VERIFY_VERDICT_KIND)
     pending = current.get('retry')
     if pending is None:
