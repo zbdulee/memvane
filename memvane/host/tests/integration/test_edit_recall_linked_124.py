@@ -46,6 +46,11 @@ class LinkedCase(HostInstallCase):
     def setUp(self):
         super().setUp()
         self.wakes = Wakes().install(self)
+        # A loaded host can take longer than the real limit to start git.
+        # The timeout test runs the hook in a child process, which keeps the real limit.
+        patcher = mock.patch.object(edit_recall, 'CHECKOUT_PROOF_SECONDS', 60.0)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def worktree(self, name='wt', branch=None):
         linked = self.fixture.linked_worktree(name, branch or name + '-branch')
