@@ -248,7 +248,7 @@ lexical 결과만 쓴다.
 | query UTF-8 / 결과 limit | 4,096 bytes / 1–100 |
 | path prefixes / excluded paths | 32 / 256 |
 | 검색 deadline | 기본 2초, 최대 30초 |
-| exact/hybrid float work | 기본 4,000,000, 명시적인 양의 정수 |
+| exact float work | 기본 4,000,000, 명시적인 양의 정수 |
 | pin / handle registry | 128 / 4,096; handle 초과 시 가장 오래된 발급 기록 제거 |
 | pin·세대 전체 검증 deadline / SQL busy | 30초 / 2초 |
 

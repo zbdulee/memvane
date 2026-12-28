@@ -16,3 +16,9 @@ CodeGraphContext의 worktree 경로로 호출 및 import 관계를 조회하고,
 `compile_jobs`의 스키마와 일반 게시·검색의 데이터 형식은 유지한다. `wiki_init`는 폴더 이동 문서에 별도 수동 실행 경로로 명시되어 있고, 학습 installer의 동명 rollback은 학습 트리에 속한다.
 
 레거시 키 여섯 개는 파일에 있을 때 미지 키와 같은 처리 결과를 낸다. 설정 파일은 읽힐 때 수정되지 않는다. Dashboard API의 `rawKeys`에는 설정 파일의 키가 들어가고, 편집 가능 필드는 이름·제외 경로·진단으로 제한된다. 미지 키처럼 최소 설정 검증을 통과하지 않으므로 대시보드에서 편집할 수 없다. stdin 정규화 명령은 정규화된 여섯 값을 출력하므로 기본값과 정규화 코드를 보존한다.
+
+## 리뷰 확인 범위
+
+`provision-index-runtime`이 쓰는 `provision_new`는 손상된 활성 포인터를 대체하고, 다음 복사 전에 잠금 아래 중단된 staging 디렉터리를 정리한다. provider fixture는 합성 Node·모델로 두 동작을 각각 검증한다. FTS 중단 시험은 제품의 mapped writer로 head와 rowid map을 함께 쓰고, resident 해제 시험은 소켓 부재와 owner lock 해제를 함께 기다린다.
+
+`_check_expected`의 제품 호출부는 `_seal` 한 곳이다. `_seal`의 유일한 호출부인 `provision_new`는 모델 digest를 넘긴다. 과거 rollback 세대의 physical seal 판독은 유지한다. `qa_budget_initialize`, `qa_budget_status`, `reserve_qa_budget`은 QA 원장의 한도·손상·동시 예약을 검증하는 `test_qa_model_call_budget`이 사용한다. 실제 provider 예약은 `runtime_admission.provider_popen`에서 `reserve_from_env`를 직접 부른다.

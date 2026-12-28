@@ -129,14 +129,6 @@ def member_acc(cards, sources=(), card_sources=()):
     return dict(acc, sources=source)
 
 
-def members_value(text):
-    members = v.parse_canonical(text)
-    v.exact(members, _ACC_KEYS + ('sources',))
-    _acc_checked({k: members[k] for k in _ACC_KEYS})
-    _acc_checked(members['sources'])
-    return members
-
-
 def members_digest(members):
     """The card side's ``member_digest``."""
     return acc_digest('member', {k: members[k] for k in _ACC_KEYS})

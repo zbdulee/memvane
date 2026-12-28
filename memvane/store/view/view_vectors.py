@@ -1,4 +1,4 @@
-"""Sealed vector coverage and pinned exact/hybrid lanes for candidate generations.
+"""Sealed vector coverage and pinned exact search for candidate generations.
 
 A generation is either lexical-only or holds one immutable reference row per
 eligible member to the shared complete chunk/embedding sets of one sealed
@@ -231,7 +231,7 @@ def query_list(value):
 
 
 def options(limit, work, seconds, prefixes, exclusions, cards=None):
-    """Public exact/hybrid bounds, validated before any pin or SQL use."""
+    """Public exact-search bounds, validated before any pin or SQL use."""
     card_pairs(cards, 'vector_filter_invalid')
     if type(limit) is not int or not 1 <= limit <= MAX_LIMIT:
         v.fail('vector_limit_invalid')
