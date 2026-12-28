@@ -81,7 +81,9 @@ resident service가 기록하고 `install.api.project_cleanup_status`가 읽는�
 - `.codex-plugin/plugin.json` — Codex plugin metadata
 - `.claude-plugin/marketplace.json` — Claude marketplace entry
 - `.agents/plugins/marketplace.json` — Codex marketplace entry
-- `tests/plugin-manifest.test.mjs` — 위 매니페스트와 `teacher_model_tiers.RELEASE`의 버전이 `package.json`과 같은지 단정한다
+- `tests/plugin-manifest.test.mjs` — 위 매니페스트와 `teacher_model_tiers.RELEASE`의 버전이 `package.json`과 같은지, Codex marketplace plugin source의 `ref`가 `v<version>`인지 단정한다
+
+`.agents/plugins/marketplace.json`의 plugin source는 `ref`로 출시 태그를 가리킨다. 릴리스 커밋이 버전과 함께 `ref`를 올리고, 그 커밋을 머지한 직후 같은 커밋에 태그를 push한다. 머지와 태그 push 사이에는 태그가 없어 Codex의 새 설치와 갱신이 실패하고 기존 설치본은 그대로 남는다. 같은 버전 재출시의 태그 이동은 설치본을 스스로 바꾸지 않는다. 절차와 Claude entry의 차이는 [release.md](../../release.md#codex-release-tag)를 따른다.
 
 제품이 받는 외부 바이트는 변하지 않는 주소와 해시로 고정한다. 주소 목록과 다운로드 호출은 `tests/structure/static.test.mjs`가 단정한다.
 

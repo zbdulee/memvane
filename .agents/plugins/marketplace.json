@@ -12,7 +12,8 @@
       "category": "Productivity",
       "source": {
         "source": "url",
-        "url": "https://github.com/zbdulee/memvane"
+        "url": "https://github.com/zbdulee/memvane",
+        "ref": "v1.1.18"
       },
       "policy": {
         "installation": "AVAILABLE",

@@ -18,7 +18,7 @@ card bodies. Record a run with the
 
 | ID | Check | Evidence |
 |---|---|---|
-| P1 static | Every host manifest, the marketplace entries and `teacher_model_tiers.RELEASE` carry the version of `package.json` (a test asserts it). The old-bundle compatibility tags are the three previous releases. Document links resolve. When a provider file changed, the known worker/provider SHA pair table holds the previous release. Every external address the product downloads from is pinned and listed (structure tests). The teacher tier table was compared with each host's model documentation (a person records the date). | guard run ids of the manifest and structure tests |
+| P1 static | Every host manifest, the marketplace entries and `teacher_model_tiers.RELEASE` carry the version of `package.json`, and the plugin source `ref` of `.agents/plugins/marketplace.json` is `v` followed by that version (a test asserts both). The old-bundle compatibility tags are the three previous releases. Document links resolve. When a provider file changed, the known worker/provider SHA pair table holds the previous release. Every external address the product downloads from is pinned and listed (structure tests). The teacher tier table was compared with each host's model documentation (a person records the date). | guard run ids of the manifest and structure tests |
 | P2 focused | The changed domains and what they affect, on Python 3.13 and on `/usr/bin/python3` (3.9). | guard run ids |
 | P5 real model | The resident embedding smoke below. When the learning cycle path changed, also the real-model learning check. A guard refusal or stop is not a pass. | guard run id |
 | P6 independent review | A review of the final patch with no blocking finding. | review document |
@@ -48,6 +48,36 @@ still runs the previous release ([Q1 RS-AGED](#q1-rs-aged) step 1), and the
 update follows. None of these steps waits for CI. The update unit is the
 whole account: the Codex plugin is not per project, and the per-user resident
 runs the highest installed version.
+
+### Codex release tag
+
+The plugin source of `.agents/plugins/marketplace.json` names the release tag
+in `ref`, so Codex installs the tagged tree and not the default branch head.
+The release commit bumps `ref` together with the version. The order is: merge
+the release commit, then push the tag on it, with nothing in between.
+
+- Between the merge and the tag push the default branch names a tag that does
+  not exist. `codex plugin marketplace upgrade` and `codex plugin add` fail
+  there with `git checkout v<version> failed`. An installed bundle stays as it
+  is, and a new install is not possible until the tag exists.
+- After the tag is pushed, update each Codex install with the upgrade followed
+  by `codex plugin add memvane@memvane-marketplace`. The upgrade alone answers
+  `already up to date` when the install already read the release commit
+  inside the window; `plugin add` clones the `ref` again.
+- A same-version re-release moves the tag. Codex clones the `ref` again only
+  on `plugin add`, or when an upgrade (Codex also upgrades at startup) finds a
+  new head on the default branch. Moving the tag alone changes no install, so
+  run `plugin add` on every install to check. The new bytes carry the same
+  version number: the code identity changes, and what is bound to the old
+  identity (Selector receipts, learning authority) no longer matches.
+
+A default branch commit without a tag change makes Codex clone the tagged tree
+again. The installed bytes stay the same.
+
+The Claude marketplace entry is `./`, the marketplace clone itself, and has no
+such pin. A new install or a reinstall between releases takes the default
+branch head under the last release's version number. `claude plugin update`
+keeps an installed bundle of the same version.
 
 ### 1.1.18 release note
 
@@ -188,8 +218,8 @@ account that holds the disk images and their mount points) and `NAME` (the
 fixture image name). `AGED` is the private record directory on the
 operator's machine and `NEW` the commit of the release under test. `PREV` is
 the commit of the bundle the fixture's install got at preparation: the
-marketplace serves its default branch, so between releases that is the
-branch head at install time, and its `plugin.json` version is the last
+Claude marketplace entry serves the default branch, so between releases that
+is the branch head at install time, and its `plugin.json` version is the last
 release's.
 
 `aged-volume` reads each volume as `attached` (hdiutil lists that image at
