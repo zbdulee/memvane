@@ -746,7 +746,6 @@ def _current_member(root, config, entry, blocked):
 
 def _publish_current_plan(root, config, store, plan_id, proposals, excluded, blocked):
     from memvane.wiki.workspace import api as workspace
-
     with workspace.card_write_lock(root), workspace.mutation_lock(root):
         still_current = []
         for proposal in proposals:
@@ -760,16 +759,17 @@ def _publish_current_plan(root, config, store, plan_id, proposals, excluded, blo
 
 
 def prepare_plan(root, config, store, selected_route, blocked):
-    """Publish the immutable estimate, then claim only still-current members of its inventory."""
+    """Publish once, then materialize current members; recheck policy before queuing extraction."""
     from memvane.wiki.workspace import api as workspace
-
     root = Path(root).resolve()
     current = json.loads(store.meta_get(VERIFY_RETRO_PLAN_KEY) or '{}')
-    skip = _skip_paths_of(root, config, selected_route)
-    if isinstance(skip, dict) and skip['ignoreCase'] is None:
-        # Leave unpublished inventories and published members for a natural pass.
-        return None
-    if current.get('state') != 'published':
+    entries = store.suppression_rows(VERIFY_RECHECK_KIND) if current.get('state') == 'published' else None
+    if entries is None or any(row['payload'].get('state') == 'plan_regenerate'
+                              and row['payload'].get('planId') == current['planId'] for row in entries.values()):
+        skip = _skip_paths_of(root, config, selected_route)
+        if isinstance(skip, dict) and skip['ignoreCase'] is None:
+            return None
+    if entries is None:
         plan_id = current.get('planId') or uuid.uuid4().hex
         if current.get('state') == 'rechecking':
             proposals, excluded = current['proposals'], Counter(current['excluded'])
@@ -785,10 +785,10 @@ def prepare_plan(root, config, store, selected_route, blocked):
                     'planId': plan_id, 'proposals': proposals, 'excluded': excluded, 'retry': retry,
                 }))
                 return True
-        # Rule 1: recover a concurrently published inventory under the same project key.
         _publish_current_plan(root, config, store, plan_id, proposals, excluded, blocked)
         current = json.loads(store.meta_get(VERIFY_RETRO_PLAN_KEY))
-    for target, row in store.suppression_rows(VERIFY_RECHECK_KIND).items():
+        entries = store.suppression_rows(VERIFY_RECHECK_KIND)
+    for target, row in entries.items():
         entry = row['payload']
         if entry.get('planId') != current['planId'] or entry.get('state') not in ('plan_review', 'plan_regenerate'):
             continue
