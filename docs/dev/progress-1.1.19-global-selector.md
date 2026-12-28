@@ -1,6 +1,6 @@
 # 1.1.19 전역 Selector 일정·admission·즉시 학습 설계
 
-대상은 [ROADMAP](../ROADMAP.md) 1.1.19의 「전역 Selector 일정의 남은 경계」, 「자원 admission과 전역 Selector」, 「전역 Selector 즉시 학습」이다. 커밋 1(일정 경계)은 이 브랜치에 구현되어 있고, 커밋 2(admission)와 3(즉시 학습)은 설계만 있다. 파일:줄과 「현재 코드」는 커밋 1을 넣기 전의 `8d444069` 기준이며 `global_selector*.py`는 `memvane/learning/context_learning/`에 있다.
+대상은 전역 Selector 일정의 남은 경계와 [ROADMAP](../ROADMAP.md) 1.1.20의 「자원 admission과 전역 Selector」, 「전역 Selector 즉시 학습」이다. 커밋 1(일정 경계)은 이 브랜치에 구현되어 있고, 커밋 2(admission)와 3(즉시 학습)은 설계만 있다. 파일:줄과 「현재 코드」는 커밋 1을 넣기 전의 `8d444069` 기준이며 `global_selector*.py`는 `memvane/learning/context_learning/`에 있다.
 
 근거 표기: **재현**은 합성 fixture에서 현재 코드를 실행해 관측한 값, **시제품**은 저장소 밖 복사본에 이 설계를 구현해 관측한 값(커밋 1의 칸은 회귀 시험이 같은 값을 단정한다), **코드**는 읽고 판정한 값, **기대**는 아직 실행하지 않은 값이다. 재현에는 가짜 trainer와 주입 시계를 쓴다. 실제 학습·모델 로드·유료 호출은 없다.
 
