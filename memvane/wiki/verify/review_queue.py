@@ -549,11 +549,26 @@ def has_runnable_deferred_reviews(root, config=None):
         state = lambda job, publish: auto_resume_state(root, config, job, publish)
         with pipeline.open_pipeline(root, readonly=True) as store:
             return store.has_legacy_deferred_reviews() or (_verify_enabled(config) and (
-                store.has_recheck_plan_work()
+                _runnable_recheck_plan(root, config, store)
                 or any(store.environment_review_payloads(context_for, exclude_offered=True))
                 or any(store.auto_deferred_reviews(context_for, state, exclude_offered=True))))
     except (OSError, ValueError, sqlite3.Error):
         return None
+
+
+def _runnable_recheck_plan(root, config, store):
+    if not store.has_recheck_plan_work():
+        return False
+    current = json.loads(store.meta_get(VERIFY_RETRO_PLAN_KEY) or '{}')
+    if current.get('state') == 'published':
+        return True
+    from memvane.journal import api as journal
+
+    root = Path(root).resolve()
+    decision = journal.select_route(str(root), action='compile', linked=False)
+    selected_route = (decision, None) if decision.get('state') == 'candidate' else None
+    skip = _skip_paths_of(root, config, selected_route)
+    return not (isinstance(skip, dict) and skip['ignoreCase'] is None)
 
 
 def remember_deferred_review_offer(root):
@@ -687,13 +702,12 @@ def v1_pending_verify_count(project_root) -> int:
 
 # -- one-time retrofit inventory ---------------------------------------------------------------
 
-def _inventory(root, config, store, selected_route, blocked, current):
+def _inventory(root, config, store, skip, blocked, current):
     from memvane.wiki.verify.verdict_proof import _proposal
 
     excluded = Counter(current.get('excluded', {}))
     proposals = current.get('proposals', [])
     retry = []
-    skip = _skip_paths_of(root, config, selected_route)
     all_saved = store.suppression_rows(VERIFY_VERDICT_KIND)
     pending = current.get('retry')
     if pending is None:
@@ -752,6 +766,10 @@ def prepare_plan(root, config, store, selected_route, blocked):
     root = Path(root).resolve()
     current = json.loads(store.meta_get(VERIFY_RETRO_PLAN_KEY) or '{}')
     if current.get('state') != 'published':
+        skip = _skip_paths_of(root, config, selected_route)
+        if isinstance(skip, dict) and skip['ignoreCase'] is None:
+            # No runnable plan work until a later pass can observe the policy.
+            return False
         plan_id = current.get('planId') or uuid.uuid4().hex
         if current.get('state') == 'rechecking':
             proposals, excluded = current['proposals'], Counter(current['excluded'])
@@ -760,7 +778,7 @@ def prepare_plan(root, config, store, selected_route, blocked):
             if current.get('retry'):
                 # Rule 1: a crash cannot create another source I/O confirmation attempt.
                 store.meta_set(VERIFY_RETRO_PLAN_KEY, json.dumps({**current, 'state': 'rechecking'}))
-            proposals, excluded, retry = _inventory(root, config, store, selected_route, blocked, current)
+            proposals, excluded, retry = _inventory(root, config, store, skip, blocked, current)
             if retry:
                 # Rule 1: the inventory and its single next-pass confirmation survive restart.
                 store.meta_set(VERIFY_RETRO_PLAN_KEY, json.dumps({

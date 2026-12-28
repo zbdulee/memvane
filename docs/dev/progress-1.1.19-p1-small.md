@@ -4,8 +4,21 @@ Store의 세대별 적격 카드 목록은 기존 조회 경로에서 읽는다.
 
 소급 검수 계획은 프로젝트 루트와 선택 경로의 `skipPaths`로 원문을 확인한다. 제외 원문이 있는 카드는 `card_ineligible`로 집계한다. 게시한 계획은 입력이 바뀌어도 다시 만들지 않는다. 제외 카드에 계획 항목, 검수 행, 재생성 작업을 만들지 않으므로 다음 회차에도 계획에서 발생하는 유료 호출은 0건이다.
 
+## 소급 검수 계획과 Git 정책 조회
+
+| 계획 상태 | Git 정책 조회 성공 | 이번 회차 조회 실패 | 계속 조회 실패 |
+|---|---|---|---|
+| 첫 계획 | 전체 대상을 확인해 한 번 게시한다. 원문 I/O 재확인이 필요하면 준비 상태를 저장한다. | 원장과 큐를 유지한다. 다음 자연 회차에서 조회한다. | 자연 회차에서만 다시 조회하며 자체 wake를 만들지 않는다. |
+| 이미 게시 | 고정 목록에서 기존 검수와 재생성을 재개한다. | 같은 고정 목록을 읽고 기존 작업의 실행 전 검사를 적용한다. | 같은 고정 목록을 읽고 기존 작업의 실행 전 검사를 적용한다. |
+| 준비 후 미게시 (`retry`, `rechecking`) | 기록한 한 번의 원문 I/O 재확인을 재개한다. 이미 시작한 재확인은 다시 시작하지 않고 `source_io`로 집계해 게시한다. | 준비 상태와 `planId`를 유지한다. 다음 자연 회차에서 조회한다. | 준비 상태를 유지하고 자체 wake를 만들지 않는다. |
+
+계획 조회·준비·게시의 유료 호출은 모든 칸에서 0건이다. 게시 뒤의 기존 소비 단계만 계획 항목을 큐에 넣는다. `skipPaths`가 없거나 Git 프로젝트가 아니면 기존 정책으로 진행한다.
+
+`retry` 저장 전에 중단되면 다음 자연 회차에서 목록을 만든다. `retry` 저장 뒤에는 같은 식별자로 재개한다. 목록·집계·게시 표지와 감사 행은 한 트랜잭션으로 기록한다. 게시 뒤 큐 삽입과 항목 정산은 같은 트랜잭션이다. 현재 writer와 v1.1.18 writer가 남긴 게시 표지는 같은 값으로 읽는다. 정책 조회 실패는 카드 이력, `st_dev`, 같은 초에 저장한 같은 바이트와 무관하게 미게시 상태를 유지한다. 조회가 가능하면 기존 카드와 원문 증명을 다시 적용한다.
+
 ## CGC 영향
 
 - 제품과 시험에서 적격 카드 카운터의 호출은 0곳이다. 기존 FTS 델타 시험은 충돌 시 롤백, corpus 조회 횟수, 종료 전후 FTS와 seal의 원자성을 검증한다. 검색과 세대 롤백 시험도 각각 벡터 예산과 세대·원문·벡터 복원을 검증한다.
-- 제품의 `verify.api.run`은 검수 worker를 거쳐 `prepare_plan`에서 `_inventory`를 호출한다. `_skip_paths_of`의 다른 제품 호출처 `reload_payloads`는 루트를 전달한다. 시험은 compile의 `test_compile_loop_110.py`에서 `_inventory`를 직접 호출하고 verify의 `test_retroactive_recheck.py`에서 worker 진입점의 집계와 후속 회차를 확인한다.
-- 위키 pipeline의 `publish_plan`이 계획과 집계를 저장하고 `public_plan`과 `prepare_plan`이 이를 읽는다. 이 경로의 원장 형식은 그대로 사용한다.
+- 제품의 `wiki_verify_worker.run` 한 곳이 `prepare_plan`을 호출하고, `prepare_plan` 한 곳이 `_inventory`를 호출한다. 정책 조회를 보류하면 `False`를 돌려주므로 이 호출 결과로 `remaining`을 올리지 않는다. `selected_execution._startup_wiki_work`와 `product_sync_worker._has_open_wiki_work`도 `has_runnable_deferred_reviews`를 통해 조회할 수 없는 미게시 계획을 실행 가능 작업에서 뺀다. `_skip_paths_of`는 `reload_payloads`에서도 쓴다.
+- 시험은 `test_compile_loop_110.py`에서 `_inventory`를 직접 호출하고 `test_retroactive_recheck.py`에서 worker와 실행 가능 판정을 확인한다. 다른 실행 가능 판정 시험은 `test_automatic_recheck.py`, `test_verify_repair_regressions.py`, `test_sync_publish_held_wake.py`에 있다.
+- 현재와 v1.1.18의 `prepare_plan`이 준비·재확인 표지를 쓰고, pipeline의 `publish_plan`이 게시 표지·집계·항목·감사 행을 쓴다. `prepare_plan`, `has_recheck_plan_work`, `public_plan`, `consume_plan_entry`가 표지를 읽는다. `pipeline_summary`는 `public_plan`과 `has_recheck_plan_work` 결과를 표시와 sync 판정에 전달한다.

@@ -393,6 +393,56 @@ print(json.dumps({{'source': worker.__file__, 'row': result, 'boundaryCalls': bo
                 self.assertEqual(self._transitions(), [])
                 self.assert_status('verified' if recovery else 'generated')
 
+    def test_unreadable_git_policy_leaves_the_retroactive_plan_for_a_natural_pass(self):
+        from memvane.kernel.paths import GitUnavailable
+        from memvane.wiki.pipeline.types import VERIFY_RETRO_PLAN_KEY
+        from memvane.wiki.verify import verification_stamp
+
+        self._publish_released_inconclusive([{'sourcePath': SOURCE_REL, 'quote': 'Durable claim'}])
+        config = {**self.config(), 'settingsModel': 'minimal', 'skipPaths': ['unrelated/']}
+        (self.root / '.git').mkdir()
+        original_rows = self.rows()
+        counts = []
+        provider = self._review_provider(iter((PASS,)), counts)
+
+        with mock.patch('memvane.wiki.workspace.api.selected', return_value=None), \
+                mock.patch('memvane.runtime.api.provider_run', side_effect=provider), \
+                mock.patch('memvane.kernel.paths.run_git') as git:
+            git.side_effect = GitUnavailable('git_call_failed')
+            for _ in range(2):
+                self.assertEqual(self.run_verify(config=config)['remaining'], 0)
+                with pipeline.open_pipeline(self.root, readonly=True) as store:
+                    self.assertIsNone(store.meta_get(VERIFY_RETRO_PLAN_KEY))
+                self.assertFalse(verify.has_runnable_deferred_reviews(self.root, config))
+            self.assertEqual((self.rows(), counts), (original_rows, []))
+
+            git.side_effect = None
+            git.return_value = SimpleNamespace(returncode=0, stdout=b'false\n', stderr=b'')
+            self.assertTrue(verify.has_runnable_deferred_reviews(self.root, config))
+            with mock.patch.object(verification_stamp, '_snapshots', return_value=({}, 'source_io')):
+                self.assertEqual(self.run_verify(config=config)['remaining'], 1)
+            with pipeline.open_pipeline(self.root, readonly=True) as store:
+                prepared = store.meta_get(VERIFY_RETRO_PLAN_KEY)
+            self.assertTrue(json.loads(prepared)['retry'])
+
+            git.side_effect = GitUnavailable('git_call_failed')
+            self.assertEqual(self.run_verify(config=config)['remaining'], 0)
+            self.assertFalse(verify.has_runnable_deferred_reviews(self.root, config))
+            with pipeline.open_pipeline(self.root, readonly=True) as store:
+                self.assertEqual(store.meta_get(VERIFY_RETRO_PLAN_KEY), prepared)
+            self.assertEqual((self.rows(), counts), (original_rows, []))
+
+            git.side_effect = None
+            self.run_verify(config=config)
+            plan = pipeline.pipeline_summary(self.root)['recheckPlan']
+            git.side_effect = GitUnavailable('git_call_failed')
+            self.run_verify(config=config)
+            self.assertEqual(pipeline.pipeline_summary(self.root)['recheckPlan'], plan)
+        self.assertEqual((plan['planId'], plan['eligible'], counts), (json.loads(prepared)['planId'], 1, ['pass']))
+        self.assertEqual(sum(row.get('event') == 'wiki.verify.retroactive.plan'
+                             for row in pipeline.log_rows(self.root, 'verify_log')), 1)
+        self.assert_status('verified')
+
     def test_retroactive_quote_io_recheck_interrupted_mid_pass_is_not_reopened(self):
         from memvane.wiki.verify import verification_stamp
 
