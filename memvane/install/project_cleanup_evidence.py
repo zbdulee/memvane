@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import sys
 import time
 
 from memvane.install.project_cleanup_files import (
@@ -29,6 +30,27 @@ def path_value(value):
     return path
 
 
+def inode_lookup():
+    """macOS opens a file by its number; Linux has no unprivileged equivalent."""
+    return sys.platform == 'darwin'
+
+
+def _relocated(volume, inode):
+    """True while the directory is still on ``volume`` under any name (Trash included).
+
+    Only ``ENOENT`` proves that it is gone. Every other error reaches the caller,
+    which keeps the index as ``project_unobservable``.
+    """
+    if not inode_lookup():
+        return False
+    try:
+        found = os.stat(f'/.vol/{volume}/{inode}', follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    require(found.st_ino == inode, 'project_unobservable')
+    return stat.S_ISDIR(found.st_mode)
+
+
 def project_absence(project, identity, *, parent=None, census=False):
     try:
         with directory(project.parent) as fd:
@@ -41,6 +63,8 @@ def project_absence(project, identity, *, parent=None, census=False):
             require(observed[0] == identity[0] and
                     (parent is None or parent == observed) and same_directory(fd, project.parent),
                     'project_parent_changed')
+            if _relocated(observed[0], identity[1]):
+                return None, 'project_relocated'
             if census:
                 # Catch a rename within this still-mounted parent. An incomplete
                 # census cannot certify that the recorded inode is gone.
@@ -216,7 +240,7 @@ def reference_targets(rows, row, proof, *, completed):
                      completed(entry['stateRoot'], project, inode=entry['inode']))), 'other_install')
     for target, identity in known.items():
         _parent, present = project_absence(path_value(target), identity)
-        if present == 'project_returned':
+        if present in ('project_returned', 'project_relocated'):
             raise LinkedCheckoutReturned('linked_checkout')
         require(present is None, 'linked_checkout')
     return targets

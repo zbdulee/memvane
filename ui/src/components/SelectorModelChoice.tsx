@@ -13,7 +13,7 @@ function modelLabel(model: SelectorModel): string {
   if (model.exactRate === null && model.microF1 === null) return `${name} · 점수 없음`;
   const source = model.scoreKind === 'evaluation' ? '검증' : '운영';
   const count = model.cases === null ? '' : ` ${formatCount(model.cases)}건`;
-  return `${name} · ${source}${count} · 정확 ${score(model.exactRate)} · F1 ${score(model.microF1)}`;
+  return `${name} · ${source}${count} · 정확 일치 ${score(model.exactRate)} · F1 ${score(model.microF1)}`;
 }
 
 export function SelectorModelChoice({installId, checkpoint, onApplied}: {
@@ -45,14 +45,14 @@ export function SelectorModelChoice({installId, checkpoint, onApplied}: {
     if (selected === undefined || selected === active || selected.available === false || models.revision === null) return;
     const current = active === undefined ? safeText(models.activeId ?? '—') : modelLabel(active);
     const confirmed = window.confirm(
-      `이 프로젝트의 Selector 모델을 변경하시겠습니까?\n\n현재 모델\n${current}\n\n선택한 모델\n${modelLabel(selected)}`,
+      `이 프로젝트의 Selector 모델을 변경할까요?\n\n현재 모델\n${current}\n\n선택한 모델\n${modelLabel(selected)}`,
     );
     if (!confirmed) return;
     setSaving(true);
     setMessage(null);
     selectSelectorModel(installId, id, models.revision).then(
       () => { setMessage('선택한 모델을 적용했습니다.'); onApplied(); },
-      () => { setMessage('모델 변경이 완료되지 않았습니다. 현재 목록을 다시 확인했습니다.'); },
+      () => { setMessage('모델 변경을 완료하지 못했습니다. 현재 목록을 다시 불러옵니다.'); },
     ).finally(() => {
       setSaving(false);
       setVersion(previous => previous + 1);

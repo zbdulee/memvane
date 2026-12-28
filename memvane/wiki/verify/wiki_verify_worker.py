@@ -1431,8 +1431,8 @@ def _process_claimed_review(root, config, compile_cfg, vcfg, store, token, row, 
     if exhausted or engine_missing:
         log_verdict(log_path, {**base_record(row['payload']), 'result': 'skipped',
                                'reason': 'requeue_exhausted', 'lastFailure': reason})
-        replacement = engine_missing and row['payload'].get('kind') == 'replace'
-        state, reason, processed = 'deferred' if replacement else 'dropped', 'requeue_exhausted', True
+        held = engine_missing and (row['payload'].get('kind') == 'replace' or row['payload'].get('_reviewRecovery'))
+        state, reason, processed = 'deferred' if held else 'dropped', 'requeue_exhausted', True
     return state, reason, processed, retry
 
 

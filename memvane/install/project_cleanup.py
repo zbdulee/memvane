@@ -31,8 +31,8 @@ GAP = 60
 SKEW = 60
 RECORD_DIR = 'project-cleanup'
 WAITING = ('first_missing', 'grace_period')
-RESET = ('project_returned', 'project_replaced', 'project_moved', 'project_parent_changed',
-         'project_unobservable', 'clock_unproved', 'install_identity_changed', 'registry_changed')
+RESET = ('project_returned', 'project_replaced', 'project_moved', 'project_relocated',
+         'project_parent_changed', 'project_unobservable', 'clock_unproved', 'install_identity_changed', 'registry_changed')
 BUSY = ('busy', 'install_busy', 'initial_build_busy', 'reader_lifetime_busy')
 FAILURES = (OSError, ValueError, RuntimeError, sqlite3.Error, TypeError, KeyError, AttributeError)
 KNOWN = (*WAITING, *RESET, 'busy', 'other_install', 'linked_checkout', 'live_build',
@@ -220,6 +220,20 @@ def _reason(error):
     return code if code in KNOWN else 'evidence_incomplete'
 
 
+def _reobserve_move(record):
+    """Whether this pass observes a recorded move again, from a fresh proof.
+
+    ``project_moved`` comes from the parent-folder census, which cannot follow the
+    folder further. The inode lookup can, so it also settles those older records.
+    A record with staged files keeps the proof that its rollback needs.
+    """
+    moved = record['reason'] == 'project_relocated' or (
+        record['reason'] == 'project_moved' and evidence.inode_lookup())
+    if moved and record['transaction'] is None:
+        record.update(proof=None, parent=None, clock=None)
+    return moved
+
+
 def _critical(key):
     return key.startswith(('store.sqlite', 'journal.sqlite'))
 
@@ -255,13 +269,18 @@ def _retired_predecessor(base, state, project, *, inode=None, route_sha=None):
         return False
 
 
-def retired_project_route(project, install_id, route_sha):
-    """Allow only the exact returned project's old route to be replaced by setup."""
+def retired_project_route(project, install_id, route_sha, recorded_root):
+    """Allow only the exact project's old route to be replaced by setup.
+
+    ``recorded_root`` is the root its pointers name: ``project`` itself, or the
+    folder's earlier path. The receipt must name the same root, and the folder at
+    ``project`` must be the inode that receipt proved.
+    """
     try:
         require(_hex(install_id, INSTALL_ID) and _hex(route_sha, DIGEST))
         base = _base()
         with directory(project) as fd:
-            return _retired_predecessor(base, base / 'installs' / install_id, str(project),
+            return _retired_predecessor(base, base / 'installs' / install_id, recorded_root,
                                         inode=os.fstat(fd).st_ino, route_sha=route_sha)
     except FAILURES:
         return False
@@ -385,8 +404,8 @@ class Maintenance:
                 require(row['status'] != 'conflict', 'other_install')
                 require(row['status'] != 'detached' or row['reason'] in ('missing', 'root_moved'),
                         'registry_changed')
-                require(record['reason'] not in ('registry_changed', 'project_replaced',
-                                                 'install_identity_changed', 'project_moved'),
+                require(_reobserve_move(record) or record['reason'] not in (
+                    'registry_changed', 'project_replaced', 'install_identity_changed', 'project_moved'),
                         record['reason'])
                 now = self.clock()
                 with directory(state, private=True) as fd:

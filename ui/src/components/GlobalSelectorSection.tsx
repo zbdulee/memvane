@@ -8,6 +8,7 @@ import type {
 import {formatClock, formatCount, safeText} from '../text';
 import {globalSelectorJobStatus, globalSelectorRetryDetail, globalSelectorRetryLabel} from '../globalSelectorRetry';
 import {Badge, type Tone} from './Badge';
+import {SectionHead} from './SectionHead';
 
 const DEFAULT_POLICY: GlobalSelectorPolicy = {
   minFreshGold: 1,
@@ -29,7 +30,7 @@ const CYCLE_STATUS_LABEL: Record<string, string> = {
 const PHASE_LABEL: Record<string, string> = {
   intent: '전환 준비',
   prepared: '로드 검증 완료',
-  pointer_committed: '포인터 교체 중',
+  pointer_committed: '모델 교체 중',
   rolling_back: '기존 모델 복원 중',
   activated: '활성화 완료',
   rejected: '미적용',
@@ -72,12 +73,12 @@ function phaseText(phase: string): string {
 
 function statusFromWake(wake: WakeQueueItem, runText: string): StatusView {
   if (wake.state === 'running') {
-    return {tone: 'green', label: '전역 학습 실행 중', detail: runText};
+    return {tone: 'muted', label: '전역 학습 실행 중', detail: runText};
   }
   if (wake.state === 'deferred_for_resources') {
     return {tone: 'amber', label: '자원 부족으로 보류', detail: runText};
   }
-  return {tone: 'blue', label: '점검 예약됨', detail: runText};
+  return {tone: 'muted', label: '점검 예약됨', detail: runText};
 }
 
 const IDLE: StatusView = {tone: 'muted', label: '유휴 대기', detail: '새 정답 사례가 쌓이면 점검을 예약합니다.'};
@@ -96,7 +97,7 @@ function statusFromState(state: GlobalSelectorState | null | undefined, wakesObs
             detail: globalSelectorRetryDetail(current.retryAt, safeText(current.cycleId), formatClock)};
   }
   if (['queued', 'trained'].includes(current.status)) {
-    return {tone: 'blue', label: '점검 예약됨', detail: safeText(current.cycleId)};
+    return {tone: 'muted', label: '점검 예약됨', detail: safeText(current.cycleId)};
   }
   return IDLE;
 }
@@ -119,7 +120,7 @@ function globalStatus(
   if (wake?.state === 'running') return statusFromWake(wake, runText ?? '진행 중');
   const pending = state?.pending ?? null;
   if (pending !== null) {
-    return {tone: 'blue', label: '모델 전환 진행 중', detail: `${safeText(pending.cycle_id)} · ${phaseText(pending.phase)}`};
+    return {tone: 'muted', label: '모델 전환 진행 중', detail: `${safeText(pending.cycle_id)} · ${phaseText(pending.phase)}`};
   }
   if (wake !== null) return statusForScheduledWake(state, wake, runText);
   return statusFromState(state, wakesObserved);
@@ -131,14 +132,14 @@ function ActiveModelSummary({active, projectCheckpoint}: {
 }) {
   if (active === null) {
     const fallback = projectCheckpoint && projectCheckpoint !== 'base'
-      ? `프로젝트 포인터(${safeText(projectCheckpoint)}) 사용`
+      ? `프로젝트에 지정된 모델(${safeText(projectCheckpoint)}) 사용`
       : '기본 모델 사용 중';
     return (
       <div class="kpi-box">
         <div class="kpi-label"><span>활성 전역 모델</span></div>
         <div class="kpi-value">없음</div>
         <div class="kpi-foot">
-          <span>{fallback} · 첫 전역 학습이 로드 검증을 통과하면 즉시 전환됩니다.</span>
+          <span>{fallback} · 첫 전역 학습 모델이 로드 검증을 통과하면 바로 그 모델로 바뀝니다.</span>
         </div>
       </div>
     );
@@ -252,15 +253,15 @@ export function GlobalSelectorCard(props: {
   const cycles = state?.recentCycles ?? [];
   return (
     <section class="card" aria-label="전역 Selector">
-      <div class="card-header">
-        <div>
-          <div class="card-title">전역 Selector (계정 공용 모델)</div>
-          <p class="card-sub">
-            로컬 계정의 기본 등록 프로젝트가 하나의 활성 Selector 모델을 공유합니다. 새 정답 사례가 {formatCount(policy.minFreshGold)}건
-            이상이면 {formatCheckInterval(policy.checkIntervalSeconds)} 간격으로 유휴·자원 상태를 확인해 학습하고 로드 검증 뒤 즉시 교체합니다.
+      <SectionHead title="전역 Selector (계정 공용 모델)" help={(
+        <>
+          <p>
+            이 로컬 계정에서 기본 방식으로 등록한 프로젝트는 활성 Selector 모델 하나를 함께 씁니다. 새 정답 사례가 {formatCount(policy.minFreshGold)}건
+            이상이면 {formatCheckInterval(policy.checkIntervalSeconds)} 간격으로 유휴 상태와 자원 여유를 확인해 학습하고 로드 검증을 통과한 모델로 바로 바꿉니다.
           </p>
-        </div>
-      </div>
+          <p>프로젝트별 편집 사례 수집 내역과 Teacher 라벨링 현황은 사이드바에서 프로젝트를 선택하면 확인할 수 있습니다.</p>
+        </>
+      )} />
       <div class="selector-training-status">
         <Badge tone={status.tone}>{status.label}</Badge>
         {status.detail === null ? null : <span class="card-sub">{status.detail}</span>}
@@ -272,9 +273,6 @@ export function GlobalSelectorCard(props: {
         <ScheduleSummaryBox schedule={schedule} />
       </div>
       <RecentGlobalCycles cycles={cycles} />
-      <p class="card-sub">
-        프로젝트별 편집 사례 수집 내역과 Teacher 라벨링 현황은 사이드바에서 프로젝트를 선택하면 확인할 수 있습니다.
-      </p>
     </section>
   );
 }
@@ -287,7 +285,7 @@ function BannerActiveMeta({active, projectCheckpoint}: {
     return (
       <div class="kpi-foot">
         <span>활성 모델 <strong>없음 (기본 모델 사용 중)</strong></span>
-        {projectCheckpoint ? <span>프로젝트 포인터 <span class="mono">{safeText(projectCheckpoint)}</span></span> : null}
+        {projectCheckpoint ? <span>프로젝트에 지정된 모델 <span class="mono">{safeText(projectCheckpoint)}</span></span> : null}
       </div>
     );
   }
@@ -306,15 +304,15 @@ function BannerActiveMeta({active, projectCheckpoint}: {
 const SELECTOR_REASON_TEXT: Record<string, string> = {
   profile_settings_changed: '프로젝트 설정이 승인된 학습 프로필과 달라 Recall에서 Selector를 사용하지 않습니다.',
   selector_disabled: '프로젝트 학습 프로필이 비활성 상태입니다.',
-  no_namespace: '이 프로젝트의 학습 네임스페이스가 아직 준비되지 않았습니다.',
+  no_namespace: '이 프로젝트의 학습 공간이 아직 준비되지 않았습니다.',
   unreadable: '프로젝트 학습 상태를 읽지 못했습니다.',
-  global_selector_opted_out: '프로젝트 설정(globalSelector: false)으로 전역 Selector 사용이 해제되었습니다.',
-  global_model_incompatible: '전역 모델의 입력 뷰 또는 기반 모델이 이 프로젝트와 달라 프로젝트 포인터를 사용합니다.',
-  renewal_reapproval_required: '학습 승인과 수락 프로필이 서로 맞지 않아 전역 Selector 학습에서 제외되었습니다.',
+  global_selector_opted_out: '프로젝트 설정(globalSelector: false)에 따라 전역 Selector를 사용하지 않습니다.',
+  global_model_incompatible: '전역 모델의 입력 구성이나 기반 모델이 이 프로젝트와 달라 프로젝트에 지정된 모델을 사용합니다.',
+  renewal_reapproval_required: '학습 승인 내용과 수락한 프로필이 서로 맞지 않아 전역 Selector 학습에서 빠졌습니다.',
 };
 
 export function selectorReasonLabel(reason: string | null | undefined): string {
-  if (!reason) return '현재 Recall에서 Selector를 사용하지 않고 기본 순위로 응답합니다.';
+  if (!reason) return '현재 Recall은 Selector를 쓰지 않고 기본 순위로 응답합니다.';
   return SELECTOR_REASON_TEXT[reason] ?? `사유 코드: ${safeText(reason)}`;
 }
 
@@ -351,14 +349,14 @@ export function ProjectGlobalSelectorBanner(props: {
   return (
     <div class="global-selector-banner" aria-label="적용 중인 전역 Selector 모델">
       <div class="selector-training-status">
-        <Badge tone="blue">계정 전역 Selector 사용</Badge>
+        <Badge tone="muted">계정 전역 Selector 사용</Badge>
         <Badge tone={status.tone}>{status.label}</Badge>
         {status.detail === null ? null : <span class="card-sub">{status.detail}</span>}
       </div>
       <BannerActiveMeta active={state?.active ?? null} projectCheckpoint={projectCheckpoint} />
       <div class="kpi-foot">
         <span>
-          정책: 새 정답 {formatCount(policy.minFreshGold)}건 이상 · {formatCheckInterval(policy.checkIntervalSeconds)} 간격 유휴 점검 · Recall 시 이 프로젝트의 카드만 후보로 사용
+          정책: 새 정답 {formatCount(policy.minFreshGold)}건 이상 · {formatCheckInterval(policy.checkIntervalSeconds)} 간격으로 유휴 상태 점검 · Recall은 이 프로젝트의 카드만 후보로 사용
         </span>
       </div>
     </div>

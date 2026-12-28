@@ -14,7 +14,7 @@ import time
 import uuid
 
 from memvane.wiki.pipeline.decisions import _paid_job_prefix, _write_progress, insert_generation
-from memvane.wiki.pipeline.review_recovery import _owns_paid_claim
+from memvane.wiki.pipeline.review_recovery import _owns_paid_claim, consume_environment_wait
 from memvane.wiki.pipeline.types import CAPACITY_ANSWER_KIND, PAID_ATTEMPT_KIND, PipelineError, SOURCE_ENQUEUED_NS
 
 QUEUES = {'source': 'compile_jobs', 'verify': 'verify_jobs'}
@@ -76,6 +76,16 @@ def _return_source_job(cur, original, payload, position_ns, now):
                 (_dumps(payload), position_ns, now, *values, original['job_id']))
 
 
+def _bind_review(cur, payload, job_id, now, first_review):
+    from memvane.wiki.pipeline.review_reload import bind_first_review
+
+    if first_review:
+        # Rule 1: approval and initial-review authority must bind in the enqueue transaction.
+        bind_first_review(cur, payload, job_id, now)
+    # Rule 1: every inserted review spends the wait it answers, after the binding has read it.
+    consume_environment_wait(cur, payload, now)
+
+
 def _require_checkpoint_claim(cur, claim):
     if claim is not None:
         job_id, token = claim
@@ -86,7 +96,7 @@ def _require_checkpoint_claim(cur, claim):
 class JobQueueMixin:
     def _insert_job(self, cur, queue: str, payload: dict, created_ns: int, *, pending_blob=None,
                     reason: str | None = None, enqueued_ns: int | None = None,
-                    stamp_enqueue_time: bool = True) -> str:
+                    stamp_enqueue_time: bool = True, first_review: bool = False) -> str:
         names, values = _columns(queue, payload)
         if queue == 'source' and stamp_enqueue_time:
             payload = {**payload, SOURCE_ENQUEUED_NS: created_ns if enqueued_ns is None else enqueued_ns}
@@ -103,6 +113,8 @@ class JobQueueMixin:
             (job_id, *values, *([pending_blob] if extra else []), _dumps(payload), 'queued', reason,
              created_ns, created_ns),
         )
+        if queue == 'verify':
+            _bind_review(cur, payload, job_id, created_ns, first_review)
         return job_id
 
     def queued_jobs(self, queue: str, *, states: tuple[str, ...] = ('queued',)) -> list[dict]:

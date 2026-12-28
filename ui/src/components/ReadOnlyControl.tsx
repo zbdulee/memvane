@@ -9,8 +9,8 @@ interface Props {
 }
 
 function lockLabel(reason: ReadOnlyReason | null): string | null {
-  if (reason === 'dev_checkout') return '개발 체크아웃에서 실행 중이라 쓰기 제어가 잠겨 있습니다.';
-  if (reason === 'cli_flag') return '--read-only 모드로 시작되어 읽기 전용이 강제됩니다.';
+  if (reason === 'dev_checkout') return '개발 체크아웃에서 실행 중이라 변경 기능이 잠겨 있습니다.';
+  if (reason === 'cli_flag') return '--read-only 모드로 시작해 읽기 전용으로만 동작합니다.';
   return null;
 }
 
@@ -41,7 +41,7 @@ export function ReadOnlyControl({readOnlyReason}: Props) {
       {confirmStop ? (
         <ActionConfirmModal
           title="대시보드 서버 종료"
-          description="로컬 대시보드 웹 서버를 종료합니다. 백그라운드 색인·학습 워커는 영향을 받지 않습니다."
+          description="로컬 대시보드 웹 서버를 종료합니다. 백그라운드 색인·학습 워커에는 영향이 없습니다."
           confirmLabel="서버 종료"
           danger
           busy={saving}

@@ -14,7 +14,7 @@ import sqlite3
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from memvane.kernel.paths import safe_managed_dir
+from memvane.kernel.paths import make_folder, safe_managed_dir
 from memvane.wiki.workspace.api import write_text_atomic, find_wiki_collection
 from memvane.wiki.workspace import api as workspace_files
 from memvane.wiki.workspace import api as cp
@@ -1411,7 +1411,7 @@ def _compile_locked(root: Path, config: dict, compile_cfg: dict,
             return 0
 
     status = compile_cfg.get("defaultStatus", "generated")
-    target.parent.mkdir(parents=True, exist_ok=True)
+    make_folder(root, target.parent)
     page = markdown_page(candidate, summary, status, redactions, h)
     action = "created"
     if target.exists() and target_reason in ("explicit", "slug"):

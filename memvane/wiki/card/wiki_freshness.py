@@ -212,7 +212,7 @@ def record_pending_refresh(root: Path, source_path: str, engine: str, *,
     }
     line = (json.dumps({**event, "schema": INBOX_SCHEMA}, ensure_ascii=False, sort_keys=True) + "\n").encode()
     try:
-        inbox.parent.mkdir(parents=True, exist_ok=True)
+        paths.make_compile_folder(inbox.parent)
         lock = _lock_fd(inbox)
         try:
             _acquire_pending_lock(lock, lock_timeout)

@@ -2,8 +2,7 @@ import type {SessionMeta, TabId, WorktreeNode} from '../api/types';
 import type {SseStatus} from '../api/sse';
 import {navigate, TABS} from '../router';
 import {formatDuration, safeText} from '../text';
-import type {Theme} from '../theme';
-import {Dot, type Tone} from './Badge';
+import {Badge, type Tone} from './Badge';
 import {branchText, isDormant} from '../checkoutState';
 
 interface Props {
@@ -13,8 +12,6 @@ interface Props {
   session: SessionMeta | null;
   sse: SseStatus;
   idleSecondsRemaining: number | null;
-  theme: Theme;
-  onToggleTheme: () => void;
   latestInstalledVersion: string | null;
   upgrading: boolean;
   onUpgrade: () => void;
@@ -28,8 +25,8 @@ interface Props {
 
 const SSE_LABEL: Record<SseStatus, {tone: Tone; label: string; title: string}> = {
   connecting: {tone: 'muted', label: 'Connecting', title: '실시간 스트림 연결 중'},
-  leader: {tone: 'green', label: 'Leader', title: '이 탭이 실시간 스트림을 유지하고 다른 탭에 전달합니다'},
-  follower: {tone: 'blue', label: 'Follower', title: '다른 탭이 유지하는 실시간 스트림을 받습니다'},
+  leader: {tone: 'muted', label: 'Leader', title: '이 탭이 실시간 스트림을 유지하고 다른 탭에 전달합니다'},
+  follower: {tone: 'muted', label: 'Follower', title: '다른 탭이 유지하는 실시간 스트림을 받습니다'},
   reconnecting: {tone: 'amber', label: 'Reconnecting', title: '실시간 스트림 재연결 중'},
   draining: {tone: 'red', label: 'Draining', title: '서버가 종료 중입니다. 자동 재연결을 멈췄습니다'},
   rate_limited: {tone: 'red', label: 'Stream limit', title: '동시 스트림 한도를 넘어 자동 재연결을 멈췄습니다'},
@@ -47,8 +44,8 @@ function ProjectBreadcrumb({selected, projectName}: Pick<Props, 'selected' | 'pr
               ? <><span>{safeText(projectName)}</span><span aria-hidden="true">›</span></>
               : null}
             <strong>{safeText(selected.name)}</strong>
-            <span class="badge badge-muted">{selected.kind === 'main' ? 'main' : 'worktree'}</span>
-            <span class={`badge badge-muted${isDormant(selected) ? '' : ' mono'}`}>{safeText(branchText(selected))}</span>
+            <span>{selected.kind === 'main' ? 'main' : 'worktree'}</span>
+            <span class={isDormant(selected) ? undefined : 'mono'}>{safeText(branchText(selected))}</span>
           </>
         )}
     </nav>
@@ -58,10 +55,10 @@ function ProjectBreadcrumb({selected, projectName}: Pick<Props, 'selected' | 'pr
 function ReadOnlyBadge({session}: {session: SessionMeta | null}) {
   if (session === null) return null;
   if (!session.isInstalledPluginCache) {
-    return <span class="pill pill-warn" title="설치된 플러그인 캐시가 아닌 개발 체크아웃에서 실행 중">Read-Only (Dev Checkout)</span>;
+    return <span class="topbar-mode" title="설치된 플러그인 캐시가 아닌 개발 체크아웃에서 실행 중">Read-Only (Dev Checkout)</span>;
   }
   if (session.readOnly) {
-    return <span class="pill pill-warn" title="쓰기 제어가 잠겨 있습니다 (Runtime 탭에서 변경 가능)">Read-Only</span>;
+    return <span class="topbar-mode" title="변경 기능이 잠겨 있습니다 (이유는 Runtime 탭에서 확인)">Read-Only</span>;
   }
   return null;
 }
@@ -74,9 +71,9 @@ function TopbarUpgradeButton({version, upgrading, onUpgrade}: {version: string |
       class="btn btn-sm btn-primary"
       disabled={upgrading}
       onClick={onUpgrade}
-      title="새로 설치된 번들로 대시보드 서버를 재기동합니다"
+      title="새로 설치된 번들로 대시보드 서버를 다시 시작합니다"
     >
-      {upgrading ? '전환 중…' : `v${safeText(version)} 재기동`}
+      {upgrading ? '전환 중…' : `v${safeText(version)} 재시작`}
     </button>
   );
 }
@@ -98,7 +95,7 @@ function TopbarCommentControls(props: {
         data-ui-comments-chrome="true"
         onClick={props.onTogglePick}
       >
-        {props.picking ? '찍기 취소' : '요소 찍기'}
+        {props.picking ? '선택 취소' : '요소 선택'}
       </button>
       <button
         type="button"
@@ -113,7 +110,7 @@ function TopbarCommentControls(props: {
 }
 
 export function Topbar(props: Props) {
-  const {tab, selected, projectName, session, sse, idleSecondsRemaining, theme, onToggleTheme} = props;
+  const {tab, selected, projectName, session, sse, idleSecondsRemaining} = props;
   const sseLabel = SSE_LABEL[sse];
   // The idle countdown changes every second, so it stays in the tooltip instead of the bar.
   const sseTitle = idleSecondsRemaining === null
@@ -122,11 +119,7 @@ export function Topbar(props: Props) {
   return (
     <header class="topbar">
       <div class="topbar-left">
-        <div class="brand">
-          <span class="brand-mark" aria-hidden="true">M</span>
-          <span>MemVane</span>
-        </div>
-        {tab !== 'settings' && <ProjectBreadcrumb selected={selected} projectName={projectName} />}
+        <div class="brand">MemVane</div>
         <nav class="tab-nav" aria-label="화면">
           {TABS.map(item => (
             <button
@@ -140,10 +133,11 @@ export function Topbar(props: Props) {
             </button>
           ))}
         </nav>
+        {tab !== 'settings' && <ProjectBreadcrumb selected={selected} projectName={projectName} />}
       </div>
       <div class="topbar-right">
-        <span class="pill" title={sseTitle}><Dot tone={sseLabel.tone} />SSE {sseLabel.label}</span>
-        {session !== null ? <span class="pill mono" title="서버 번들 버전">v{safeText(session.bundleVersion)}</span> : null}
+        <Badge tone={sseLabel.tone} title={sseTitle}>SSE {sseLabel.label}</Badge>
+        {session !== null ? <span class="mono" title="서버 번들 버전">v{safeText(session.bundleVersion)}</span> : null}
         <TopbarUpgradeButton version={props.latestInstalledVersion} upgrading={props.upgrading} onUpgrade={props.onUpgrade} />
         <ReadOnlyBadge session={session} />
         <TopbarCommentControls
@@ -154,9 +148,6 @@ export function Topbar(props: Props) {
           onTogglePick={props.onTogglePick}
           onToggleComments={props.onToggleComments}
         />
-        <button type="button" class="btn btn-sm" onClick={onToggleTheme} aria-label="테마 전환">
-          {theme === 'dark' ? '라이트 테마' : '다크 테마'}
-        </button>
       </div>
     </header>
   );

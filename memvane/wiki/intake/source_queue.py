@@ -8,6 +8,7 @@ one ledger transaction.
 """
 from __future__ import annotations
 
+from memvane.kernel.paths import make_compile_folder
 from memvane.wiki.intake import wiki_source_intent as intent
 
 
@@ -47,7 +48,7 @@ def enqueue(queue, candidates, cap, *, discovery_settle=None):
         return delete, records, plan
 
     directory = Path(queue).parent
-    directory.mkdir(parents=True, exist_ok=True)
+    make_compile_folder(directory)
     with pipeline.open_pipeline_dir(directory) as store:
         if discovery_settle is None:
             return store.plan_jobs('source', planner)
