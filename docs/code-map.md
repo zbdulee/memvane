@@ -76,7 +76,7 @@ Claude·Codex의 command hook을 기준으로, 흐름마다 어느 프로세스�
 | --- | --- | --- |
 | 편집 recall, 캡처 시작 | `hook-serve` | `memvane/host/edit_recall.py` `serve`, `memvane/host/capture_dispatch.py` `dispatch` |
 | 사례 검증·저장, 공유 큐 등록 | `learning-capture-worker` | `memvane/learning/context_learning/learning.py` `capture_recall` → `seam.py` `observe_published`·`_store` |
-| 학습 회차 조율 | Wake 워커 → `learning-shared` | `memvane/learning/context_learning/shared_dispatch.py` `learning_worker_step`, `shared.py` `main`, `project_worker.py` `run` |
+| 학습 회차 조율 | Wake 워커 → `learning-shared` | `memvane/learning/context_learning/shared_dispatch.py` `learning_worker_step`, `shared.py` `main`, `project_worker.py` `run`. 자원 관측은 `memvane/runtime/api.py`의 `resource_report` |
 | 정답(`gold`) 생성 | `learning-shared` → Teacher CLI | `memvane/learning/context_learning/default_teacher.py` `_call` → `teacher_hosts.py` `invoke` |
 | 프로젝트 재개·평가·학습 판단 | `learning-shared` | `memvane/learning/context_learning/shared_run.py` `run_training_pending`, `automatic_staging.py` `evaluate_pending`, `shared_train.py` `train_due` |
 | 전역 학습 판단 | Wake 워커 | `memvane/learning/context_learning/global_selector.py` `run_wake` |

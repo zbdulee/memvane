@@ -1,4 +1,5 @@
 """Owner-private disposable setup transactions; no model/teacher execution."""
+from memvane.runtime import api as runtime_api
 import importlib.util
 assert importlib.util.find_spec('memvane.learning.project_learning_setup') is not None, 'project learning setup implementation missing'
 import json,os,shutil,sqlite3,tempfile,time,subprocess,sys
@@ -320,7 +321,7 @@ with tempfile.TemporaryDirectory(prefix='qmd-learning-setup-',dir='/tmp') as tem
   with patch.object(shared,'_safe_root',return_value=qa_root),patch.object(shared,'_policy',return_value={**qa_policy,'_runtime_authorization_v2':True}),\
        patch.object(general_teacher,'process_pending',side_effect=AssertionError('teacher called')),\
        patch.object(general_teacher,'read_weekly_quota',side_effect=AssertionError('quota called')),\
-       patch.object(shared,'resource_report',return_value={'ready':True}),\
+       patch.object(runtime_api,'resource_report',return_value={'ready':True}),\
        patch.object(shared,'run_training_pending',return_value={'status':'waiting_fresh_batch'}):
    assert shared.launch(qa_cfg,qa_project)['status']=='manual_synthetic_training_required'
    worker=project_worker.run(qa_root,qa_project,qa_cfg)

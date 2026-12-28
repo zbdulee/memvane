@@ -217,7 +217,7 @@ class LocalTrainer:
             return self._call(mode,request,result_path,cwd=cwd)
         self._admission(cwd)
         from memvane.runtime.api import coordinator as Coordinator
-        from .shared import resource_report
+        from memvane.runtime.api import resource_report
         policy=self._boundary_policy(mode)
         try:
             with Coordinator().step(policy,resource_report(policy,detailed=True),with_fd=True) as (_,fd):
@@ -334,7 +334,7 @@ class LocalTrainer:
                         deadline=time.monotonic()+PROBE_BUDGET
                         if self.pressure_probe is not None:report=self._pressure_report(deadline=deadline)
                         else:
-                            from .shared import resource_report
+                            from memvane.runtime.api import resource_report
                             policy={'maxRssMib':self.max_rss_mib,'minAvailableMib':768,'maxLoadPerCpu':1}
                             report=resource_report(policy,detailed=True,admission=False,deadline=deadline)
                         next_pressure_check=time.monotonic()+PROBE_INTERVAL

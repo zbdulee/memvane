@@ -477,7 +477,7 @@ with mock.patch.object(runtime_activation, '_root', return_value=managed), \
      mock.patch.object(runtime_setup, 'probe_runtime', return_value={'status':'metadata_compatible', 'runtime_identity_sha256':'a'*64, 'mps_available':False}), \
      mock.patch('memvane.learning.context_learning.adapter.model_identity', return_value='b'*64), \
      mock.patch.object(local_cycle.LocalTrainer, '_call', smoke), \
-     mock.patch('memvane.learning.context_learning.shared.resource_report', return_value=report), \
+     mock.patch('memvane.runtime.api.resource_report', return_value=report), \
      mock.patch('memvane.journal.api.select_route', return_value=decision), \
      mock.patch('memvane.journal.api.verify_selected_route_for_write', return_value={'installId':'test'}), \
      mock.patch('memvane.journal.api.inspect_journal', return_value={'maxPluginVersion':'1.0.0'}), \

@@ -924,7 +924,7 @@ def _run_job(args,root,result,released):
             baseline=system_sample();processes()
             def scoped_report(admission=False):
                 if calibration_policy is None:return None
-                from context_learning.shared import resource_report
+                from memvane.runtime.api import resource_report
                 return resource_report(calibration_policy,detailed=True,admission=admission)
             report=scoped_report(admission=True)
             reason=violation(policy,baseline,[],baseline['swap_bytes'],calibration_policy=calibration_policy,report=report)

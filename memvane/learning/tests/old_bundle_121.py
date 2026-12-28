@@ -97,7 +97,9 @@ if _raw:
         if config.get('resource_ready'):
             from memvane.learning.context_learning import general_teacher
             ready = {'ready': True, 'available_mib': 10000, 'load_per_cpu': 0.1, 'total_mib': 16384}
-            for mod in (shared, general_teacher):
+            from memvane.runtime import api as runtime_api
+            owner = shared if hasattr(shared, 'resource_report') else runtime_api
+            for mod in (owner, general_teacher):
                 mock.patch.object(mod, 'resource_report', return_value=dict(ready)).start()
         if not config.get('whole_bundle'):
             if bundle_adapter is not None:

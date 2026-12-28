@@ -9,6 +9,7 @@ teacher's ``PATH``.
 """
 from __future__ import annotations
 
+from memvane.runtime import api as runtime_api
 import json
 from pathlib import Path
 import shutil
@@ -109,7 +110,7 @@ class TeacherSwitchWorker(EnabledInstall):
         for target, name, value in (
                 (general_teacher, 'process_pending_default', self.teacher),
                 (shared, 'run_training_pending', self.cycle),
-                (shared, 'resource_report', mock.Mock(side_effect=lambda *a, **k:
+                (runtime_api, 'resource_report', mock.Mock(side_effect=lambda *a, **k:
                                                       dict(ready, observed_at_mono=time.monotonic()))),
                 # The teacher reads its own binding of resource_report: without this the
                 # pre-send check samples the machine the test runs on.

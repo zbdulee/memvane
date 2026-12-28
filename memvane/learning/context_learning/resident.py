@@ -151,7 +151,7 @@ def record_footprint(state, model_dir, view, peak_mib):
 
 
 def _admission(max_rss_mib, *, already_running, probe=None, peak_mib=None):
-    from .shared import resource_report
+    from memvane.runtime.api import resource_report
     first_load = estimated_peak_mib(peak_mib) + LOAD_RESERVE_MIB
     policy = {'maxLoadPerCpu': 1.5,
               'minAvailableMib': 768 if already_running else first_load}

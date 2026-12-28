@@ -332,11 +332,6 @@ from .shared_dispatch import (  # noqa: E402
     _training_worker_state, _quarantine, _spawn_owned, _full_step, _training_step,
     learning_worker_step)
 
-
-def resource_report(policy, *, detailed=False, admission=True, deadline=None):
-    from memvane.runtime.api import resource_report as report
-    return report(policy, detailed=detailed, admission=admission, deadline=deadline)
-
 def _meta(db, key, default):
     row = db.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
     return json.loads(row[0]) if row else default

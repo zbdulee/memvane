@@ -40,7 +40,7 @@ class LearningAdmissionMatrix(AdmissionCells, CycleFixture):
     def _call_project(self, report):
         before, job = len(self.attempts), self.job()
         with patch.object(runtime, 'coordinator', return_value=self.coordinator), \
-                patch.object(shared, 'resource_report', return_value=report):
+                patch.object(runtime, 'resource_report', return_value=report):
             # The step a pass that reaches the trainer takes: one slice, then a yield.
             result = self.attempt('yield_progress')
         admitted = len(self.attempts) == before + 1

@@ -7,6 +7,7 @@ candidate artifact; resource reports and the source-activity check are fixed.
 """
 from __future__ import annotations
 
+from memvane.runtime import api as runtime_api
 import io
 import json
 import os
@@ -66,7 +67,7 @@ class CarryFixture(RenewalFixture):
         from memvane.learning.context_learning import global_selector
         for target, name, value in (
                 (global_selector, 'delegates_training', mock.Mock(return_value=False)),
-                (shared, 'resource_report', report),
+                (runtime_api, 'resource_report', report),
                 (general_teacher, 'resource_report', report),
                 (shared, '_case_active', mock.Mock(return_value=True)),
                 (general_teacher, '_case_active', mock.Mock(return_value=True)),

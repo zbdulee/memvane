@@ -1,4 +1,5 @@
 """Synthetic installed-host updates through maintenance and shared entry paths."""
+from memvane.runtime import api as runtime_api
 from contextlib import ExitStack, nullcontext, redirect_stdout, redirect_stderr
 from copy import deepcopy
 import hashlib
@@ -295,7 +296,7 @@ class DefaultRenewal(RenewalFixture):
         self.select()
         self.maintenance()
         out=io.StringIO()
-        with mock.patch.object(shared,'resource_report',return_value={'ready':True}), \
+        with mock.patch.object(runtime_api,'resource_report',return_value={'ready':True}), \
                 mock.patch.object(shared,'run_training_pending',return_value={'status':'no_synthetic_cases'}), \
                 redirect_stdout(out):
             self.assertEqual(shared.main(['run-project',str(self.project)]),0)

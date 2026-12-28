@@ -370,7 +370,7 @@ def calibrate_synthetic(project,root):
     if probe.get('status')!='metadata_compatible' or probe.get('mps_available') is not True:
         raise ValueError('setup_synthetic_mps_profile_required')
     from memvane.learning.context_learning.local_cycle import LocalTrainer
-    from memvane.learning.context_learning.shared import resource_report
+    from memvane.runtime.api import resource_report
     calibration_policy={'maxRssMib':SYNTHETIC_MAX_RSS_MIB,'minAvailableMib':768,'maxLoadPerCpu':.75}
     trainer=LocalTrainer(argv,max_seconds=300,max_rss_mib=SYNTHETIC_MAX_RSS_MIB,require_monitor=True,
         pressure_probe=lambda **options:resource_report(calibration_policy,detailed=True,**options))

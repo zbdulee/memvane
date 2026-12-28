@@ -151,7 +151,7 @@ with tempfile.TemporaryDirectory(prefix='qmd-auto-stage-', dir='/tmp') as tmp:
     with patch.object(shared, '_db', local_db), patch.object(
             shared, '_case_active',
             side_effect=lambda *_args: runtime_state['source_active']), patch.object(
-            shared, 'resource_report', side_effect=fresh_ready), patch.object(
+            runtime_api, 'resource_report', side_effect=fresh_ready), patch.object(
             automatic_staging, 'require_operation', side_effect=operation), patch(
             'memvane.learning.context_learning.runtime_authorization.require_operation',
             side_effect=operation), patch(
@@ -164,7 +164,7 @@ with tempfile.TemporaryDirectory(prefix='qmd-auto-stage-', dir='/tmp') as tmp:
             waiting=shared.train_due(root,policy,trainer_factory=lambda _:FakeTrainer())
         assert waiting=={'status':'waiting_fresh_batch','threshold':100},waiting
         assert not calls
-        with patch.object(shared, 'resource_report', return_value={
+        with patch.object(runtime_api, 'resource_report', return_value={
                 'ready': False, 'memory_admission': {
                     'reason': 'minimum_microbatch_unavailable'}}):
             deferred = shared.train_due(root, policy,

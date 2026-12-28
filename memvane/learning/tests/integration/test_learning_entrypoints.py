@@ -66,7 +66,7 @@ class EntryPoints(FixtureCase):
             timeouts.append(options['timeout']);clock[0]+=options['timeout']
             raise subprocess.TimeoutExpired(argv,options['timeout'])
         with patch.object(shared.sys,'platform','darwin'),patch.object(shared.time,'monotonic',side_effect=lambda:clock[0]),patch.object(Path,'is_file',return_value=False),patch.object(shared.subprocess,'run',side_effect=probe):
-            report=shared.resource_report({'maxRssMib':512,'minAvailableMib':768,'maxLoadPerCpu':1},detailed=True,deadline=100.3)
+            report=runtime.resource_report({'maxRssMib':512,'minAvailableMib':768,'maxLoadPerCpu':1},detailed=True,deadline=100.3)
         self.assertFalse(report['ready']);self.assertEqual(len(timeouts),1)
         self.assertAlmostEqual(timeouts[0],.3)
     def test_final_resource_rejection_is_a_proved_pre_send_receipt(self):

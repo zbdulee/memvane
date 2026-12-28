@@ -6,6 +6,7 @@ are row counts, fields and summary lines; no prompt or card text is read back.
 """
 from __future__ import annotations
 
+from memvane.runtime import api as runtime_api
 import argparse
 import json
 import os
@@ -238,7 +239,7 @@ class Deferral(StateRoot):
                 mock.patch.object(project_worker, 'setup_ready', return_value=True), \
                 mock.patch.object(project_worker, '_retire_prompt_cases'), \
                 mock.patch.object(project_worker, '_delete_unchecked_edit_cases'), \
-                mock.patch.object(shared, 'resource_report', return_value=report), \
+                mock.patch.object(runtime_api, 'resource_report', return_value=report), \
                 mock.patch('memvane.learning.context_learning.project_scope.require', side_effect=require), \
                 mock.patch.object(shared, 'run_training_pending',
                                   side_effect=AssertionError('the cycle must not start')):
@@ -284,7 +285,7 @@ class Deferral(StateRoot):
                     mock.patch.object(project_worker, 'setup_ready', return_value=True), \
                     mock.patch.object(project_worker, '_retire_prompt_cases'), \
                     mock.patch.object(project_worker, '_delete_unchecked_edit_cases'), \
-                    mock.patch.object(shared, 'resource_report', return_value={'ready': False}):
+                    mock.patch.object(runtime_api, 'resource_report', return_value={'ready': False}):
                 answer = project_worker.run(self.root, self.project, config)
         self.assertEqual(answer, {'status': 'deferred_resource', 'resources': {'ready': False}})
         self.assertEqual(self.rows('learning.cycle'), [])

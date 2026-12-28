@@ -5,6 +5,7 @@ each name it shares with ``shared`` through that module when it runs.
 """
 from __future__ import annotations
 
+from memvane.runtime import api as runtime_api
 import json
 import time
 from pathlib import Path
@@ -101,7 +102,7 @@ def _fit_candidate(root, policy, trainer, folder, incumbent, report, train, *,
         train_status = "success"
     finally:
         try:
-            after_report = _shared.resource_report(policy, detailed=True)
+            after_report = runtime_api.resource_report(policy, detailed=True)
         except Exception:
             after_report = {}
         _shared.telemetry_emit(root / "job-telemetry.jsonl", "finished",
@@ -129,7 +130,7 @@ def train_due(root, policy, *, trainer_factory=None):
             return {'status': 'runtime_approval_required'}
         return train_due_staged(root, policy, grant,
                                 trainer_factory=trainer_factory)
-    report = _shared.resource_report(policy, detailed=True)
+    report = runtime_api.resource_report(policy, detailed=True)
     if not report["ready"]:
         from .local_cycle import record_resource_defer
         record_resource_defer(root, report)
@@ -225,7 +226,7 @@ def train_due(root, policy, *, trainer_factory=None):
             raise ValueError("invalid_shared_trainer")
         trainer = _shared.VerifiedLayaTrainer(policy["trainerArgv"], max_seconds=policy["safetySeconds"],
                         max_rss_mib=policy["maxRssMib"],
-                        pressure_probe=lambda **options: _shared.resource_report(policy, admission=False,**options), require_monitor=True)
+                        pressure_probe=lambda **options: runtime_api.resource_report(policy, admission=False,**options), require_monitor=True)
     else:
         trainer = trainer_factory(policy)
     try:
@@ -297,7 +298,7 @@ def train_due(root, policy, *, trainer_factory=None):
                        "resources": {"train": train_resources, "incumbent": before_resources,
                                      "candidate": after_resources, "fresh": fresh_resources,
                                      "preflight": report,
-                                     "postflight": _shared.resource_report(policy, detailed=True)},
+                                     "postflight": runtime_api.resource_report(policy, detailed=True)},
                        "trial": True, "next_batch": next_batch,
                        "cadence_reason": cadence_reason,
                        "cadence_trigger": trigger, "due_threshold": due_threshold}
@@ -351,7 +352,7 @@ def observe_trial(root, policy, *, trainer_factory=None):
     if not path.exists():
         return {"status": "no_experiment"}
     _shared._reconcile_cases(root)
-    preflight = _shared.resource_report(policy, detailed=True)
+    preflight = runtime_api.resource_report(policy, detailed=True)
     if not preflight["ready"]:
         return {"status": "deferred_resource"}
     current = _shared.read_private_json(path)
@@ -401,7 +402,7 @@ def observe_trial(root, policy, *, trainer_factory=None):
         klass = _shared.VerifiedLayaTrainer if Path(policy["trainerArgv"][1]).resolve() == adapter.resolve() else _shared.LocalTrainer
         trainer = klass(policy["trainerArgv"], max_seconds=policy["safetySeconds"],
                         max_rss_mib=policy["maxRssMib"],
-                        pressure_probe=lambda **options: _shared.resource_report(policy, admission=False,**options), require_monitor=True)
+                        pressure_probe=lambda **options: runtime_api.resource_report(policy, admission=False,**options), require_monitor=True)
     else:
         trainer = trainer_factory(policy)
     folder = root / "observations" / (current["cycle_id"] + "-" + fingerprint[:16])
@@ -428,7 +429,7 @@ def observe_trial(root, policy, *, trainer_factory=None):
               "holdout_sha256": rows_sha,
               "resources": {"previous": before_resources, "trial": after_resources,
                             "preflight": preflight,
-                            "postflight": _shared.resource_report(policy, detailed=True)}}
+                            "postflight": runtime_api.resource_report(policy, detailed=True)}}
     with _shared._db(root) as db:
         if _shared.read_private_json(path) != current:
             raise ValueError("shared_pointer_changed")

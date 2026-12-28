@@ -164,15 +164,15 @@ with tempfile.TemporaryDirectory(prefix="qmd-shared-", dir="/tmp") as name:
         "projects": {"a": {"exact": 4}}}) == (5, "project_regression")
     assert _cadence(policy, 10, before, {"exact": 10, "exact_rate": .95,
         "projects": {"a": {"exact": 5}}}) == (20, "at_target")
-    with patch("memvane.learning.context_learning.shared.resource_report", return_value={
+    with patch("memvane.runtime.api.resource_report", return_value={
         "ready": False, "available_mib": 100, "load_per_cpu": 4, "gpu": "unknown"}):
         assert train_due(root, policy)["status"] == "deferred_resource"
-    with patch("memvane.learning.context_learning.shared.resource_report", return_value={
+    with patch("memvane.runtime.api.resource_report", return_value={
         "ready": True, "available_mib": 8192, "load_per_cpu": 0, "gpu": "mps-possible"}):
         from memvane.learning.context_learning.local_cycle import _atomic_json
         ready = {"ready": True, "available_mib": 8192,
                  "load_per_cpu": 0, "gpu": "mps-possible"}
-        with patch("memvane.learning.context_learning.shared.resource_report",
+        with patch("memvane.runtime.api.resource_report",
                    side_effect=[ready, RuntimeError("synthetic_postflight_failure")]):
             interrupted_after_predict = train_due(root, policy,
                 trainer_factory=lambda _: FakeTrainer())
@@ -189,7 +189,7 @@ with tempfile.TemporaryDirectory(prefix="qmd-shared-", dir="/tmp") as name:
             def call(self, mode, payload, result_path, *, cwd):
                 assert mode == "predict" and "model_input_view" not in payload
                 return super().call(mode, payload, result_path, cwd=cwd)
-        with patch("memvane.learning.context_learning.shared.resource_report",
+        with patch("memvane.runtime.api.resource_report",
                    side_effect=[ready, RuntimeError("legacy_resume_after_predict")]):
             legacy_resume = train_due(root, policy,
                                       trainer_factory=lambda _: LegacyResumeTrainer())
@@ -240,7 +240,7 @@ with tempfile.TemporaryDirectory(prefix="qmd-shared-", dir="/tmp") as name:
     checkpoint_path.write_text(canonical({key: value for key, value in pointer.items()
                                           if key != "trainingProvenance"}))
     assert not trial_eligible(root)
-    with patch("memvane.learning.context_learning.shared.resource_report", return_value={"ready": True}):
+    with patch("memvane.runtime.api.resource_report", return_value={"ready": True}):
         assert observe_trial(root, policy,
                              trainer_factory=lambda _: FakeTrainer())["status"] == "uncertain_training_provenance"
     checkpoint_path.write_text(canonical(pointer))
@@ -418,14 +418,14 @@ with tempfile.TemporaryDirectory(prefix="qmd-shared-", dir="/tmp") as name:
     calls_before_observation = list(TRAINER_CALLS)
     with _db(root) as db:
         db.execute("UPDATE cases SET split='train' WHERE request_id=?", (rid,))
-    with patch("memvane.learning.context_learning.shared.resource_report", return_value={"ready": True}):
+    with patch("memvane.runtime.api.resource_report", return_value={"ready": True}):
         only_leaked = observe_trial(root, policy, trainer_factory=lambda _: FakeTrainer())
     assert only_leaked["status"] == "insufficient_independent_holdout_families"
     assert only_leaked["independent_holdout"] == 0
     assert TRAINER_CALLS == calls_before_observation and pointer_path.exists()
     with _db(root) as db:
         db.execute("UPDATE cases SET split='holdout' WHERE request_id=?", (rid,))
-    with patch("memvane.learning.context_learning.shared.resource_report", return_value={
+    with patch("memvane.runtime.api.resource_report", return_value={
         "ready": True, "available_mib": 8192, "load_per_cpu": 0, "gpu": "mps-possible"}):
         uncertain = observe_trial(root, policy, trainer_factory=lambda _: FakeTrainer())
         restarted = observe_trial(root, policy, trainer_factory=lambda _: FakeTrainer())
@@ -443,7 +443,7 @@ with tempfile.TemporaryDirectory(prefix="qmd-shared-", dir="/tmp") as name:
     # observations without deleting the retained historical snapshot.
     with sqlite3.connect(local_a / "learning.sqlite3") as db:
         db.execute("INSERT INTO tombstones VALUES (?)", (leaked["request_id"],))
-    with patch("memvane.learning.context_learning.shared.resource_report", return_value={"ready": True}):
+    with patch("memvane.runtime.api.resource_report", return_value={"ready": True}):
         after_delete = observe_trial(root, policy, trainer_factory=lambda _: FakeTrainer())
     assert after_delete["status"] == "insufficient_independent_holdout_families"
     with _db(root) as db:
@@ -464,7 +464,7 @@ with tempfile.TemporaryDirectory(prefix="qmd-shared-", dir="/tmp") as name:
                    (canonical({"selected_ids": [],
                                "input_sha256": digest(canonical(fresh)),
                                "review": "fixture_only"}), fresh["request_id"]))
-    with patch("memvane.learning.context_learning.shared.resource_report", return_value={
+    with patch("memvane.runtime.api.resource_report", return_value={
         "ready": True, "available_mib": 8192, "load_per_cpu": 0, "gpu": "mps-possible"}):
         observed_regression = observe_trial(root, policy, trainer_factory=lambda _: FakeTrainer())
     assert observed_regression["status"] == "regressed", observed_regression
@@ -479,12 +479,12 @@ with tempfile.TemporaryDirectory(prefix="qmd-shared-", dir="/tmp") as name:
     (consents / (digest(str(a)) + ".json")).unlink()
     assert not trial_eligible(root)
     calls_before_revoke = list(TRAINER_CALLS)
-    with patch("memvane.learning.context_learning.shared.resource_report", return_value={"ready": True}):
+    with patch("memvane.runtime.api.resource_report", return_value={"ready": True}):
         revoked_observation = observe_trial(root, policy,
                                             trainer_factory=lambda _: FakeTrainer())
     assert revoked_observation["status"] == "source_revoked_before_observation"
     assert TRAINER_CALLS == calls_before_revoke
-    with patch("memvane.learning.context_learning.shared.resource_report", return_value={
+    with patch("memvane.runtime.api.resource_report", return_value={
         "ready": False, "available_mib": 0, "load_per_cpu": 4, "gpu": "unknown"}):
         assert run(root)["status"] == "deferred_resource"
     assert not (root / "experimental-checkpoint.json").exists()

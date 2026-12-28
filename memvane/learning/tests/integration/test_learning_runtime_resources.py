@@ -1,4 +1,5 @@
 """Small synthetic runtime checks: no OS pressure probes, models or user DBs."""
+from memvane.runtime import api as runtime_api
 from contextlib import contextmanager, nullcontext
 import json
 import os
@@ -35,14 +36,14 @@ class RuntimeChecks(unittest.TestCase):
                 return subprocess.CompletedProcess(argv,0,stdout=data[key])
             with patch.object(shared.sys,'platform','darwin'),patch.object(Path,'is_file',return_value=False), \
                  patch.object(shared.subprocess,'run',side_effect=probe),patch.object(shared.os,'getloadavg',return_value=(0,0,0)):
-                report=shared.resource_report(self.policy,detailed=True)
+                report=runtime_api.resource_report(self.policy,detailed=True)
             self.assertEqual(report['ready'],ready);self.assertEqual(report['memory_pressure']['level'],'warning')
     def test_legacy_adapter_cannot_bypass_active_foreground(self):
         from memvane.learning.context_learning import local_cycle, shared
         trainer=local_cycle.LocalTrainer([sys.executable],max_rss_mib=512)
         c=Coordinator(self.root)
         with patch.dict(os.environ,{},clear=True),patch('memvane.runtime.api.coordinator',return_value=c), \
-             patch.object(shared,'resource_report',return_value=self.report), \
+             patch.object(runtime_api,'resource_report',return_value=self.report), \
              patch.object(local_cycle.subprocess,'Popen',side_effect=AssertionError('model must not start')):
             with c.inference(time.monotonic()+1,'foreground'):
                 with self.assertRaises(ResourceDeferred):

@@ -1,4 +1,5 @@
 """No live model/process/OS probe; disposable resource and analytical tests."""
+from memvane.runtime import api as runtime_api
 import hashlib
 import json
 import math
@@ -183,7 +184,7 @@ class Memory(unittest.TestCase):
                 shared.Path, 'is_file', return_value=False), patch.object(
                 shared.subprocess, 'run', side_effect=command), patch.object(
                 shared.os, 'getloadavg', return_value=(0.1, 0, 0)):
-            return shared.resource_report(policy, detailed=True)
+            return runtime_api.resource_report(policy, detailed=True)
 
     def profile(self, **kw):
         return {'device':'cpu', 'fixedMib':1024, 'perPairMib':2048,

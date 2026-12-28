@@ -7,6 +7,7 @@ cycles, candidate application and the namespace files are real.
 """
 from __future__ import annotations
 
+from memvane.runtime import api as runtime_api
 import json
 import os
 import time
@@ -105,7 +106,7 @@ class WorkerFixture(TeacherFixture):
             (shared, '_policy', mock.Mock(side_effect=lambda root, **k: self.shared_policy)),
             (shared, '_safe_root', mock.Mock(return_value=self.root)),
             (shared, '_case_active', mock.Mock(return_value=True)),
-            (shared, 'resource_report', mock.Mock(side_effect=lambda *a, **k:
+            (runtime_api, 'resource_report', mock.Mock(side_effect=lambda *a, **k:
                                                   dict(ready, observed_at_mono=time.monotonic()))),
             # The teacher reads its own binding of resource_report: without this the
             # pre-send check samples the machine the test runs on.

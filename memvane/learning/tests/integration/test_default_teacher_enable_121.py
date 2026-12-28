@@ -3,6 +3,7 @@
 The installed-host boundary is RenewalFixture's (synthetic bundles, real
 selection, authorization envelopes, setup journal, CAS and entry dispatch).
 """
+from memvane.runtime import api as runtime_api
 from copy import deepcopy
 import fcntl
 import json
@@ -531,7 +532,7 @@ class TeacherRenewal121(renewal_tests.DefaultRenewal):
         self.select()
         self.maintenance()
         out = io.StringIO()
-        with mock.patch.object(shared, 'resource_report', return_value={'ready': True}), \
+        with mock.patch.object(runtime_api, 'resource_report', return_value={'ready': True}), \
                 mock.patch.object(shared, 'run_training_pending',
                                   return_value={'status': 'no_synthetic_cases'}) as cycle, \
                 redirect_stdout(out):

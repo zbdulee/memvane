@@ -192,6 +192,7 @@ def run(root, project, config=None):
     from memvane.learning import project_learning_setup
     from memvane.learning.default_enrollment import profile_kind
     from memvane.runtime.api import coordination_lock as _lock
+    from memvane.runtime import api as runtime_api
     policy=shared._policy(root)
     fd=_lock(root/'project-worker.lock')
     try:
@@ -199,7 +200,7 @@ def run(root, project, config=None):
         except BlockingIOError:return {'status':'busy'}
         _retire_prompt_cases(root,project,policy,config)
         _delete_unchecked_edit_cases(root,project,config)
-        report=shared.resource_report(policy,detailed=True,admission=False)
+        report=runtime_api.resource_report(policy,detailed=True,admission=False)
         if not report['ready']:
             _record_admission_deferral(project,policy,report)
             return {'status':'deferred_resource','resources':report}

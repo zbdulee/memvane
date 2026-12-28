@@ -87,7 +87,7 @@ with tempfile.TemporaryDirectory(prefix='qmd-quality-retention-', dir='/tmp') as
                       str(root)], 'safetySeconds': 900, 'maxRssMib': 4096}
         add_cases(root, 0, project_split=scenario == 'project')
         FakeTrainer.calls = []
-        with patch('memvane.learning.context_learning.shared.resource_report',
+        with patch('memvane.runtime.api.resource_report',
                    return_value={'ready': True}), patch(
                 'memvane.learning.context_learning.shared._reconcile_cases', return_value=0), patch(
                 'memvane.learning.context_learning.shared._case_active', return_value=True), patch(

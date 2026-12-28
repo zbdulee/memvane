@@ -1,4 +1,5 @@
 """Installed 0644 manifests and recovery of intents emitted by shipped 1.0.16."""
+from memvane.runtime import api as runtime_api
 from contextlib import contextmanager, nullcontext, redirect_stdout, redirect_stderr
 import io
 import json
@@ -46,7 +47,7 @@ class ManifestCases:
     def run_project_entry(self, expected_code=0):
         entry=Path(__file__).resolve().parents[4]/'entry/run.py'
         out,err=io.StringIO(),io.StringIO()
-        with mock.patch.object(shared,'resource_report',return_value={'ready':True}), \
+        with mock.patch.object(runtime_api,'resource_report',return_value={'ready':True}), \
                 mock.patch.object(shared,'run_training_pending',return_value={'status':'no_synthetic_cases'}), \
                 mock.patch.object(sys,'argv',[str(entry),'learning-shared','run-project',str(self.project)]), \
                 redirect_stdout(out),redirect_stderr(err):

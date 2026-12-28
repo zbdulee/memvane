@@ -4,6 +4,8 @@
 
 개발 가드의 명시적 보정은 `memvane.runtime.api`의 보정 창 로드, 자원 판정, 보정 해시를 사용한다. 짧은 검사 제한, 시작 전 거절, 진행 기록 이후의 중단은 기존 가드의 결과 처리 경로를 따른다.
 
+학습 worker와 개발 가드는 `memvane.runtime.api.resource_report`로 자원 관측을 요청한다. 일반 teacher는 이 API를 직접 import하고 기본 teacher는 일반 teacher의 바인딩을 사용한다.
+
 학습 상태 디렉터리 검사와 잠금의 구현은 `memvane.kernel.atomic_rename`에 있다.
 
 ## CGC 영향
@@ -14,6 +16,7 @@ CodeGraphContext의 worktree 경로 지정 호출·import 조회를 소스 검�
 |---|---|---|
 | 학습 상태 검사와 잠금 | `learning_profile`, `learning_queue`, `training_cursor`, `candidate_apply`, `candidate_rollback`, `global_selector`, `global_selector_apply`, `global_selector_read`, `inference_service`, `default_enrollment` | `test_learning_lease_aliases.py` |
 | 개발 가드 보정 | `development_guard.run_job → _run_job`, `_run_job → violation` | `tests/guard/development_guard_test.py`, runtime의 `test_calibration_capability.py` 및 `test_calibration_policy.py` |
+| 학습 자원 보고 | `automatic_staging`, `general_teacher`, `default_teacher`, `global_selector`, `local_cycle`, `project_worker`, `resident`, `shared_dispatch`, `shared_run`, `shared_train`, `project_learning_setup`, `development_guard` | 학습 admission·worker·selector·갱신 검사, LP-1, 이전 번들 fixture와 runtime 보정 검사 |
 | 현재 어댑터 경로 | `selector_heal`, `host_self`, `project_scope`, `runtime_activation`, `default_enrollment`, `default_renewal_plan` | host inventory·selector rebind·default enrollment·selector 유지보수·갱신 시험과 `renewal_fixture.py`·`old_bundle_121.py` |
 | 추론과 등록 | `inference_service._policy`, `live_select.choose`, `bundle_adapter.running_adapter`, `shared.inference_argv`, `shared._policy` | `test_adapter_update_119.py`, `test_host_inventory_119.py`, `test_inference_service_119.py`, `test_context_learning_inference_service.py`, `test_context_learning_selector_heal_rebind.py`, `context_learning_inference_argv.py` |
 | 학습 실행 | `local_cycle.VerifiedLayaTrainer.__init__`, `automatic_staging._trainer`, `shared_train.train_due`, `shared_train.observe_trial`, `global_selector._make_trainer`, `context_learning_auto.run`, `context_learning_cli.execute` | `test_context_learning_local_adapter_binding.py`, `test_context_learning_project_worker.py`, 공유 학습 scenario 스크립트, `renewal_fixture.py` 및 이를 사용하는 프로젝트·갱신·출시 이력 테스트 |

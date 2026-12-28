@@ -5,6 +5,7 @@ each name it shares with ``shared`` through that module when it runs.
 """
 from __future__ import annotations
 
+from memvane.runtime import api as runtime_api
 import fcntl
 import os
 import secrets
@@ -105,7 +106,7 @@ def run(root, *, project=None, sync_config=None, wait_for_lock=False):
     try:
         if telemetry_job:
             try:
-                before_report = _shared.resource_report(_shared._policy(root), detailed=True)
+                before_report = runtime_api.resource_report(_shared._policy(root), detailed=True)
             except Exception:
                 before_report = {}
         synced = _shared.sync_reviewed(sync_config, project) if sync_config is not None else None
@@ -124,7 +125,7 @@ def run(root, *, project=None, sync_config=None, wait_for_lock=False):
         if telemetry_job:
             resources = meter.stop()
             try:
-                after_report = _shared.resource_report(_shared._policy(root), detailed=True)
+                after_report = runtime_api.resource_report(_shared._policy(root), detailed=True)
             except Exception:
                 after_report = {}
             _shared.telemetry_emit(telemetry_path, "finished", status=worker_status,

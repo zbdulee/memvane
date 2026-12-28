@@ -176,11 +176,11 @@ def _make_trainer(groot: Path, policy: dict, trainer_factory, *, control=None, f
     else:
         if Path(policy['trainerArgv'][1]).resolve() != adapter_path().resolve():
             raise ValueError('invalid_global_trainer')
-        from . import shared
+        from memvane.runtime import api as runtime_api
         trainer = VerifiedLayaTrainer(
             policy['trainerArgv'], proof_cache_dir=groot,
             max_seconds=policy['safetySeconds'], max_rss_mib=policy['maxRssMib'],
-            pressure_probe=lambda **opts: shared.resource_report(policy, detailed=True, admission=False, **opts),
+            pressure_probe=lambda **opts: runtime_api.resource_report(policy, detailed=True, admission=False, **opts),
             require_monitor=True,
         )
     trainer.learning_control = control
@@ -292,8 +292,8 @@ def _target_family(groot: Path, *, strict=False):
 
 
 def _check_idle_and_resources(policy, controller, resource_probe):
-    from . import shared
-    probe = resource_probe or (lambda pol: shared.resource_report(pol, detailed=True))
+    from memvane.runtime import api as runtime_api
+    probe = resource_probe or (lambda pol: runtime_api.resource_report(pol, detailed=True))
     report = probe(policy)
     verdict = controller.check(policy, report)
     return verdict['ready'], {**(report or {}), **verdict}
@@ -440,8 +440,8 @@ def _ensure_trained(groot: Path, anchor: dict, cycle_id: str, folder: Path, arti
     ready, report = _check_idle_and_resources(view, controller, resource_probe)
     # The veto's retry counts from when the probe answered.
     if not ready:return None, _defer_before_start(groot, cycle_id, scan['clock'](), report, scan)
-    from . import shared
-    probe = resource_probe or (lambda pol: shared.resource_report(pol, detailed=True))
+    from memvane.runtime import api as runtime_api
+    probe = resource_probe or (lambda pol: runtime_api.resource_report(pol, detailed=True))
     try:
         with controller.training(view, probe(view)) as (coord_fd, _):
             admitted_ns = diagnostics.clock_ns()

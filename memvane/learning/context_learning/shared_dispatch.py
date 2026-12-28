@@ -160,7 +160,7 @@ def _spawn_owned(root, project, command, lease_fd, spawn, *, job, job_id):
 def _spawn_preflight(root):
     """Check the enrolled minimum before taking a start or choosing a trainer."""
     from .project_scope import present
-    from .shared import resource_report
+    from memvane.runtime.api import resource_report
 
     if not present(root):return None
     policy = read_private_json(root / 'shared-policy.json')

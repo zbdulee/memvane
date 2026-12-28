@@ -10,6 +10,7 @@ namespace, so a run can be continued from the same directories.
 """
 from __future__ import annotations
 
+from memvane.runtime import api as runtime_api
 import io
 import json
 import os
@@ -47,6 +48,7 @@ if _lp1:
         from memvane.learning.context_learning import (automatic_staging, candidate_apply,
                                                        general_teacher, global_selector, shared)
         from memvane.learning.tests import lp1
+        from memvane.runtime import api as runtime_api
         tempfile.tempdir = config['tmp']
         real = general_teacher.process_pending_default
         fixture = lp1.ChildFixture(config)
@@ -59,7 +61,7 @@ if _lp1:
             mock.patch.object(target, name, value).start()
         import time
         report = lambda *a, **k: dict(lp1.READY, observed_at_mono=time.monotonic())
-        for module in (shared, general_teacher):
+        for module in (runtime_api, general_teacher):
             mock.patch.object(module, 'resource_report', report).start()
         if config.get('seeded'):
             # Seeded gold rows name no real source file: the source check is answered for them.
@@ -157,7 +159,7 @@ class Lp1Fixture(EnabledInstall):
                 (general_teacher, 'process_pending_default',
                  lambda root, project, policy, **k: real(root, project, policy, environ=self.environ, **k)),
                 (global_selector, 'delegates_training', lambda *a, **k: False),
-                (shared, 'resource_report', report),
+                (runtime_api, 'resource_report', report),
                 (general_teacher, 'resource_report', report),
                 (automatic_staging, '_trainer', lambda *a, **k: FakeTrainer(self)),
                 (candidate_apply, 'service_transport', lambda *a: self.transport)):

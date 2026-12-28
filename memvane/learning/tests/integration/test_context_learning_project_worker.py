@@ -1,3 +1,4 @@
+from memvane.runtime import api as runtime_api
 import copy
 import json
 from pathlib import Path
@@ -26,7 +27,7 @@ class ProjectWorkerTests(unittest.TestCase):
             self.events.append('train');return {'status':'waiting_fresh_train','train':0,'required':5}
         with patch('memvane.learning.context_learning.shared._safe_root',return_value=self.state), \
              patch('memvane.learning.context_learning.shared._policy',return_value={'enabled':True}), \
-             patch('memvane.learning.context_learning.shared.resource_report',return_value={'ready':ready}), \
+             patch('memvane.runtime.api.resource_report',return_value={'ready':ready}), \
              patch('memvane.learning.context_learning.project_scope.require',return_value={'projectRoot':str(self.project)}), \
              patch('memvane.learning.context_learning.general_teacher.process_pending',side_effect=gold), \
              patch('memvane.learning.context_learning.general_teacher.read_weekly_quota',return_value={'remainingPercent':80}), \
@@ -62,7 +63,7 @@ class ProjectWorkerTests(unittest.TestCase):
             from memvane.learning.context_learning import shared,project_scope,general_teacher
             with patch.object(shared,'_safe_root',return_value=self.state), \
                  patch.object(shared,'_policy',return_value={}), \
-                 patch.object(shared,'resource_report',return_value={'ready':True}), \
+                 patch.object(runtime_api,'resource_report',return_value={'ready':True}), \
                  patch.object(project_scope,'require',return_value={}), \
                  patch.object(general_teacher,'process_pending',return_value={'status':'drained'}), \
                  patch.object(shared,'run_training_pending',return_value={'status':'waiting_fresh_train'}) as train:
@@ -119,7 +120,7 @@ class ProjectWorkerTests(unittest.TestCase):
             emitted=[]
             with patch.object(shared,'_safe_root',return_value=self.state), \
                  patch.object(shared,'_policy',return_value=policy), \
-                 patch.object(shared,'resource_report',return_value={'ready':True}), \
+                 patch.object(runtime_api,'resource_report',return_value={'ready':True}), \
                  patch.object(project_scope,'require',side_effect=ValueError('project_scope_binding_changed')), \
                  patch.object(general_teacher,'process_pending',side_effect=AssertionError('teacher')), \
                  patch.object(shared,'run_training_pending',side_effect=AssertionError('cycle')), \

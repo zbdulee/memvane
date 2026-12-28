@@ -1,4 +1,5 @@
 """First-load admission uses the measured footprint, not the RSS ceiling."""
+from memvane.runtime import api as runtime_api
 import json
 import os
 from pathlib import Path
@@ -347,7 +348,7 @@ class TrainerFootprintTests(unittest.TestCase):
         for trainer in (legacy, cli):
             with self.subTest(trainer=type(trainer).__name__), patch.dict(os.environ, {'QMD_SETUP_GUARD_FIXTURE': '0'}), \
                     patch.object(legacy, '_prepare'), patch.object(runtime, 'coordinator', return_value=controller), \
-                    patch.object(shared, 'resource_report', return_value={**observed, 'available_mib': 5119}) as probe, \
+                    patch.object(runtime_api, 'resource_report', return_value={**observed, 'available_mib': 5119}) as probe, \
                     patch.object(trainer, '_call', return_value='trained') as execute:
                 with self.assertRaises(ResourceDeferred) as rejected:
                     trainer.call('train', {}, self.root/'result.json', cwd=self.root)

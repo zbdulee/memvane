@@ -147,7 +147,7 @@ class _TwoProjectGlobalFixture(EnabledInstall):
         for target, name, value in (
                 (general_teacher, 'process_pending_default',
                  lambda root, project, policy, **k: real_teacher(root, project, policy, environ=self.environ, **k)),
-                (shared, 'resource_report', report),
+                (runtime_api, 'resource_report', report),
                 (general_teacher, 'resource_report', report)):
             self.patches.enter_context(mock.patch.object(target, name, value))
 

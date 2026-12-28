@@ -56,7 +56,7 @@ def _trainer(policy, factory, *, root=None, control=None, fds=(), coordination_f
     adapter = adapter_path().resolve()
     if Path(policy['trainerArgv'][1]).resolve() != adapter:
         raise ValueError('invalid_shared_trainer')
-    from .shared import resource_report
+    from memvane.runtime.api import resource_report
     trainer = VerifiedLayaTrainer(policy['trainerArgv'], proof_cache_dir=root,
         deadline=deadline,
         max_seconds=policy['safetySeconds'], max_rss_mib=policy['maxRssMib'],
@@ -83,7 +83,7 @@ def _quality_ready(train, validation, cohort, *, min_nonempty=0):
 def train_due_staged(root, policy, grant, *, trainer_factory=None, coordinator=None):
     from memvane.runtime.api import preparation
     from memvane.runtime.types import WakeRetry
-    from .shared import resource_report
+    from memvane.runtime.api import resource_report
     try:
         with preparation():prepared=_prepare_staged(root,policy,grant)
     except ResourceDeferred as exc:
@@ -478,7 +478,7 @@ def _evaluate_staged(root,policy,grant,job,stage,train,validation,cohort_train,*
 def evaluate_pending(root,policy,cycle_id,*,trainer_factory=None,coordinator=None):
     """Quality-only recovery: never reserves or calls a training operation."""
     from memvane.runtime.api import preparation
-    from .shared import resource_report
+    from memvane.runtime.api import resource_report
     from memvane.runtime.api import coordinator as Coordinator
     try:
         with preparation():prepared=_prepare_evaluation(root,policy,cycle_id)
