@@ -504,7 +504,6 @@ print(json.dumps({{'source': worker.__file__, 'row': result, 'boundaryCalls': bo
         from memvane.kernel.paths import GitUnavailable
         from memvane.sync import product_sync_worker as sync
         from memvane.wiki.compile import selected_execution as compile_execution
-        from memvane.wiki.compile.ledger_upgrade import upgrade_needed
         from memvane.wiki.verify import review_queue
 
         self._publish_released_inconclusive([{'sourcePath': SOURCE_REL, 'quote': 'Durable claim'}])
@@ -513,7 +512,7 @@ print(json.dumps({{'source': worker.__file__, 'row': result, 'boundaryCalls': bo
             for _ in range(4):
                 if store.convert_image_history('.memvane/wiki'):
                     break
-        self.assertFalse(upgrade_needed(self.root))
+            self.assertFalse(store.image_history_upgrade_needed())
         config = {**self.config(), 'settingsModel': 'minimal', 'skipPaths': ['unrelated/']}
         decision = {'state': 'candidate', 'projectRoot': str(self.root),
                     'recallSettings': {'skipPaths': config['skipPaths']}}
