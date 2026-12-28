@@ -73,6 +73,10 @@ class BundleIdentity:
                 pass
         return max(versions) if versions else None
 
+    def take_listing_failure(self):
+        from memvane.runtime import host_inventory
+        return host_inventory.take_failure()
+
     def preferred_background(self):
         return self.preferred(background=True)
 
@@ -157,7 +161,7 @@ def _read_json(path, limit=1024 * 1024):
         os.close(fd)
 
 
-def _host_listing(name, home):
+def _listing_path(name):
     safe = []
     try:
         cwd = Path.cwd().resolve(strict=True)
@@ -185,13 +189,22 @@ def _host_listing(name, home):
     if (not stat.S_ISREG(info.st_mode) or info.st_uid not in (0, os.getuid())
             or info.st_mode & 0o022):
         raise ValueError('bundle_inventory_unsafe')
+    return executable, safe_path
+
+
+def _host_listing(name, home):
+    executable, safe_path = _listing_path(name)
     env = {key: os.environ[key] for key in ('PATH', 'LANG', 'LC_ALL', 'USER', 'LOGNAME', 'TMPDIR',
                                             'CODEX_HOME', 'CLAUDE_CONFIG_DIR')
            if key in os.environ}
     env.update(PATH=safe_path, HOME=str(home), QMD_SANDBOX='1', PYTHONDONTWRITEBYTECODE='1')
-    child = subprocess.run([str(executable), 'plugin', 'list', '--json'], cwd='/', env=env,
-                           stdin=subprocess.DEVNULL, capture_output=True,
-                           timeout=HOST_LISTING_TIMEOUT_SECONDS, check=False)
+    try:
+        child = subprocess.run([str(executable), 'plugin', 'list', '--json'], cwd='/', env=env,
+                               stdin=subprocess.DEVNULL, capture_output=True,
+                               timeout=HOST_LISTING_TIMEOUT_SECONDS, check=False)
+    except subprocess.TimeoutExpired:
+        _BACKGROUND_INVENTORY['timeout'] = True
+        raise
     if child.returncode != 0 or len(child.stdout) > 1024 * 1024:
         raise ValueError('bundle_inventory_unavailable')
     return json.loads(child.stdout.decode('utf8'))
@@ -475,31 +488,66 @@ def fast_installed(*, home=None, host=None):
     return max(found, key=lambda item: (item[0], str(item[1])))[1] if found else None
 
 
+def _valid_root(root):
+    if root is None:
+        return True
+    try:
+        path = Path(root)
+        if not path.is_absolute() or path.resolve(strict=True) != path or not _under_host_root(path):
+            return False
+        _safe_node(path / 'entry', directory=True)
+        _safe_node(path / 'entry' / 'run.py', directory=False)
+        manifest = _read_json(path / 'plugin.json', limit=65536)
+        key = version_key(manifest.get('version'))
+        return bool(manifest.get('name') == 'memvane' and key and key[0] == 1)
+    except (OSError, RuntimeError, ValueError, AttributeError, TypeError):
+        return False
+
+
+def _list_background(attempt):
+    started = time.monotonic()
+    cache = _BACKGROUND_INVENTORY
+    cache.update(readable=False, failed=False, timeout=False)
+    try:
+        root = latest_installed()
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, UnicodeError, subprocess.TimeoutExpired) as exc:
+        root = None
+        cache.update(failed=True, timeout=isinstance(exc, subprocess.TimeoutExpired))
+    failure = None
+    ttl = INVENTORY_CACHE_SECONDS
+    if cache['failed']:
+        failure = 'host_listing_timeout' if cache['timeout'] else 'host_listing_failed'
+        ttl = INVENTORY_RETRY_BACKOFF[min(attempt, len(INVENTORY_RETRY_BACKOFF))-1]
+    now = time.time()
+    return dict(at=now, until=now+ttl, root=str(root) if root else None, certain=cache['readable'],
+                failure=failure, failures=attempt if failure else 0, reported=False,
+                ms=round((time.monotonic()-started)*1000))
+
+
 def background_installed():
-    """Refresh host evidence on file changes or after a cache/retry backoff."""
-    now = time.monotonic()
-    stamp = _inventory_stamp()
-    stamp_changed = stamp != _BACKGROUND_INVENTORY.get('stamp')
-    if now >= _BACKGROUND_INVENTORY['until'] or stamp_changed:
-        if stamp_changed:
-            _BACKGROUND_INVENTORY['failures'] = 0
-        _BACKGROUND_INVENTORY['readable'] = False
-        _BACKGROUND_INVENTORY['failed'] = False
-        try:
-            root = latest_installed()
-        except (OSError, ValueError, TypeError, KeyError, AttributeError, UnicodeError, subprocess.TimeoutExpired):
-            root = None
-            _BACKGROUND_INVENTORY['failed'] = True
-        failed = bool(_BACKGROUND_INVENTORY.get('failed'))
-        # Every host record was read and none enables MemVane: the absence is timed from its first sight.
-        since = (None if root is not None or _BACKGROUND_INVENTORY['readable'] is not True else
-                 _BACKGROUND_INVENTORY.get('absentSince') or time.monotonic())
-        failures = (_BACKGROUND_INVENTORY.get('failures', 0) + 1) if failed else 0
-        ttl = (INVENTORY_RETRY_BACKOFF[min(failures - 1, len(INVENTORY_RETRY_BACKOFF) - 1)]
-               if failed else INVENTORY_CACHE_SECONDS)
-        _BACKGROUND_INVENTORY.update(root=root, stamp=stamp, absentSince=since,
-                                     failures=failures, until=time.monotonic() + ttl)
-    return _BACKGROUND_INVENTORY['root']
+    """A shared success can stay in memory. Recheck unknown answers for a completed listing."""
+    cache = _BACKGROUND_INVENTORY
+    from memvane.runtime import host_inventory
+    shared = host_inventory.shared()
+    stamp = host_inventory.key_for(_inventory_stamp())
+    same = stamp == cache.get('stamp') and shared == cache.get('shared')
+    now = time.time() if shared else time.monotonic()
+    if same and 0 < cache['until'] - now <= 3900 and (not shared or _valid_root(cache['root'])):
+        return cache['root']
+    row, local = host_inventory.lookup(stamp, _valid_root, _list_background) if shared else (None, True)
+    if local:
+        row = _list_background(1 + (cache.get('failures', 0) if same else 0))
+    if row is None:
+        cache.update(root=None, until=0, absentSince=None)
+        return None
+    root = Path(row['root']) if row['root'] else None
+    since = None
+    if not root and row['certain']:
+        since = (same and cache.get('absentSince')) or time.monotonic()
+    until = row['until'] if shared else time.monotonic() + (row['until'] - row['at'])
+    cache.update(root=root, stamp=stamp, shared=shared, absentSince=since, failures=row['failures'],
+                 until=0 if not local and row['failure'] else until)
+    return root
 
 
 def _under_host_root(root):
@@ -532,10 +580,16 @@ def _inventory_stamp():
     except (OSError, ValueError, TypeError, UnicodeError):
         pass
     result = []
+    for name in ('codex', 'claude'):
+        try:
+            paths.append(_listing_path(name)[0])
+        except (OSError, RuntimeError, ValueError):
+            result.append((name, None))
     for path in paths:
         try:
-            result.append((str(path), _identity(path)))
-        except (OSError, ValueError):
+            target = path.resolve(strict=True)
+            result.append((str(path), str(target), _identity(target)[1:]))
+        except (OSError, RuntimeError, ValueError):
             result.append((str(path), None))
     return tuple(result)
 

@@ -45,7 +45,7 @@ A의 대기가 B의 반복 속도를 늦추고 있다. 같은 릴리스에 함�
 
 ### 파일
 
-- 위치는 wake 큐 옆 `<state base>/wake/runtime-host-inventory.json`이다. 소유자는 runtime 도메인의 `host_bundle.py`다.
+- 위치는 wake 큐 옆 `<state base>/wake/runtime-host-inventory.json`이다. 소유자는 runtime 도메인의 `host_inventory.py`다. `host_bundle.py`는 목록과 번들을 검증한다.
 - 디렉터리 0700, 파일 0600이다. `private_json.read_private_json`으로 읽고 `atomic_rename.atomic_json`으로 바꾼다.
 - 지워도 되는 파생물이다. 없거나 깨지면 목록을 한 번 다시 읽는다.
 - 쓰는 조건은 `MEMVANE_TEST_RUNTIME_ROOT`가 있거나, `QMD_SETUP_GUARD_FIXTURE`가 `1`이 아니면서 이 번들이 실제 계정의 호스트 설치 경로(`installed_plugin_root(account=실제 계정 홈)`)에 있을 때다. 그 밖의 개발 사본은 지금처럼 메모리만 쓴다.
@@ -56,7 +56,7 @@ A의 대기가 B의 반복 속도를 늦추고 있다. 같은 릴리스에 함�
 ```
 
 - `key`는 `_inventory_stamp()`의 경로와 identity(장치 번호 제외), 실행 파일 `codex`·`claude`의 실제 경로와 identity를 합친 digest다. 설정 홈이나 PATH가 다른 프로세스는 다른 항목을 쓴다.
-- `_inventory_stamp()`는 symlink인 기록 파일의 identity를 비워 둔다. key에는 그 대상의 실제 경로와 identity를 더해 대상의 변경도 새 항목이 되게 한다.
+- `_inventory_stamp()`는 설정 파일의 원래 경로와 symlink를 푼 경로, 대상의 identity를 함께 쓴다. 실행 파일은 목록 명령과 같은 안전한 PATH에서 고른다.
 - 최신 8개만 둔다. 설정이 바뀌면 key가 바뀌므로 실패 횟수가 0에서 시작한다. 별도 무효화 코드는 없다.
 - 유효 조건은 `0 < until - now <= 3,900`이다. 남은 유효 시간이 3,900초를 넘을 때만 만료 전에 다시 읽는다. 방금 쓴 항목이 견디는 시계 후퇴는 1시간짜리(성공, 세 번째 이후 실패) 300초, 300초짜리(시작 기록, 두 번째 실패) 3,600초, 60초짜리(첫 실패) 3,840초이고, 지난 시간만큼 늘어난다. 시계가 뒤로 가도 한 항목은 그때부터 최대 3,900초 유지된다.
 - 읽은 `root`는 `_under_host_root`를 통과하고(Codex·Claude의 `plugins/cache`, Hermes의 `plugins`) manifest를 읽을 수 있을 때만 쓴다. 아니면 다시 읽는다.
@@ -261,7 +261,7 @@ key가 같다는 것은 설치 기록 파일이 그대로라는 뜻이다. 아�
 | 원장 손상 | 판정 중단, 원장과 캐시 보존 | 복구 뒤 자연 wake | 0 |
 | 같은 초 같은 바이트 또는 재부팅으로 장치 번호만 변경 | 같은 SHA의 완료 행 유지 | 없음 | 0 |
 | 중복 검토 꺼짐, compile 꺼짐 | 검토 0초로 끝, 표시는 남음 | 없음. 켜면 이어감 | 0 |
-| A의 명령이 끝나지 않는 호스트 | 순회 회차는 기다리지 않음 | 30초 간격 | 0 |
+| A의 명령이 끝나지 않는 호스트 | 명령을 맡은 프로세스만 최대 120초 대기 | 공유 중 30초 간격 | 0 |
 
 ## 더 단순한 대안
 
@@ -285,9 +285,10 @@ key가 같다는 것은 설치 기록 파일이 그대로라는 뜻이다. 아�
 | 바꾸는 기호 | 호출부 |
 |---|---|
 | `host_bundle.background_installed` | `entry_argv`, `preferred`, `latest_background`, `background_absent_seconds`, `retire_old_helpers`, `runtime_wake_timer.timer` |
-| `host_bundle.latest_installed`, `_inventory`, `_host_listing`, `_inventory_stamp` | 같은 모듈 안(`background_installed`, `latest_installed`, `_codex_inventory`·`_claude_listing`, `background_installed`) |
+| `host_bundle.latest_installed`, `_inventory`, `_host_listing`, `_inventory_stamp` | 같은 모듈 안(`_list_background`, `latest_installed`, `_codex_inventory`·`_claude_listing`, `background_installed`) |
 | `BundleIdentity`의 간접 사용처 | `runtime_work`(`drain`, `_uninstalled`, `_wake`, `_arm_timer`, `_handoff`, `_drain_and_rewake`), `runtime_monitor`, `resident_service`, `ui/lifecycle.probe_installed_bundle`, `host/session_notice`, `app/setup_entry`, `app/runtime_dispatch._run_target` |
 | `host_bundle` import | `runtime/api.py`, `runtime/runtime_monitor.py`, `runtime/runtime_work.py`, `runtime/runtime_wake_timer.py` |
+| `host_inventory` | `host_bundle.background_installed`와 `BundleIdentity.take_listing_failure`가 사용. `runtime_dispatch._event`는 `run`에서 호출 |
 | `app/runtime_dispatch.run` | `app/wiring.laya_sync`, `laya_compile`, `app/wake_entry.main` |
 | `local_duplicate_pairs` | `wiki/compile/api.py` → `selected_execution._review_existing_cards` → `dedup.review` → `wiki_dedup_review._queue_local_pairs` |
 | `overlay`, `refresh` | `matches`, `local_duplicate_pairs`. `matches`는 `wiki_compile.query_wiki_candidates`, `wiki_compile_worker.gather_similar_pages`가 쓴다 |
@@ -301,7 +302,9 @@ key가 같다는 것은 설치 기록 파일이 그대로라는 뜻이다. 아�
 
 | 대상 | 시험 | 할 일 |
 |---|---|---|
-| A | `test_host_bundle_handoff.py` | `_BACKGROUND_INVENTORY`를 비워 재실행을 기대하는 자리는 공유 파일도 비운다. 한도 60초 이상 단정은 그대로 |
+| A | `test_host_bundle_handoff.py` | 설치 경로 밖은 메모리 백오프 유지. 한도 60초 이상 단정은 그대로 |
+| A | `test_host_inventory.py`, `test_listing_event.py`, `test_runtime_dispatch.py` | 실제 프로세스, v1.1.18 wake 행 보존, 프로젝트 로그 |
+| B | `test_sweep_wake.py` | 순회, 원장 기록과 재개, 요청 소비, 판정 호출 수 |
 | A | `test_uninstalled_110.py`, `test_learning_wake_bundle.py`, `tests/e2e/handoff_four_processes.py`, resident의 번들 시험 | 기대값 그대로. 개발 사본이 실제 상태를 쓰지 않는지 확인 |
 | B | `test_selected_execution_queue.py`의 `test_lifecycle_worker_connects_dedup_review_to_the_compile_pass` | `request_lifecycle` 1회 단정을 compile wake 1회·조사 요청 0회로 바꿈 |
 | B | `test_wiki_auto_maintenance.py`, `test_automatic_wiki_dedup.py`, `test_dedup_verdict_recovery.py`, `test_retrieval_overlay.py`, `test_lifecycle_restart_recovery.py`, `test_lifecycle_compile_pass.py`, `test_lifecycle_requests.py` | 기대값 그대로 |
@@ -310,7 +313,7 @@ key가 같다는 것은 설치 기록 파일이 그대로라는 뜻이다. 아�
 
 | 데이터 | writer | reader | v1.1.18 writer |
 |---|---|---|---|
-| `runtime-host-inventory.json` | `host_bundle`(시작, 결과, `reported`) | `host_bundle` | 없음 |
+| `runtime-host-inventory.json` | `host_inventory._reserve`(시작), `lookup`(결과), `take_failure`(reported) | `host_inventory._read` | 없음 |
 | `cards.sqlite`의 `dedup_cursor` | `local_duplicate_pairs` | `local_duplicate_pairs`, `selected_execution`(읽기 전용) | `local_duplicate_pairs`: 마지막 경로 또는 빈 값 |
 | `cards.sqlite`의 `swept` | `_sweep`, `refresh`(삭제), `overlay`(초기화) | `_sweep`, `_local_duplicate_for` | 없음 |
 | `cards.sqlite`의 `cards`·`search`·`seen`·`state` | `refresh`, `matches`(`status`) | 같은 모듈 | 같은 모양 |
@@ -318,7 +321,7 @@ key가 같다는 것은 설치 기록 파일이 그대로라는 뜻이다. 아�
 | 수명 주기 요청·처리 파일 | `lifecycle_requests.record`·`claim`·`ack`·`release` | `pending_state`, `claim` | 같은 모양. `delay`가 붙은 순회용 요청이 있을 수 있음 |
 | `runtime-wakes.sqlite3` | `WakeQueue.offer`, `drain` | `drain`, timer, monitor, UI | 같은 모양 |
 
-`host_bundle.py`, `wiki_compile_retrieval.py`, `selected_execution.py`는 v1.1.18과 같은 코드다.
+v1.1.18의 `runtime_work.WakeQueue.offer`, `wiki_compile_retrieval.local_duplicate_pairs`, `records.queue_dedup_pairs`, `lifecycle_requests.record`와 `claim`이 호환성 시험의 입력을 쓴다.
 
 ### 머지 안 된 브랜치
 
@@ -344,7 +347,9 @@ key가 같다는 것은 설치 기록 파일이 그대로라는 뜻이다. 아�
 | `test_a_shared_root_that_is_gone_is_listed_again` | 없는 `root`에서 명령 1회, 반환값에 그 경로 0회. 온전한 Hermes 번들의 답은 명령 0회 |
 | `test_a_shared_absence_starts_the_grace_in_each_process` | 새 프로세스의 `uninstalled` 거짓, 자기 300초 뒤 참 |
 | `test_an_uninstalled_copy_never_touches_the_shared_file` | 개발 사본에서 파일 생성 0, 메모리 백오프 그대로 |
-| `test_one_event_records_a_failed_listing` | 실패 1번과 wake 3개에서 `runtime.bundle` 1줄, 이유와 `failures` |
+| `test_busy_queue_defers_instead_of_listing` | 큐 잠금 중 실행 0회, 해제 뒤 1회 |
+| `test_listing_timeout_is_reported_once_and_no_hook_reads_the_cache` | 120초 제한, 시간 초과 알림 1회, 빠른 조회의 큐 접근 0회 |
+| `test_one_event_records_a_failed_listing` | 공개 API가 실패 1건을 넘기는 wake 3개에서 `runtime.bundle` 1줄, 이유와 `failures`. 실제 파일에서 한 번만 가져오는 검사는 runtime 시험이 맡는다 |
 | `test_1200_cards_at_cursor_50_finish_in_24_passes` | v1.1.18 writer가 만든 overlay에서 301·1,200·1,251장 각각 회차 7·24·26, 조사 요청 0, 한 장 변경은 1회 |
 | `test_9567_cards_need_192_sweep_passes`(순수 모형, 조회는 가짜) | 회차 192, 방문 9,567, 두 번 본 카드 0 |
 | `test_queued_pairs_alone_finish_by_the_judge_limit` | 순회가 끝난 상태의 대기 쌍 20개에서 회차 3, 판정 8·8·4, 조사 요청 0 |

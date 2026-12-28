@@ -1242,6 +1242,11 @@
       "layer": "adapter",
       "pinned": false
     },
+    "memvane/runtime/host_inventory.py": {
+      "context": "runtime",
+      "layer": "adapter",
+      "pinned": false
+    },
     "memvane/runtime/memory_policy.py": {
       "context": "runtime",
       "layer": "adapter",

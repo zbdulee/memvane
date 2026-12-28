@@ -47,6 +47,8 @@ wake 이벤트의 `outcome`은 dispatcher(`memvane/app/runtime_dispatch.py`)가 
 
 백그라운드 프로세스는 호스트 설치 기록과 경로·manifest를 확인한 최신 1.x 번들에서 실행한다. 자기 번들이 사라지거나 바뀌면 timer와 worker는 기존 wake를 보존하고 후속 프로세스에 넘긴다. 설치 기록을 확인할 수 없으면 기존 큐를 남긴 채 재시도하며, 백그라운드 번들 목록 확인 실패는 1시간이 아니라 짧은 재시도 간격(60초→300초→3600초 백오프, 설치 기록 변경 시 초기화) 뒤 다시 확인한다. 프로젝트의 journal·provider 증명은 후속 worker가 다시 수행한다.
 
+백그라운드 프로세스는 wake 큐 옆 `runtime-host-inventory.json`에 호스트 설정과 실행 파일별 목록 결과를 최대 8개 공유한다. 시작 기록은 300초 동안 유효하며 큐 쓰기 잠금은 파일을 읽고 쓸 때만 잡는다. 목록 명령 한도는 호스트당 120초다. 다른 프로세스가 읽는 동안에는 설치 여부를 모르는 상태로 처리하고 제거 유예 300초는 각 프로세스가 직접 센다. 완료된 목록 실패는 다음 프로젝트 wake에서 `runtime.bundle` 이벤트로 최대 한 번 남긴다. 훅의 빠른 조회는 이 파일을 읽지 않는다.
+
 `wake_cancel.py`는 한 (kind, target)의 wake 행과 overflow 여부, 큐 DB에 남아 있을 수 있는 `wake_cancellations` 감사 행을 읽기 전용으로 보여 준다(install의 `build-wake-status`). `initial_build`를 받으면 `drain`과 같은 순서로 계산한 자리(`place`: 우선 여부, 기한까지 남은 초, 실행 중인 다른 작업의 종류, 먼저 뽑힐 행의 종류별 수)를 더한다. wake 행을 지우는 경로는 없다.
 
 `Coordinator`의 gate(`provider.lock`·`control.lock`·`trainer.lock`·`compute.lock`)가 다른 holder에게 잡혀 있으면 `learning_compute_busy`(기한이 있는 대기는 `learning_inference_deadline`)로 미루고, `ResourceDeferred.report`의 `gate`에 그 gate 이름(`provider`·`control`·`trainer`·`compute`)을 싣는다. 사유 코드는 gate와 무관하게 같다. 색인·초기 빌드·recall 경로(`index_check`, `index_activity`)는 학습 gate나 추론 demand를 기다리지 않고 `index-recovery.json`으로 별도 hysteresis 상태를 유지하며, 거절 사유는 `index_deferred_resource`를 쓴다. `trainer.lock`이 잡힌 상태를 확인하면 `index-demand.json`(TTL 10초)을 기록한다. 학습 잠금이나 회수 가능량을 확인할 수 없으면 실제 가용 메모리로 판정한다. 프로젝트 trainer의 활성 RSS 예약은 색인 admission에 `total_mib` 상한까지 더한다. 전역 Selector 학습은 색인에 RSS credit을 게시하지 않고 `priority_work()`는 커밋된 group 경계에서 확인한다. 전역 trainer 부모의 hard stop과 프로젝트 trainer의 양보 기한은 계속 적용한다.
