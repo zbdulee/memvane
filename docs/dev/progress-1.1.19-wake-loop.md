@@ -135,7 +135,11 @@ key가 같다는 것은 설치 기록 파일이 그대로라는 뜻이다. 아�
 
 - `_review_existing_cards`는 `dedupScanPending`일 때만 `request_lifecycle`을 부른다. 벡터 순회는 수명 주기 자식 안에서 돌기 때문이다.
 - 그 밖의 지연(어휘 순회 남음, 판정 대기, 재시도)은 `runtime.api.request('laya-compile', root, start=False, delay=min(delay, 10,800))`만 부른다. wake 종류는 그대로다.
-- `_run_service_lifecycle`은 요청이 없고 상태가 `none`일 때 `_has_pending_dedup` 또는 순회 표시가 있으면 검토만 돌린다. 이 회차는 표시가 켜져 있을 때만 `local_duplicate_pairs`를 넘긴다. 꺼져 있으면 `local_pairs=None`으로 대기 쌍의 판정만 한다. 표시는 `errors._query_only_uri`와 `PRAGMA query_only`로 읽고, 파일이 없거나 읽지 못하면 거짓이다.
+- `_run_service_lifecycle`은 요청이 없고 상태가 `none`일 때 `_has_pending_dedup` 또는 순회 표시가 있으면 검토만 돌린다. 이 회차는 표시가 켜져 있을 때만 `local_duplicate_pairs`를 넘긴다. 꺼져 있으면 `local_pairs=None`으로 대기 쌍의 판정만 한다. 표시는 기존 파일만 여는 `mode=rw`와 `PRAGMA query_only=ON`으로 읽는다. SQLite는 중단된 쓰기의 journal을 먼저 복구할 수 있다. 파일이 없거나 안전하지 않거나 읽지 못하면 거짓이다.
+- sync 게시가 다른 위키 작업을 찾지 못하면 `wiki/dedup` 공개 API가 같은 표시를 확인한다. sync(8)와 compile(9)이 하위 dedup(6)의 캐시 상태 접근을 공유한다. 평소 디렉터리와 고정된 파일 4개를 검사하고 기존 DB를 한 번 열어 state 기본 키 한 건을 조회한다. lock 대기는 없고 카드·FTS 순회는 없다. 중단 직후 SQLite 복구 비용은 journal 크기에 달렸다. 표시가 있을 때만 검토 설정·선택 경로와 위키 디렉터리를 확인한다. 진행할 수 없으면 표시만으로 깨우지 않는다. 이 확인 자체는 sync를 예약하지 않는다.
+- 벡터 조사가 남으면 판정까지 마친 뒤 다음 요청을 먼저 기록하고 이전 요청을 ACK한다. 지연 요청을 기록할 때 처리 중인 revision은 600초를 넘어도 ACK 대상이다. 새 revision이 이미 있으면 그대로 둔다. ACK부터 하면 다음 기록 전 중단 때 마지막 요청을 잃는다.
+
+- `pair_missing`으로 쌍을 닫기 전에 양쪽의 `swept` 완료·해당 상대 기록을 무효화한다. 다른 상대의 기록은 유지한다. 캐시 변경을 먼저 커밋하므로 중단되어도 원장에 쌍이 남는다. 닫는 동작 자체는 순회를 시작하지 않는다.
 
 ### 순회가 다시 시작하는 때
 
@@ -230,6 +234,13 @@ key가 같다는 것은 설치 기록 파일이 그대로라는 뜻이다. 아�
 | 둘 다 끝, 변경 없음 | 할 일 없음 | 없음 | 0 |
 | 새 요청이 순회 도중 도착 | 새 조사 C회차, 순회는 되돌지 않음 | 요청의 wake | 0 |
 | 순회 도중 카드 변경·추가 | 그 카드만 다시 봄 | 이어지는 30초 wake | 새 증거의 J회 |
+| 대기 중 한 카드 부재, 같은 바이트로 복귀 | 두 경로를 다시 확인하고 대기·억제 증거가 없으면 쌍을 넣음 | 다음 순회 | 부재 중 0, 복귀 후 1, 같은 증거로 추가 0 |
+| 부재 쌍 무효화 전·후, 원장 닫기 전 중단 | 대기 쌍 유지, 무효화 재실행 가능 | 다음 compile | 부재 중 0 |
+| 캐시 갱신 중 SIGKILL, hot journal | SQLite가 직전 커밋까지 복구, 시작 표시 유지 | 다음 compile 또는 sync | 복구 0 |
+| 캐시 없음·심볼릭 링크·외부 파일 | 새 파일 생성·대상 변경 없음 | 표시로 깨우지 않음 | 0 |
+| 검토 꺼짐·선택 불가·위키 없음 | 표시 유지 | 표시로 깨우지 않음 | 0 |
+| 600초 초과, 벡터 재요청 기록 전 중단 | 기존 요청 미승인 | 다시 잡음 | 저장 판정 추가 0 |
+| 벡터 재요청 기록 뒤 ACK 전·후 중단 | 더 높은 revision 유지 | 지연 만료 후 조사 | 저장 판정 추가 0 |
 | 순회 도중 카드 삭제 | 행을 지움. 원장의 쌍은 `pair_missing`으로 닫힘 | 같음 | 0 |
 | 원장에 쌍을 넣기 전 중단 | 첫 표시가 남고 `swept`만 롤백되어 같은 카드를 다시 봄 | `running` 행이 `pending`으로 돌아옴 | 0 |
 | 쌍을 넣은 뒤, overlay 커밋 전 중단 | 쌍은 대기로 남음. 다시 보면 대기 쌍이라 건너뜀 | 같음 | 0(판정은 1회 그대로) |
@@ -256,7 +267,7 @@ key가 같다는 것은 설치 기록 파일이 그대로라는 뜻이다. 아�
 | CLI 계속 실패 | 순회 한 회차 뒤 앞 쌍 재시도 | d초 뒤 compile | T초에 최대 1 + floor(T/d) |
 | 판정 저장 후 쓰기 실패 | 저장된 판정 재사용 | 60초(닫기만 실패하면 30초) 뒤 compile | 추가 0 |
 | 이미 대기 중인 쌍의 prepared discard_intent가 계속 복구되지 않음 | 순회는 진행, 쌍은 보존 | 60초마다 compile | 0 |
-| wake 요청 실패·용량 초과 폐기 | 표시와 대기 쌍 유지, 로그 | 다음 자연 wake | 추가 0 |
+| wake 요청 실패·용량 초과 폐기 | 표시와 대기 쌍 유지, 로그 | 다음 sync 게시 또는 compile | 추가 0 |
 | 순회 중 identity 변경 | swept를 비우고 표시 유지, 전 카드 재확인 | 다음 회차 | 증거 일치 0, 나머지 J회 |
 | 원장 손상 | 판정 중단, 원장과 캐시 보존 | 복구 뒤 자연 wake | 0 |
 | 같은 초 같은 바이트 또는 재부팅으로 장치 번호만 변경 | 같은 SHA의 완료 행 유지 | 없음 | 0 |
@@ -294,6 +305,8 @@ key가 같다는 것은 설치 기록 파일이 그대로라는 뜻이다. 아�
 | `overlay`, `refresh` | `matches`, `local_duplicate_pairs`. `matches`는 `wiki_compile.query_wiki_candidates`, `wiki_compile_worker.gather_similar_pages`가 쓴다 |
 | `_review_existing_cards` | `_settle_lifecycle_result`, `_run_service_lifecycle` |
 | `_run_service_lifecycle` | `_pre_worker_lifecycle`, `_run`, `_service_lifecycle` |
+| `sweep_pending` | `_run_service_lifecycle`, sync의 `_after_sync` → `_wake_capacity_jobs` → `_has_open_wiki_work` → dedup API |
+| `record` | `lifecycle_requests.request` ← `workspace.request_lifecycle`. 지연 요청은 `_review_existing_cards`에서만 보냄 |
 | `wiki_dedup_review.run`, `drain_pairs` | `wiki/dedup/api.review`, `run` |
 | `request_lifecycle`(바꾸지 않음, 호출만 줄어듦) | `host_response._request_wiki_lifecycle`, `external_edits.drain`, `_review_existing_cards` |
 | `pipeline.dedup_pairs` | `records.dedup_queue` → `wiki_ledger` CLI, `_has_pending_dedup`, `wiki_dedup_resolve.main`, `wiki_dedup_review`, `wiki_dedup_scan.run` |
@@ -304,6 +317,7 @@ key가 같다는 것은 설치 기록 파일이 그대로라는 뜻이다. 아�
 |---|---|---|
 | A | `test_host_bundle_handoff.py` | 설치 경로 밖은 메모리 백오프 유지. 한도 60초 이상 단정은 그대로 |
 | A | `test_host_inventory.py`, `test_listing_event.py`, `test_runtime_dispatch.py` | 실제 프로세스, v1.1.18 wake 행 보존, 프로젝트 로그 |
+| B | `test_sync_discard_intent_wake.py`, `test_sync_publish_held_wake.py` | 표시만 남은 sync 재개, 검토 불가, 종료와 기존 보류 작업 |
 | B | `test_sweep_wake.py` | 순회, 원장 기록과 재개, 요청 소비, 판정 호출 수 |
 | A | `test_uninstalled_110.py`, `test_learning_wake_bundle.py`, `tests/e2e/handoff_four_processes.py`, resident의 번들 시험 | 기대값 그대로. 개발 사본이 실제 상태를 쓰지 않는지 확인 |
 | B | `test_selected_execution_queue.py`의 `test_lifecycle_worker_connects_dedup_review_to_the_compile_pass` | `request_lifecycle` 1회 단정을 compile wake 1회·조사 요청 0회로 바꿈 |
@@ -314,8 +328,8 @@ key가 같다는 것은 설치 기록 파일이 그대로라는 뜻이다. 아�
 | 데이터 | writer | reader | v1.1.18 writer |
 |---|---|---|---|
 | `runtime-host-inventory.json` | `host_inventory._reserve`(시작), `lookup`(결과), `take_failure`(reported) | `host_inventory._read` | 없음 |
-| `cards.sqlite`의 `dedup_cursor` | `local_duplicate_pairs` | `local_duplicate_pairs`, `selected_execution`(읽기 전용) | `local_duplicate_pairs`: 마지막 경로 또는 빈 값 |
-| `cards.sqlite`의 `swept` | `_sweep`, `refresh`(삭제), `overlay`(초기화) | `_sweep`, `_local_duplicate_for` | 없음 |
+| `cards.sqlite`의 `dedup_cursor` | `local_duplicate_pairs` | `local_duplicate_pairs`, `selected_execution`, `product_sync_worker`(검토 가능할 때) | `local_duplicate_pairs`: 마지막 경로 또는 빈 값 |
+| `cards.sqlite`의 `swept` | `_sweep`, `refresh`·`revisit_missing_pair`(삭제), `overlay`(초기화) | `_sweep`, `_local_duplicate_for` | 없음 |
 | `cards.sqlite`의 `cards`·`search`·`seen`·`state` | `refresh`, `matches`(`status`) | 같은 모듈 | 같은 모양 |
 | `dedup_pairs` | `queue_dedup_pairs`(어휘·벡터), `finish_dedup_pair`, 판정 체크포인트 | 위 `dedup_queue` 호출부, `product_sync_worker._has_open_wiki_work` | 같은 모양 |
 | 수명 주기 요청·처리 파일 | `lifecycle_requests.record`·`claim`·`ack`·`release` | `pending_state`, `claim` | 같은 모양. `delay`가 붙은 순회용 요청이 있을 수 있음 |
