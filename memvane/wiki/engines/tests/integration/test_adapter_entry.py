@@ -301,6 +301,31 @@ def get_codex_model_ids(*, access_token, base_url):
         self.assertEqual(audit['executable'], str(fake.resolve()))
         self.assertNotIn('PRIVATE_SYNTHETIC_BODY', result.stderr)
 
+    def test_every_codex_task_runs_without_tools(self):
+        fake, log = self.tmp / 'argv-codex', self.tmp / 'argv.jsonl'
+        fake.write_text(f'#!{sys.executable}\nimport json, sys\nwith open({str(log)!r}, "a") as out:\n'
+                        '    out.write(json.dumps(sys.argv[1:]) + "\\n")\nraise SystemExit(7)\n', encoding='utf-8')
+        fake.chmod(0o700)
+        root = Path(__file__).resolve().parents[5]
+        env = dict(os.environ, MEMVANE_EXTRACTOR_CODEX_BIN=str(fake))
+        payloads = ({'source': {'path': 'x', 'content': 'y'}, 'wiki': {}},
+                    {'task': 'verify', 'card': {}, 'sources': []},
+                    {'task': 'dedup', 'cardA': {}, 'cardB': {}})
+        for payload in payloads:
+            subprocess.run([sys.executable, '-B', str(root / 'entry/run.py'), 'extractor-codex'],
+                           input=json.dumps(payload), text=True, capture_output=True, env=env, timeout=30)
+        calls = [json.loads(line) for line in log.read_text(encoding='utf-8').splitlines()]
+        self.assertEqual(len(calls), 3)
+        off = ('plugins', 'apps', 'browser_use', 'in_app_browser', 'computer_use', 'shell_tool',
+               'multi_agent', 'multi_agent_v2', 'view_image', 'image_generation', 'code_mode_host',
+               'memories', 'goals')
+        expected = ['approval_policy="never"', 'web_search="disabled"', *(f'features.{name}=false' for name in off)]
+        for argv in calls:
+            overrides = [argv[index + 1] for index, item in enumerate(argv) if item == '-c']
+            self.assertEqual([item for item in overrides if not item.startswith('model_reasoning_effort=')],
+                             expected)
+            self.assertEqual(argv[argv.index('-s') + 1], 'read-only')
+
     def test_bare_override_audit_reports_resolved_executable(self):
         fake = self.tmp / 'fake-codex'
         fake.write_text('#!/bin/sh\nexit 7\n', encoding='utf-8')

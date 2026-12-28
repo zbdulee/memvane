@@ -138,12 +138,13 @@ else:
                                           'engine': 'claude', 'contentRevision': 'original'}])
             self.assertEqual(counts(), (2, 1))
 
-            initial = store.claim_compile_jobs(3, os.getpid(), 'initial')
+            created = dict(store._conn.execute('SELECT job_id, created_ns FROM compile_jobs'))
+            initial = store.claim_jobs('source', os.getpid(), 'initial')
             third, second, first = reversed(initial)
             self.assertNotIn('_enqueuedNs', second['payload'])
-            self.assertEqual(third['payload']['_enqueuedNs'], third['created_ns'])
+            self.assertEqual(third['payload']['_enqueuedNs'], created[third['jobId']])
             returning = (third, second, first)
-            ids = [row['job_id'] for row in returning]
+            ids = [row['jobId'] for row in returning]
             self.assertEqual(store.finish_claim('source', 'initial', [row['payload'] for row in returning],
                                                 source_ids=ids), 3)
             # Legacy rows follow the rewritten queue position, which predates the limit observation.

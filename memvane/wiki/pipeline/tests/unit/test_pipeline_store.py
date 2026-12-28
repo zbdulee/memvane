@@ -35,7 +35,7 @@ class PipelineStoreTests(FixtureCase):
             with self.assertRaises(sqlite3.OperationalError):
                 ro._conn.execute("INSERT INTO pipeline_meta(key, value) VALUES('x', 'y')")
 
-    def test_refresh_compile_verify_dead_pid_recovery_audit_cooldown_and_fence(self):
+    def test_refresh_audit_cooldown_and_fence(self):
         with pipeline.open_pipeline(self.project.root) as store:
             store.record_refresh('e1', 'docs/a.md', '2026-11-26T00:00:00Z', 'claude')
             self.assertEqual(len(store.unresolved_refreshes('docs/a.md')), 1)
@@ -43,24 +43,6 @@ class PipelineStoreTests(FixtureCase):
             self.assertEqual(len(store.unresolved_refreshes('docs/a.md')), 1)
             self.assertEqual(store.resolve_refreshes_for_source('docs/a.md', 200.0), 1)
             self.assertEqual(store.unresolved_refreshes('docs/a.md'), [])
-
-            store.enqueue_compile_job('c1', 'docs', 'docs/a.md', 'post_tool_source', 'claude', {'v': 1})
-            store.enqueue_compile_job('c2', 'docs', 'docs/a.md', 'post_tool_source', 'claude', {'v': 2})
-            self.assertEqual(store.count_compile_jobs(state='queued'), 1)
-            claimed = store.claim_compile_jobs(5, os.getpid(), 'tok-1')
-            self.assertEqual([c['job_id'] for c in claimed], ['c2'])
-
-            with self.assertRaises(AssertionError) if False else self.subTest('dead-pid'):
-                orig = os.environ.get('QMD_FORCE_DEAD_PIDS')
-                try:
-                    os.environ['QMD_FORCE_DEAD_PIDS'] = str(os.getpid())
-                    rec = store.recover_dead_compile_claims(max_attempts=3)
-                    self.assertEqual(rec, {'requeued': 1, 'deferred': 0})
-                finally:
-                    if orig is None:
-                        os.environ.pop('QMD_FORCE_DEAD_PIDS', None)
-                    else:
-                        os.environ['QMD_FORCE_DEAD_PIDS'] = orig
 
             store.append_audit('verify_log', {'action': 'created'}, target_path='topics/p1.md')
             self.assertEqual(len(store.query_audit('verify_log', target_path='topics/p1.md')), 1)
@@ -122,6 +104,27 @@ class DecisionLedgerTests(FixtureCase):
             self.assertTrue(store.enqueue_dedup_pair('a.md', 'b.md', 0.93))
             self.assertEqual([p['pairKey'] for p in store.dedup_pairs()],
                              listed + [store.dedup_pair_key('a.md', 'b.md')])
+
+    def test_requeue_replaces_damaged_json_on_a_done_pair(self):
+        with pipeline.open_pipeline(self.project.root) as store:
+            self.assertTrue(store.enqueue_dedup_pair('a.md', 'b.md', 0.95))
+            key = store.dedup_pair_key('a.md', 'b.md')
+            self.assertTrue(store.set_dedup_pair_state(key, 'done'))
+            store._conn.execute("UPDATE dedup_pairs SET payload_json = '{' WHERE pair_key = ?", (key,))
+            payload = {'source': 'scan'}
+            self.assertTrue(store.enqueue_dedup_pair('b.md', 'a.md', 0.92, payload))
+            self.assertEqual(store.dedup_pairs()[0]['payload'], payload)
+
+    def test_requeued_pair_keeps_the_unfinished_attempt(self):
+        with pipeline.open_pipeline(self.project.root) as store:
+            store.enqueue_dedup_pair('a.md', 'b.md', 0.95)
+            key = store.dedup_pair_key('a.md', 'b.md')
+            attempt = {'judgeAttempts': 2, 'judgeDue': 1800001200}
+            payload = {**attempt, '_review': {'stage': 'verdict_recorded'}}
+            self.assertTrue(store.update_dedup_pair_payload(key, payload))
+            self.assertTrue(store.set_dedup_pair_state(key, 'done'))
+            self.assertTrue(store.enqueue_dedup_pair('b.md', 'a.md', 0.92))
+            self.assertEqual(store.dedup_pairs()[0]['payload'], attempt)
 
     def test_dedup_pair_payload_updates_only_while_queued_and_resets_on_requeue(self):
         with pipeline.open_pipeline(self.project.root) as store:

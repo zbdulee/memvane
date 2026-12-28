@@ -41,6 +41,10 @@ class _Kernel:
         self.multiply.argtypes = [dp, stride, dp, stride, dp, stride, length, length, length]
         self.multiply.restype = None
 
+    def check(self, deadline):
+        """Raise this kernel's deadline refusal; work done around a scan shares it."""
+        _left(deadline)
+
     def scores(self, packed, dimension, query, deadline, timings):
         """Cosines in packed-row order, checking the deadline between blocks."""
         _left(deadline)

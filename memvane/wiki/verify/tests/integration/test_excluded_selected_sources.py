@@ -3,7 +3,10 @@ import hashlib
 import json
 from unittest.mock import patch
 
+from memvane.wiki.verify import api as verify
 from memvane.wiki.verify import wiki_verify_worker as worker
+from memvane.wiki.verify.tests.recheck_support import RecheckCase
+from memvane.wiki.verify.tests.support import SOURCE_REL
 from memvane.wiki.workspace import api as workspace
 from tests.support.case import FixtureCase
 from tests.support.project import make_project
@@ -48,3 +51,11 @@ class ExcludedSelectedSources(FixtureCase):
              patch.object(workspace, 'request_sync') as sync:
             worker.reindex_wiki(project.root, {})
         sync.assert_called_once_with(project.root, bound)
+
+
+class ReviewWakeRouteErrors(RecheckCase):
+    def test_route_lookup_errors_leave_the_review_wake_decision_unknown(self):
+        self._publish_released_inconclusive([{'sourcePath': SOURCE_REL, 'quote': 'Durable claim'}])
+        for error in (ValueError, KeyError, RuntimeError):
+            with self.subTest(error=error.__name__), patch('memvane.journal.api.select_route', side_effect=error('route')):
+                self.assertIsNone(verify.has_runnable_deferred_reviews(self.root, self.config()))

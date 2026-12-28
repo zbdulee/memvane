@@ -37,6 +37,13 @@ class KernelChecks(unittest.TestCase):
                 self.assertIsNone(module.kernel())
             load.assert_not_called()
 
+    def test_the_deadline_check_is_the_scans_own_refusal(self):
+        kernel = self.module()._Kernel
+        kernel.check(None, time.monotonic() + 60)
+        with self.assertRaises(BlobStoreError) as caught:
+            kernel.check(None, time.monotonic() - 1)
+        self.assertEqual(caught.exception.reason, 'vector_deadline_exceeded')
+
     def test_library_absence_falls_back(self):
         module = self.module()
         import ctypes

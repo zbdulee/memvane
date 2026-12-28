@@ -23,7 +23,7 @@
     "test:scale": "QMD_SETUP_GUARD_FIXTURE=1 QMD_REAL_MODEL_TESTS= MEMVANE_SCALE_TESTS=1 MEMVANE_MODULE_CONCURRENCY=1 python3 -B scripts/development_guard.py --kind test --exclusive --max-seconds 900 -- node --test --test-concurrency=1 tests/e2e/sync-profile-scale.test.mjs && QMD_SETUP_GUARD_FIXTURE=1 QMD_REAL_MODEL_TESTS= MEMVANE_SCALE_TESTS=1 MEMVANE_MODULE_CONCURRENCY=1 python3 -B scripts/development_guard.py --kind test --exclusive --max-seconds 1800 -- node --test --test-concurrency=1 --test-name-pattern=grant tests/e2e/wiki-receipt-scale.test.mjs && QMD_SETUP_GUARD_FIXTURE=1 QMD_REAL_MODEL_TESTS= MEMVANE_SCALE_TESTS=1 MEMVANE_MODULE_CONCURRENCY=1 python3 -B scripts/development_guard.py --kind test --exclusive --max-seconds 1800 -- node --test --test-concurrency=1 '--test-name-pattern=retention|release|settlement' tests/e2e/wiki-receipt-scale.test.mjs",
     "test:guard-unit": "python3 -B -m unittest discover -s tests/guard -p development_guard_test.py",
     "dev:guard": "python3 -B scripts/development_guard.py",
-    "lint": "ruff check memvane entry hermes_adapter && npm --prefix ui run lint",
+    "lint": "ruff check memvane entry hermes_adapter && ty check && bash scripts/check_python_version.sh && npm --prefix ui run lint && python3 -B scripts/check_argnames.py",
     "quality": "node scripts/code_quality.mjs"
   }
 }

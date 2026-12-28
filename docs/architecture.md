@@ -701,8 +701,9 @@ aligned when changing release identity or marketplace behavior:
 - `.claude-plugin/marketplace.json`;
 - `.agents/plugins/marketplace.json`.
 
-`tests/plugin-manifest.test.mjs` checks that manifests carry a description and a
-version; it does not pin the exact version. Before release, run `npm test`.
+`tests/plugin-manifest.test.mjs` requires each manifest version to match
+`package.json` and the Codex marketplace plugin source `ref` to equal that
+version prefixed with `v`. Before release, run `npm test`.
 
 ## Manual Skills
 

@@ -78,6 +78,34 @@ class SyncDiscardIntentWakeTests(FixtureCase):
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(Path(settings_types.__file__).read_bytes())
 
+    def test_sync_recovers_a_lost_sweep_wake_only_while_runnable(self):
+        from memvane.runtime import api as runtime
+        from memvane.wiki.compile import api as compile_api
+        from memvane.wiki.lifecycle import api as lifecycle
+        decision, proof = workspace.selected(self.root)
+        for i in range(51):
+            self.project.publish_card_text(f'{i}.md', f'unique{i}')
+        with mock.patch.object(runtime, 'request', return_value={'status': 'queued'}) as wake, \
+                mock.patch.object(lifecycle, 'run_lifecycle', return_value={'dedupEligible': True}) as child:
+            workspace.request_lifecycle(decision, 'session_start')
+            wake.reset_mock()
+            wake.side_effect = sqlite3.OperationalError('database is locked')
+            compile_api.run(self.root)
+            wake.assert_called_once_with('laya-compile', str(self.root), start=False, delay=30)
+            wake.side_effect = None
+            self.assertFalse(workspace.claim_lifecycle(self.root, pending=True))
+            self.assertTrue(product_sync_worker._has_open_wiki_work(self.root))
+            with mock.patch.object(workspace, 'selected', return_value=None):
+                self.assertFalse(product_sync_worker._has_open_wiki_work(self.root))
+            with mock.patch.object(pipeline, 'pipeline_summary', return_value={'ledger': 'unreadable'}):
+                self.assertFalse(product_sync_worker._has_open_wiki_work(self.root))
+            with mock.patch.object(workspace, 'request_compile') as offer:
+                product_sync_worker._wake_capacity_jobs(decision, proof, owner='sync-test')
+                offer.assert_called_once()
+            compile_api.run(self.root)
+            self.assertFalse(product_sync_worker._has_open_wiki_work(self.root))
+            child.assert_called_once()
+
     def _publish_and_prepare_two_negatives(self):
         rev = self.project.revision(self.source)
         rev_lines = 'sourceRevisions:\n' + '\n'.join('  - ' + item for item in wiki_card.dump_source_revisions([rev]))

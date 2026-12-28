@@ -63,7 +63,7 @@ def _git(args, root, deadline, *, ok=(0,)):
         if code not in ok:
             _fail('git_exit_' + str(code))
         try:
-            return code, buffers['out'].decode('utf-8').rstrip('\n')
+            return code, str(buffers['out'], 'utf-8').rstrip('\n')
         except UnicodeError as exc:
             raise CheckoutUnavailable('git_output_encoding') from exc
     except OSError as exc:

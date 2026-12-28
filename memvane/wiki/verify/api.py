@@ -32,6 +32,11 @@ def has_runnable_deferred_reviews(root, config=None):
     return implementation(root, config)
 
 
+def review_policy_known(root, skip_paths=None, *, config=None):
+    from memvane.wiki.verify.wiki_verify_worker import review_policy_known as implementation
+    return implementation(root, skip_paths, config=config)
+
+
 def remember_deferred_review_offer(root):
     from memvane.wiki.verify.review_queue import remember_deferred_review_offer as implementation
     return implementation(root)

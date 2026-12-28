@@ -432,6 +432,39 @@ class CodexGrantRenewal(CrossHostRenewal, RenewalFixture):
         self.refused('claude',previous={'source':'git','url':'https://github.com/someone/else.git'})
 
 
+class CodexPinnedSourceRenewal(RenewalFixture):
+    """The marketplace entry pins the plugin source to a release tag, so Codex
+    lists ``ref`` in it. An install without ``ref`` and one with it are the same
+    official source."""
+
+    def pin(self, version):
+        self.codex['source']['ref']='v'+version
+
+    def test_ref_appearing_in_the_listing_keeps_the_grant(self):
+        from memvane.learning.context_learning.host_self import selection
+        before=selection(self.project,host='codex')
+        self.pin('1.0.15')
+        self.assertEqual(before,selection(self.project,host='codex'))
+        self.assertTrue(project_scope.require(self.root,shared._policy(self.root),'local_train'))
+
+    def test_unpinned_grant_renews_into_a_pinned_update(self):
+        self.select()
+        self.pin('1.0.16')
+        self.assertEqual(self.renew()['status'],'renewed')
+        grant=project_scope.require(self.root,shared._policy(self.root),'local_train')
+        self.assertEqual(grant['binding']['hostRegistry']['marketplace']['source'],OFFICIAL_CODEX)
+
+    def test_listing_with_and_without_ref_is_official_only_for_the_repository(self):
+        from memvane.learning.context_learning.adapter_binding import _installed_current
+        def check():
+            _installed_current('codex','1.0.15',self.running,self.home,None)
+        check()
+        self.pin('1.0.15')
+        check()
+        self.codex['source']['url']='https://github.com/someone/else.git'
+        with self.assertRaisesRegex(ValueError,'unsupported_adapter'):check()
+
+
 class ClaudeGrantRenewal(CrossHostRenewal, RenewalFixture):
     initial_host='claude'
 

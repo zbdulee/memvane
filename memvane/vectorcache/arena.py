@@ -205,15 +205,20 @@ class Arena:
         begin = PAGE + first_row * self.width
         return self._view[begin:begin + chunk_count * self.width]
 
-    def cover(self, sets):
+    def cover(self, sets, *, deadline=None, check=None):
         """``(covered, missing, inconsistent)`` of ``{blob sha: (chunk count, set digest)}``.
 
         ``covered`` maps a blob to its ``(first row, chunk count)``; ``missing``
         lists the blobs to read from the store; ``inconsistent`` counts the
         missing ones that had a record which did not hold.
+
+        With a ``deadline``, ``check(deadline)`` runs before each set and raises
+        the caller's deadline refusal without returning partial coverage.
         """
         covered, missing, inconsistent = {}, [], 0
         for blob, (chunk_count, digest) in sets.items():
+            if deadline is not None:
+                check(deadline)
             found = self.records.get(blob)
             if found is None:
                 missing.append(blob)

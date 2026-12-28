@@ -107,9 +107,18 @@ claude plugin update memvane@memvane-marketplace --scope project
 claude plugin update memvane@memvane-marketplace
 ```
 
-Codex는 `codex plugin marketplace upgrade memvane-marketplace` 후
-`/plugins`에서 설치본을 확인하고 호스트가 제공하는 갱신 절차를 따릅니다.
-새 실행 코드의 훅 신뢰를 다시 검토하세요.
+Codex는 출시 태그의 코드를 설치합니다. 다음 명령으로 갱신합니다.
+
+```bash
+codex plugin marketplace upgrade memvane-marketplace
+codex plugin add memvane@memvane-marketplace
+```
+
+`codex plugin add memvane@memvane-marketplace`를 실행하면 이전에 비활성화한 MemVane도 다시 활성화됩니다.
+
+`git checkout v<버전> failed`가 나오면 그 출시 태그가 아직 게시되지 않은
+것이니 잠시 뒤 다시 실행하세요. `/plugins`에서 설치본을 확인하고 새 실행
+코드의 훅 신뢰를 다시 검토하세요.
 
 플러그인 자체를 제거할 때는 호스트의 공식 명령인
 `claude plugin uninstall memvane@memvane-marketplace --scope project`

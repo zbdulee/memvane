@@ -548,11 +548,25 @@ def source_freshness(root: Path, config: dict, job: dict) -> dict | None:
         {"sourceRevisions": job.get("sourceRevisions")}, root, yaml_scalars.allow_roots_of(config))
 
 
-def _excluded(root: Path, selected_route, text: str, job: dict) -> bool:
+def review_policy_known(root, skip_paths=None, *, config=None):
+    """Check Git observability for both the selected rules and the live publish rules."""
+    from memvane.settings import api as settings
+    from memvane.wiki.verify.review_queue import _skip_paths_of
+
+    if config is None:
+        config = (settings.find_project_config(str(root)) or {}).get('config') or {}
+    if skip_paths is None:
+        policy = _skip_paths_of(root, config)
+    else:
+        policy = settings.SkipPaths.policy(root, skip_paths, inherited=config.get('skipPaths') or ())
+    return not (isinstance(policy, dict) and policy['ignoreCase'] is None)
+
+
+def _excluded(root: Path, selected_route, text: str, job: dict) -> bool | None:
     """An old row may outlive a newly selected source-folder policy.
 
     Do not send an excluded raw source or a mixed-source card to a host model;
-    the generated card stays recoverable and unverified.
+    the generated card stays recoverable and unverified. None is an unreadable policy.
     """
     if selected_route is None:
         return False
@@ -561,6 +575,8 @@ def _excluded(root: Path, selected_route, text: str, job: dict) -> bool:
     skips = SkipPaths.policy(root, decision['recallSettings']['skipPaths'], physical=True)
     if not skips:
         return False
+    if skips['ignoreCase'] is None:
+        return None
     revisions = job.get('sourceRevisions')
     sources = job.get('sources')
     normalized = ([yaml_scalars.normalize_source_revision(item) for item in revisions]
@@ -584,6 +600,20 @@ def _publish_sources_excluded(root, selected_route, text, job):
     # The selected reader can still be sealed to the pre-review settings.
     current = {'recallSettings': {'skipPaths': found['config'].get('skipPaths', [])}}
     return _excluded(root, (current, selected_route[1]), text, job)
+
+
+_SOURCE_POLICY_UNAVAILABLE = 'source_policy_unavailable'
+
+
+def _source_exclusion_outcome(root, config, selected_route, text, job, log_path):
+    excluded = _excluded(root, selected_route, text, job)
+    selected_paths = selected_route[0]['recallSettings']['skipPaths'] if selected_route else None
+    if excluded is None or (not selected_paths and not review_policy_known(root, selected_paths, config=config)):
+        return 'queued', _SOURCE_POLICY_UNAVAILABLE, False
+    if excluded:
+        log_verdict(log_path, {**base_record(job), 'result': 'skipped', 'reason': 'source_folder_excluded'})
+        return 'done', 'source_folder_excluded', True
+    return None
 
 
 def _verify_attempt_identity(job_id, job, expected, engine, max_chars):
@@ -846,8 +876,12 @@ def _commit_verified_image(root, config, job, live, wiki_root, rendered, expecte
         if auto and _check_freshness_for_discard(root, config, job) != 'fresh':
             return 'deferred', 'publish_held', False
         excluded = _PUBLISH_EXCLUDED.get()
-        if excluded is not None and excluded():
-            return 'done', 'source_folder_excluded', True
+        if excluded is not None:
+            observed = excluded()
+            if observed is None:
+                return 'queued', _SOURCE_POLICY_UNAVAILABLE, False
+            if observed:
+                return 'done', 'source_folder_excluded', True
         # Rule 1: report a completed review only after its publish CAS commits.
         review = {'verdict': 'pass', 'result': 'verified', 'engine': recorded['engine'],
                   'ts': recorded.get('ts'), 'reasons': recorded.get('reasons', [])}
@@ -1334,9 +1368,9 @@ def process_row(root: Path, config: dict, compile_cfg: dict, vcfg: dict, store, 
     if job_hash and block_hash and job_hash != block_hash:
         log_verdict(log_path, {**base_record(job), "result": "skipped", "reason": "stale_job"})
         return "done", "stale_job", True
-    if _excluded(root, selected_route, text, job):
-        log_verdict(log_path, {**base_record(job), 'result': 'skipped', 'reason': 'source_folder_excluded'})
-        return "done", "source_folder_excluded", True
+    exclusion = _source_exclusion_outcome(root, config, selected_route, text, job, log_path)
+    if exclusion is not None:
+        return exclusion
     if wiki_freshness.unresolved_pending_refreshes_strict(root) is None:
         return "queued", "refresh_unresolved", False
     checkout = _review_checkout(job, selected_route, log_path)
@@ -1413,6 +1447,8 @@ def _process_claimed_review(root, config, compile_cfg, vcfg, store, token, row, 
     state, reason, processed = process_row(root, config, compile_cfg, vcfg, store, token,
                                            row, log_path, selected_route, now=now,
                                            host_cache=host_cache)
+    if reason == _SOURCE_POLICY_UNAVAILABLE:
+        return state, reason, processed, None
     if previous_reason == 'settlement_only_final' and state == 'queued':
         # Rule 1: the final zero-cost claim must finish together with its receipt.
         if store.stop_exhausted_auto_review(row['jobId'], row['attempts']):
@@ -1460,8 +1496,12 @@ def run(
     if not vcfg.get("enabled", True):
         return {**result, 'processed': _stop_disabled_rechecks(root)}
     from memvane.wiki.pipeline import api as pipeline
+    from memvane.wiki.verify.review_queue import prepare_plan
     from memvane.wiki.workspace import api as wiki_selected_laya
     selected_route = wiki_selected_laya.selected(root)
+    selected_paths = selected_route[0].get('recallSettings', {}).get('skipPaths') if selected_route else None
+    if not review_policy_known(root, selected_paths, config=config):
+        return result
     log_path = pipeline.audit_log(root, 'verify_log')
     max_per_run = max(1, min(
         int(engines.budget_of(compile_cfg).get("verifyPerRun", 3) or 3), settings_types.MAX_VERIFY_PER_RUN
@@ -1480,13 +1520,11 @@ def run(
         reindex_wiki(root, config)
     engines.refresh_provider_auth(root)
     token = uuid.uuid4().hex
-    returned = 0
-    host_cache: dict = {}
     with pipeline.open_pipeline(root) as store:
-        from memvane.wiki.verify.review_queue import prepare_plan
-
         # Rule 1: an unpublished estimate must never admit plan-owned work.
         inventory_waiting = prepare_plan(root, config, store, selected_route, recovery['blockedTargets'])
+        if inventory_waiting is None:
+            return result
         environment = lambda job: verification_environment(root, compile_cfg, job.get('engine'))
         # Rule 3: an interrupted resume leaves the replacement in its deferred row.
         store.resume_environment_reviews(environment)
@@ -1507,23 +1545,41 @@ def run(
                     and runnable)
 
         batch = store.claim_verify_batch(os.getpid(), token, budget=budget, produced=produced, eligible_job=eligible)
-        try:
-            for row in batch['claimed']:
-                wiki_selected_laya.recheck(selected_route)
-                state, reason, processed, retry = _process_claimed_review(
-                    root, config, compile_cfg, vcfg, store, token, row, log_path, selected_route,
-                    now=now, host_cache=host_cache, limits=limits,
-                )
-                if processed:
-                    result["processed"] += 1
-                if state == "queued":
-                    returned += 1
-                _finish_claim_report(store, token, row, state, reason, retry, result)
-        finally:
-            store.release_verify_claim(token)
+        returned = _drain_review_batch(root, config, compile_cfg, vcfg, store, token, batch, log_path,
+                                       selected_route, result, now=now, limits=limits)
+        if returned is None:
+            return result
         if inventory_waiting or any(row['payload'].get('_autoReverify') for row in store.queued_jobs('verify')):
             batch['remaining'] = max(batch['remaining'], 1)
     return _verify_batch_result(result, batch, returned, blocked, budget, produced)
+
+
+def _drain_review_batch(root, config, compile_cfg, vcfg, store, token, batch, log_path,
+                        selected_route, result, *, now, limits):
+    from memvane.wiki.workspace import api as wiki_selected_laya
+
+    host_cache = {}
+    returned = 0
+    policy_unavailable = False
+    try:
+        for row in batch['claimed']:
+            wiki_selected_laya.recheck(selected_route)
+            state, reason, processed, retry = _process_claimed_review(
+                root, config, compile_cfg, vcfg, store, token, row, log_path, selected_route,
+                now=now, host_cache=host_cache, limits=limits,
+            )
+            if reason == _SOURCE_POLICY_UNAVAILABLE:
+                policy_unavailable = True
+                return None
+            if processed:
+                result['processed'] += 1
+            if state == 'queued':
+                returned += 1
+            _finish_claim_report(store, token, row, state, reason, retry, result)
+        return returned
+    finally:
+        # A policy hold returns the interrupted row and the unvisited claims without spending attempts.
+        store.release_verify_claim(token, restore_attempts=policy_unavailable)
 
 
 def _finish_claim_report(store, token, row, state, reason, retry, report):
