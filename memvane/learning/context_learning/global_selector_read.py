@@ -10,13 +10,13 @@ from pathlib import Path
 import sqlite3
 import stat
 
+from memvane.kernel.atomic_rename import private_state
 from memvane.kernel.errors import _query_only_uri
 from memvane.kernel.resource_deferred import ResourceDeferred
 
 from . import global_selector_apply as apply_mod
 from . import global_selector_rules as rules
 from . import global_selector_wake as wake
-from . import resident
 from .contracts import digest
 from .dataset import read_private_json
 from .local_cycle import _hash
@@ -96,7 +96,7 @@ def namespace_withdrawn(ns_root, project=None, *, home=None):
 def _verified_namespace(ns_root, *, fresh_inventory, strict, target_family):
     from memvane.learning import default_enrollment
     from . import adapter, learning_profile, project_scope, shared
-    ns_root = resident._private_state(ns_root)
+    ns_root = private_state(ns_root)
     if not _namespace_ready(ns_root):
         return None  # A directory without a complete namespace is not an inventory member.
     envelope = project_scope._envelope(ns_root)
@@ -441,7 +441,7 @@ def inspect_global_state(groot: Path, *, tz=None):
         groot = Path(groot)
         if not os.path.lexists(groot):
             return _inspect_envelope('absent')
-        groot = resident._private_state(groot)
+        groot = private_state(groot)
         active = None
         try:
             pointer = apply_mod.readable(groot)
@@ -506,7 +506,7 @@ def rotation_membership(groot: Path, project):
     groot = Path(groot)
     if not os.path.lexists(groot):
         return set(), set(), None
-    groot = resident._private_state(groot)
+    groot = private_state(groot)
     project_str = str(Path(project).resolve())
     consumed, protected, consumed_sig, inflight_sig = _db_rotation_state(groot, project_str)
     journal = apply_mod.read_journal(groot)

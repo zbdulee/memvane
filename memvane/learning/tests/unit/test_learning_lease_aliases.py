@@ -6,13 +6,15 @@ Checks where each helper is defined, without importing a runtime internal
 import unittest
 
 class Aliases(unittest.TestCase):
-    def test_learning_modules_re_export_the_same_objects(self):
-        from memvane.learning.context_learning import local_cycle, resident
-        for value, name in ((resident._private_state, 'private_state'),
-                            (resident._private_lock, 'private_lock'),
-                            (local_cycle._atomic_json, 'atomic_json')):
-            self.assertIn(value.__module__.split('.')[1], ('kernel', 'runtime'), value.__module__)
-            self.assertEqual(value.__name__, name)
+    def test_learning_uses_kernel_primitives(self):
+        from memvane.kernel import atomic_rename
+        from memvane.learning.context_learning import learning_profile, learning_queue, local_cycle, resident, training_cursor
+        self.assertFalse(hasattr(resident, '_private_state'))
+        self.assertFalse(hasattr(resident, '_private_lock'))
+        for module in (learning_profile, learning_queue, training_cursor):
+            self.assertIs(module.private_state, atomic_rename.private_state)
+        self.assertIs(learning_queue.private_lock, atomic_rename.private_lock)
+        self.assertIs(local_cycle._atomic_json, atomic_rename.atomic_json)
         self.assertEqual(local_cycle.MAX_FILE, 16 * 1024 * 1024)
 
 

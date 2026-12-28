@@ -42,6 +42,7 @@ from pathlib import Path
 import re
 import time
 
+from memvane.kernel.atomic_rename import private_state
 from . import candidate_apply as application
 from . import inference_identity as identity, resident
 from .dataset import read_private_json
@@ -218,7 +219,7 @@ def restore(root, *, fault=lambda _point: None, resume_only=False):
 
     ``resume_only``: finish a restore that already wrote its decision, start none.
     """
-    root = resident._private_state(Path(root))
+    root = private_state(Path(root))
     fd = _lock(root / 'candidate-apply.lock')
     pointer_fd = None
     written = []

@@ -2,13 +2,13 @@
 from copy import deepcopy
 from pathlib import Path
 import fcntl,os,stat,time
+from memvane.kernel.atomic_rename import private_state
 from .contracts import digest as _digest
 from .store import canonical
 from .dataset import read_private_json,_json
 from .local_cycle import _atomic_json,_safe_file,_hash
 from .training_cursor import _sync
 from memvane.runtime.api import coordination_lock as _lock
-from . import resident
 from memvane.learning.types import LEARNING_PROFILE_INSTALL as INSTALL
 
 NAME='learning-profile.json'
@@ -182,7 +182,7 @@ def proposal(project,root,*,choice,mode,expires_at_unix_ms,enable_learning=False
     project=Path(project);root=Path(root)
     if (choice not in CHOICES or mode not in ('new','preserve') or not project.is_absolute()
             or any(p.is_symlink() for p in (project,root,*project.parents,*root.parents))):raise ValueError('profile_scope_invalid')
-    project=project.resolve(strict=True);root=resident._private_state(root.resolve(strict=True))
+    project=project.resolve(strict=True);root=private_state(root.resolve(strict=True))
     raw=_settings(project)
     if mode=='new' and any(key in raw for key in ('contextLearning','sharedLearning')):
         raise ValueError('profile_existing_settings_require_preserve')
@@ -288,7 +288,7 @@ def selection_root(cfg,project):
 
 def activate(project,root,*,accepted_sha256,choice,mode,expires_at_unix_ms,
              enable_learning=False,staged_no_selection=False,fault=lambda _:None):
-    root=resident._private_state(Path(root));project=Path(project).resolve(strict=True)
+    root=private_state(Path(root));project=Path(project).resolve(strict=True)
     # This same project settings lock is used by setup/install writers.
     from memvane.settings.api import settings_lock
     with settings_lock(project):

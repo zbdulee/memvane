@@ -111,7 +111,7 @@ Claude·Codex의 command hook을 기준으로, 흐름마다 어느 프로세스�
 
 ## 4. 헷갈리기 쉬운 이름
 
-- **Selector 추론 서비스**: `inference_service.py`의 `_ensure`가 공유 상주 서비스를 확보하고, `memvane/resident/resident_service.py`가 `serve_inference(..., hosted=True)`를 실행한다. `context_learning/resident.py`는 소켓 메시지, 추론 입장, 메모리 사용량 기록에 필요한 공용 함수를 제공한다.
+- **Selector 추론 서비스**: `inference_service.py`의 `_ensure`가 공유 상주 서비스를 확보하고, `memvane/resident/resident_service.py`가 `serve_inference(..., hosted=True)`를 실행한다. `context_learning/resident.py`는 소켓 메시지, 추론 입장, 메모리 사용량 기록에 필요한 공용 함수를 제공한다. 학습 상태 디렉터리 검사와 잠금은 `memvane/kernel/atomic_rename.py`에 있다.
 - **`memvane/wiki/pipeline/` ≠ 컴파일 실행 흐름**: `wiki/pipeline`은 `.memvane/compile/wiki-pipeline.sqlite3` SQLite 원장과 원자적 카드 교환 게시·복구 저장소(`PipelineStore`, `publish_card`)다. 실제 컴파일 흐름 오케스트레이션은 `memvane/wiki/compile/`(`selected_execution.py`, `wiki_compile_worker.py`, `wiki_compile.py`)에 있다.
 - **`memvane/learning/context_learning/shared.py`**: 공유 정책·DB 스키마·CLI(`main`)를 담는다. 역할별로 쪼개진 `shared_cases.py`·`shared_queue.py`·`shared_train.py`·`shared_run.py`·`shared_dispatch.py`의 이름도 그대로 재노출한다. 순수 학습 규칙은 `shared_train_rules.py`에 따로 있다.
 - **`claude_adapter.py`·`codex_adapter.py`가 두 곳에 존재**: `memvane/learning/context_learning/{claude,codex}_adapter.py`는 학습 Teacher CLI 호출·스트림 검사기다. `memvane/wiki/engines/extractors/{claude,codex}_adapter.py`는 위키 추출용 CLI 어댑터(`entry/run.py extractor-*`)다.

@@ -7,9 +7,9 @@ import re
 import stat
 from pathlib import Path
 
+from memvane.kernel.atomic_rename import atomic_json as _atomic_json, private_state
 from memvane.learning.context_learning import learning_profile
 from memvane.learning.context_learning.dataset import read_private_json
-from memvane.learning.context_learning.local_cycle import _atomic_json
 from memvane.learning.context_learning.selector_heal import namespace
 
 NAME = 'default-learning.json'
@@ -394,7 +394,7 @@ def _file_root(project):
 
 def record(project, state, install_id):
     project = Path(project).resolve(strict=True)
-    state = learning_profile.resident._private_state(Path(state))
+    state = private_state(Path(state))
     status = _opted_out(project, learning_profile.effective_settings(project))
     if status is not None:
         return {'status': status}

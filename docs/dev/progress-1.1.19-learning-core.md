@@ -4,12 +4,15 @@
 
 개발 가드의 명시적 보정은 `memvane.runtime.api`의 보정 창 로드, 자원 판정, 보정 해시를 사용한다. 짧은 검사 제한, 시작 전 거절, 진행 기록 이후의 중단은 기존 가드의 결과 처리 경로를 따른다.
 
+학습 상태 디렉터리 검사와 잠금의 구현은 `memvane.kernel.atomic_rename`에 있다.
+
 ## CGC 영향
 
 CodeGraphContext의 worktree 경로 지정 호출·import 조회를 소스 검색과 대조한다. 이름이 흔한 `load`, `_sha`, `_policy`는 동명 결과가 섞인다. 직접 호출은 모듈과 함수 본문을 함께 확인한다.
 
 | 경계 | 제품 호출부 | 테스트 호출부와 대역 |
 |---|---|---|
+| 학습 상태 검사와 잠금 | `learning_profile`, `learning_queue`, `training_cursor`, `candidate_apply`, `candidate_rollback`, `global_selector`, `global_selector_apply`, `global_selector_read`, `inference_service`, `default_enrollment` | `test_learning_lease_aliases.py` |
 | 개발 가드 보정 | `development_guard.run_job → _run_job`, `_run_job → violation` | `tests/guard/development_guard_test.py`, runtime의 `test_calibration_capability.py` 및 `test_calibration_policy.py` |
 | 추론과 등록 | `inference_service._policy`, `live_select.choose`, `selector_heal.running_adapter`, `shared.inference_argv`, `shared._policy` | `test_adapter_update_119.py`, `test_host_inventory_119.py`, `test_inference_service_119.py`, `test_context_learning_inference_service.py`, `test_context_learning_selector_heal_rebind.py`, `context_learning_inference_argv.py` |
 | 학습 실행 | `local_cycle.VerifiedLayaTrainer.__init__`, `automatic_staging._trainer`, `shared_train.train_due`, `shared_train.observe_trial`, `global_selector._make_trainer`, `context_learning_auto.run`, `context_learning_cli.execute` | `test_context_learning_local_adapter_binding.py`, `test_context_learning_project_worker.py`, 공유 학습 scenario 스크립트, `renewal_fixture.py` 및 이를 사용하는 프로젝트·갱신·출시 이력 테스트 |

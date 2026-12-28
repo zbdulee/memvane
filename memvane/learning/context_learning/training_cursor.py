@@ -4,11 +4,11 @@ import os
 import re
 import tempfile
 import time
+from memvane.kernel.atomic_rename import private_state
 from .contracts import digest
 from .dataset import read_private_json
 from .local_cycle import _atomic_json, _hash, _safe_file
 from .store import canonical
-from . import resident
 
 
 def request_identity(request):
@@ -55,10 +55,10 @@ class UpdateCursor:
     """
     def __init__(self,request,groups):
         artifact=Path(request['artifact_path'])
-        resident._private_state(artifact.parent)
+        private_state(artifact.parent)
         self.root=artifact.parent/'resume'
         if not self.root.exists():self.root.mkdir(mode=0o700)
-        resident._private_state(self.root)
+        private_state(self.root)
         self.path=self.root/'cursor.json'
         self.identity=request_identity(request)
         self.groups_sha=digest(canonical(groups))
@@ -139,7 +139,7 @@ def recover_completed(request):
     if artifact.exists() or artifact.is_symlink():
         if _hash(artifact)!=row['head_sha256']:raise ValueError('learning_completion_uncertain')
     else:
-        resident._private_state(artifact.parent)
+        private_state(artifact.parent)
         fd,name=tempfile.mkstemp(prefix='.head-final-',dir=artifact.parent)
         try:
             with os.fdopen(fd,'wb') as output,head.open('rb') as source:

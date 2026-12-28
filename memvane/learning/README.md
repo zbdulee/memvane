@@ -192,6 +192,8 @@ code/executable/manifest/adapter 지문과 기본 승인 체인, 현재 공식 r
 
 구현: `context_learning_auto.py`, `context_learning_cli.py`, `prepare_laya_inference.py`, `project_learning_setup.py`, `project_learning_recovery.py`, `selector_maintenance.py`, `default_teacher_enable.py`, `candidate_close.py`, `case_rotation.py`, `project_inspection.py`.
 
+학습 상태 디렉터리 검사와 잠금은 `memvane/kernel/atomic_rename.py`의 `private_state`와 `private_lock`을 사용한다.
+
 공유 학습 queue의 기존 진입점은 `context_learning/shared.py`다. 이 모듈은 policy·DB·동의,
 owned worker 자식에서 실행할 학습과 CLI `main`을 두고 역할 모듈의 기존 이름을 다시 내보낸다.
 `shared_cases.py`는 사례 수락·학습 출처·holdout, `shared_queue.py`는 capture queue·상태·후보 채점,

@@ -9,6 +9,7 @@ from pathlib import Path
 import sys
 import time
 
+from memvane.kernel.atomic_rename import private_lock, private_state
 from .bundle_adapter import adapter_path
 from . import resident
 from .idle_release import release_idle as _release_idle
@@ -23,7 +24,7 @@ def namespace(state):
     state = Path(state)
     if any(part.is_symlink() for part in (state, *state.parents)):
         raise ServiceFailure('unsafe_namespace')
-    state = resident._private_state(state)
+    state = private_state(state)
     if state != state.resolve():
         raise ServiceFailure('unsafe_namespace')
     return hashlib.sha256(str(state).encode()).hexdigest()
@@ -316,7 +317,7 @@ def _signature():
 
 
 def _lock(path):
-    fd = resident._private_lock(path)
+    fd = private_lock(path)
     if os.fstat(fd).st_nlink != 1:
         os.close(fd)
         raise ServiceFailure('unsafe_lock')
@@ -510,7 +511,7 @@ def _ensure(root, python, deadline, *, spawn=None, ensure_service=None):
     """
     if spawn is not None:
         return _ensure_direct(root, python, deadline, spawn=spawn)
-    root = resident._private_state(root)
+    root = private_state(root)
     if _hosted_ready(root, python, deadline):
         return
     ensure_service = ensure_service or _SERVICE_STARTER
@@ -545,7 +546,7 @@ def _ensure_direct(root, python, deadline, *, spawn=subprocess.Popen):
 
     A held kernel lease is never stolen: the stale owner exits first.
     """
-    root = resident._private_state(root)
+    root = private_state(root)
     fd = _lock(root / 'service-start.lock')
     try:
         while True:
@@ -831,7 +832,7 @@ def _serve(root, *, engine=None, validate=None, ready=None, capacity=CAPACITY,ap
            stop=None, hosted=False):
     """Serve until shutdown; ``stop`` (hosted) ends it after queued work drains."""
     from .inference_score import infer, respond as reply
-    root = resident._private_state(root)
+    root = private_state(root)
     production_engine=engine is None
     engine = engine or GenerationEngine()
     validate = validate or _validate_request

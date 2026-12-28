@@ -18,6 +18,7 @@ import sqlite3
 import stat
 import time
 
+from memvane.kernel.atomic_rename import private_state
 from memvane.kernel.errors import _query_only_uri
 from memvane.runtime.api import coordination_lock as _lock
 from memvane.runtime.types import WakeRetry
@@ -28,7 +29,6 @@ from . import global_selector_read as read_mod
 from . import global_selector_rules as rules
 from . import global_selector_wake as wake
 from .bundle_adapter import adapter_path
-from . import resident
 from .contracts import digest
 from .dataset import read_private_json
 from .global_selector_locks import locked_contributor_commit
@@ -47,9 +47,9 @@ def global_root(home=None, *, create=False) -> Path:
     if create:
         base.mkdir(mode=0o700, parents=True, exist_ok=True)
         root.mkdir(mode=0o700, exist_ok=True)
-        return resident._private_state(root)
+        return private_state(root)
     if os.path.lexists(root):
-        return resident._private_state(root)
+        return private_state(root)
     return root
 
 

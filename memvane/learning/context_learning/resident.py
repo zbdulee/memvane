@@ -13,7 +13,6 @@ import sys
 import time
 
 from .local_cycle import _safe_file
-from memvane.kernel.atomic_rename import private_lock as _private_lock, private_state as _private_state
 
 MAX_WIRE_BYTES = 1024 * 1024
 HANDSHAKE_SECONDS = .5

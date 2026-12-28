@@ -2,12 +2,13 @@
 from copy import deepcopy
 from pathlib import Path
 import fcntl,json,math,os,re,time
+from memvane.kernel.atomic_rename import private_state
 from .dataset import read_private_json
 from .local_cycle import _safe_file,_hash,_atomic_json,ResourceDeferred
 from .learning_profile import digest
 from memvane.runtime.api import coordination_lock as _lock
 from .training_cursor import _sync
-from . import inference_identity as identity,resident
+from . import inference_identity as identity
 
 JOURNAL='candidate-apply.json'
 # Application refusals that judge the candidate itself (``validate_candidate`` and a
@@ -103,7 +104,7 @@ def read_journal(root):
 def _archive(root,row):
     folder=Path(root)/ARCHIVE
     if not folder.exists():folder.mkdir(mode=0o700)
-    resident._private_state(folder)
+    private_state(folder)
     path=folder/(row['apply_id']+'.json')
     if path.exists() or path.is_symlink():
         if read_private_json(path)!=row:raise ValueError('apply_archive_changed')
@@ -288,10 +289,10 @@ def _finish_cycle(root,cycle_id):
     with _db(root) as db:db.execute("UPDATE cycles SET status='applied' WHERE cycle_id=? AND status='staged_evaluated'",(cycle_id,))
 
 def apply_candidate(root,policy,cycle_id,*,transport=None,fault=lambda _:None,manual=False):
-    root=resident._private_state(Path(root));transport=transport or service_transport(root,policy)
+    root=private_state(Path(root));transport=transport or service_transport(root,policy)
     if any(p.is_symlink() for p in (root,root/'cycles',*root.parents)):
         return {'status':'apply_blocked','reason':'apply_unsafe_path','cycle_id':cycle_id}
-    resident._private_state(root/'cycles')
+    private_state(root/'cycles')
     fd=_lock(root/'candidate-apply.lock');pointer_fd=None;row=None
     try:
         try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
