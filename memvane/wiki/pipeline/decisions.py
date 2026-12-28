@@ -760,7 +760,8 @@ class DecisionLedgerMixin:
                 'INSERT INTO dedup_pairs(pair_key, page_a, page_b, score, state, payload_json, created_ns, '
                 "updated_ns) VALUES(?, ?, ?, ?, 'queued', ?, ?, ?) ON CONFLICT(pair_key) DO UPDATE SET "
                 "page_a = excluded.page_a, page_b = excluded.page_b, score = excluded.score, state = 'queued', "
-                'payload_json = excluded.payload_json, created_ns = excluded.created_ns, '
+                "payload_json = json_patch(json_remove(payload_json, '$._review'), excluded.payload_json), "
+                'created_ns = excluded.created_ns, '
                 'updated_ns = excluded.updated_ns',
                 (key, page_a, page_b, score, _dumps(payload or {}), now, now),
             )
