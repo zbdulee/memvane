@@ -422,8 +422,8 @@ def _review_existing_cards(project, bound, request, result, deadline, *, scan=Tr
                              more=bool(result.get('dedupScanPending')))
     except (OSError, ValueError, sqlite3.Error) as exc:
         dedup.log(f'DEFER: existing card review ({type(exc).__name__})')
-        # Only a busy cache clears in seconds. Any other fault keeps the pair for ten minutes.
-        delay = (30 if contended else 600) if _has_pending_dedup(project) else 0
+        owner_busy = isinstance(exc, ResourceDeferred) and str(exc) == 'owner_busy'
+        delay = (30 if contended or owner_busy else 600) if _has_pending_dedup(project) else 0
     try:
         if result.get('dedupScanPending'):
             workspace.request_lifecycle(bound[0], request.get('trigger') or 'session_start', delay=max(delay, 30))

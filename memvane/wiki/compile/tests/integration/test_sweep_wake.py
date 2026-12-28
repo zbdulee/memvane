@@ -9,6 +9,7 @@ import time
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from memvane.kernel.resource_deferred import ResourceDeferred
 from memvane.runtime import api as runtime
 from memvane.wiki.compile import selected_execution as service, wiki_compile_retrieval as overlay
 from memvane.wiki.engines import api as engines
@@ -551,6 +552,18 @@ with patch.object(workspace, 'recheck'), patch.object(overlay, 'refresh', spill)
             self.step(start=True, vector=True)
             self.assertEqual(self.census.call_args.kwargs['delay'], 30)
             self.paid.assert_called_once()
+
+    def test_owner_busy_at_reservation_retries_compile_and_vector_in_thirty_seconds(self):
+        self.queue()
+        with patch.object(workspace, 'recheck', side_effect=ResourceDeferred('owner_busy')):
+            self.assertEqual(self.step(), 30)
+            self.step(start=True, vector=True)
+            self.assertEqual(self.census.call_args.kwargs['delay'], 30)
+        self.paid.assert_not_called()
+        self.assertEqual(pipeline.dedup_queue(self.root)[0]['payload'], {})
+        self.assertEqual(self.step(), 0)
+        self.paid.assert_called_once()
+        self.assertEqual(pipeline.dedup_queue(self.root), [])
 
     def test_only_overlay_contention_gets_a_short_exception_retry(self):
         from memvane.wiki.dedup import api as dedup
