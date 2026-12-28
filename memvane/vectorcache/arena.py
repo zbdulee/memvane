@@ -213,7 +213,7 @@ class Arena:
         missing ones that had a record which did not hold.
 
         With a ``deadline``, ``check(deadline)`` runs before each set and raises
-        the caller's deadline refusal: checking a set faults its pages in.
+        the caller's deadline refusal without returning partial coverage.
         """
         covered, missing, inconsistent = {}, [], 0
         for blob, (chunk_count, digest) in sets.items():

@@ -267,3 +267,4 @@ class Deadline(ArenaCase):
                             stats=stats, clock=lambda: 0.0, open_arena=arena.opened, **SPEC)
         self.assertEqual(seen, [0, 1, 2])
         self.assertEqual((stats['vectorSource'], stats['vectorRows']), ('arena', 0))
+        self.assertNotIn('vectorCache', stats)

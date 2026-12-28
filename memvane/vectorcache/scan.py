@@ -69,7 +69,7 @@ def score_sets(directory, sets, *, profile_id, recipe_id, dimension, store_incar
     """Score the pinned sets covered by this arena and return the sets that need a store read."""
     if os.environ.get('MEMVANE_VECTOR_ACCEL', '').lower() == 'store':
         return {}, {}, list(sets), 'disabled'
-    started, scanned, missing, wrong = clock(), 0.0, (), 0
+    started, scanned, missing, wrong = clock(), 0.0, None, 0
     try:
         with open_arena(directory, profile_id=profile_id, recipe_id=recipe_id, dimension=dimension,
                         store_incarnation=store_incarnation) as found:
@@ -88,8 +88,10 @@ def score_sets(directory, sets, *, profile_id, recipe_id, dimension, store_incar
         return scores, covered, missing, state
     except Exception as exc:  # A derived file can fail independently of the store.
         if getattr(exc, 'reason', None) == 'vector_deadline_exceeded':
-            # The load or the scan ran out of time on the arena's rows: that is where this search read.
-            stats.update(vectorSource='arena', vectorCache='inconsistent' if wrong else 'building' if missing else 'ok')
+            stats['vectorSource'] = 'arena'
+            # A deadline in cover leaves the arena's coverage state unknown.
+            if missing is not None:
+                stats['vectorCache'] = 'inconsistent' if wrong else 'building' if missing else 'ok'
             raise
         return {}, {}, list(sets), 'absent'
     finally:
