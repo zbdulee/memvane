@@ -351,6 +351,52 @@ class SweepWake(FixtureCase):
             self.assertEqual([self.step(), self.step()], [30, 0])
         self.assertEqual(self.paid.call_count, 1)
 
+    def test_sigkill_during_refresh_recovers_hot_journal(self):
+        import signal
+        import sys
+        self.cards(120)
+        self.step(start=True)
+        for i in range(80):
+            (self.wiki / f'new{i}.md').write_text(f'added{i} ' * 350)
+        # Force SQLite to spill dirty pages to disk before the first lookup.
+        child = """
+import os, signal, sys, time
+from pathlib import Path
+from unittest.mock import patch
+from memvane.wiki.compile import wiki_compile_retrieval as overlay
+from memvane.wiki.workspace import api as workspace
+root, wiki = map(Path, sys.argv[1:])
+bound = ({'projectRoot': str(root), 'installId': 'a'*32, 'recallSettings': {'skipPaths': []}}, {})
+refresh = overlay.refresh
+def spill(db, *args):
+    db.execute('PRAGMA cache_size=4')
+    return refresh(db, *args)
+with patch.object(workspace, 'recheck'), patch.object(overlay, 'refresh', spill), \\
+        patch.object(overlay, '_local_duplicate_for', lambda *_: os.kill(os.getpid(), signal.SIGKILL)):
+    overlay.local_duplicate_pairs(root, wiki, bound, time.monotonic()+30, None, None)
+"""
+        result = subprocess.run([sys.executable, '-B', '-c', child, str(self.root), str(self.wiki)],
+                                cwd=Path(__file__).resolve().parents[5], timeout=45)
+        self.assertEqual(result.returncode, -signal.SIGKILL)
+        journal = self.cache.with_name('cards.sqlite-journal')
+        self.assertGreater(journal.stat().st_size, 512)
+        self.assertTrue(overlay.sweep_pending(self.root))
+        self.assertFalse(journal.exists())
+        saved = self.cache.rename(self.cache.with_suffix('.saved'))
+        self.assertFalse(overlay.sweep_pending(self.root))
+        self.assertFalse(self.cache.exists())
+        self.cache.symlink_to(saved)
+        self.assertFalse(overlay.sweep_pending(self.root))
+        self.cache.unlink()
+        self.cache.write_bytes(b'foreign')
+        self.cache.chmod(0o600)
+        self.assertFalse(overlay.sweep_pending(self.root))
+        self.assertEqual(self.cache.read_bytes(), b'foreign')
+        saved.replace(self.cache)
+        self.assertEqual([self.step() for _ in range(3)], [30, 30, 0])
+        self.assertEqual(self.visit.call_count, 200)
+        self.paid.assert_not_called()
+
     def test_expired_claim_keeps_vector_request_before_ack(self):
         from memvane.wiki.dedup import api as dedup
         self.census.side_effect = self.real_request

@@ -255,7 +255,6 @@ def _check_overlay(fd):
 
 def sweep_pending(root):
     from contextlib import closing
-    from memvane.kernel.errors import _query_only_uri
     try:
         base = source_text.compile_dir(root, create=False)
         if base is None:
@@ -263,8 +262,12 @@ def sweep_pending(root):
         private = base / 'wiki-retrieval'
         with opened_directory(private) as fd:
             _check_overlay(fd)
-            with closing(sqlite3.connect(_query_only_uri(private / 'cards.sqlite'), uri=True, timeout=2)) as db:
+            # The first read may have to roll back a killed writer's hot journal.
+            uri = (private / 'cards.sqlite').as_uri() + '?mode=rw'
+            with closing(sqlite3.connect(uri, uri=True, timeout=0)) as db:
                 db.execute('PRAGMA query_only=ON')
+                if db.execute('PRAGMA user_version').fetchone()[0] != OVERLAY_SCHEMA:
+                    return False
                 row = db.execute("SELECT value FROM state WHERE key='dedup_cursor'").fetchone()
                 return bool(row and row[0])
     except (OSError, ValueError, sqlite3.Error):
