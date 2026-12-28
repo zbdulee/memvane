@@ -1,7 +1,10 @@
 """Flag positional names that match a different parameter of a known function.
 
-Resolve module functions and import aliases statically. Skip dynamic callees,
-decorated functions and unpacked arguments whose binding this check cannot prove.
+Resolve module-level functions through imported names, including a name another
+module re-exports. Skip what this check cannot prove: methods, nested or decorated
+functions, functions reached through a re-exported module, assigned aliases, star
+imports, unpacked arguments, and calls inside a lambda, a default value, a
+decorator or a class base.
 """
 
 import ast
