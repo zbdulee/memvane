@@ -552,7 +552,7 @@ def has_runnable_deferred_reviews(root, config=None):
                 _runnable_recheck_plan(root, config, store)
                 or any(store.environment_review_payloads(context_for, exclude_offered=True))
                 or any(store.auto_deferred_reviews(context_for, state, exclude_offered=True))))
-    except (OSError, ValueError, sqlite3.Error):
+    except (OSError, ValueError, KeyError, RuntimeError, sqlite3.Error):
         return None
 
 
