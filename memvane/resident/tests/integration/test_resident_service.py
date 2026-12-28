@@ -406,7 +406,8 @@ class ServiceChecks(Fixture):
             self.wait(lambda m=manifest: self.ready(m))
         handle = next(iter(service.workers.values())).handle
         self.routes.pop(alpha)
-        self.wait(lambda: not os.path.lexists(alpha_manifest['serviceSocketPath']))
+        self.wait(lambda: not os.path.lexists(alpha_manifest['serviceSocketPath'])
+                  and not resident.owner_lock_held(alpha_manifest))
         service._reclaim()
         self.assertIsNone(handle.process.poll(), 'a worker still bound was stopped')
         self.routes.pop(beta)
@@ -434,7 +435,8 @@ class ServiceChecks(Fixture):
             thread.start()
             self.assertTrue(entered.wait(5))
             self.routes.pop(project)  # the last binding goes away mid-request
-            self.wait(lambda: not os.path.lexists(manifest['serviceSocketPath']))
+            self.wait(lambda: not os.path.lexists(manifest['serviceSocketPath'])
+                      and not resident.owner_lock_held(manifest))
             service._reclaim()
             self.assertIsNone(handle.process.poll(), 'worker reclaimed under a request')
             release.set()

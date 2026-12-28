@@ -305,14 +305,16 @@ class ContentIdentityTests(unittest.TestCase):
             path = str(pathlib.Path(root) / 'fts.sqlite')
             view = 'a' * 64
             db = sqlite3.connect(path, cached_statements=0)
+            db.execute(next(ddl for ddl in view_schema.row_statements()
+                            if ddl.startswith('CREATE TABLE s_head_fts_map ')))
             db.execute('CREATE TABLE seals(physical TEXT)')
             guard = view_fts.ConnectionGuard(db)
             name = view_fts.head_table(view)
             db.execute('BEGIN')
             with guard.view_head(view):
-                db.execute(view_fts.head_ddl(view))
-                db.execute(f'INSERT INTO {name}(filepath,title,body,path_key) VALUES (?,?,?,?)',
-                           ('a.md', 'A', 'before', 'a.md'))
+                view_fts.create_head(db, view)
+                row = dict(filepath='a.md', title='A', body='before', path_key='a.md')
+                view_fts.apply_mapped_head_changes(db, view, [dict(old=None, new=row)])
                 db.commit()
             original = view_fts.head_storage_digest(db, view)
             db.close()
@@ -326,6 +328,7 @@ class ContentIdentityTests(unittest.TestCase):
                 body = db.execute(f'SELECT body FROM {name}').fetchone()[0]
                 seal = db.execute('SELECT physical FROM seals').fetchall()
                 physical = view_fts.head_storage_digest(db, view)
+                self.assertTrue(view_fts.head_map_matches(db, view, 1))
                 if phase == 'before-commit':
                     self.assertEqual((body, seal, physical), ('before', [], original))
                 else:
@@ -659,7 +662,7 @@ def fts_crash_child(path, phase):
     old = dict(filepath='a.md', title='A', body='before', path_key='a.md')
     db.execute('BEGIN')
     with guard.view_head(view):
-        db.execute(f'UPDATE {view_fts.head_table(view)} SET body=? WHERE path_key=?', ('after', old['path_key']))
+        view_fts.apply_mapped_head_changes(db, view, [dict(old=old, new=dict(old, body='after'))])
         db.execute('SAVEPOINT fts_flush')
         db.execute('RELEASE fts_flush')
         view_fts.verify_head_index(db, view)
