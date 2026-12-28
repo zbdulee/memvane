@@ -388,6 +388,7 @@ bound = ({'projectRoot': str(root), 'installId': 'a'*32, 'recallSettings': {'ski
 refresh = overlay.refresh
 def spill(db, *args):
     db.execute('PRAGMA cache_size=4')
+    db.execute('PRAGMA cache_spill=4')
     return refresh(db, *args)
 with patch.object(workspace, 'recheck'), patch.object(overlay, 'refresh', spill), \\
         patch.object(overlay, '_local_duplicate_for', lambda *_: os.kill(os.getpid(), signal.SIGKILL)):
@@ -398,8 +399,12 @@ with patch.object(workspace, 'recheck'), patch.object(overlay, 'refresh', spill)
         self.assertEqual(result.returncode, -signal.SIGKILL)
         journal = self.cache.with_name('cards.sqlite-journal')
         self.assertGreater(journal.stat().st_size, 512)
+        with journal.open('rb') as stream:
+            self.assertEqual(stream.read(8), bytes.fromhex('d9d505f920a163d7'))
         self.assertTrue(overlay.sweep_pending(self.root))
         self.assertFalse(journal.exists())
+        with closing(sqlite3.connect(self.cache)) as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM cards').fetchone(), (120,))
         saved = self.cache.rename(self.cache.with_suffix('.saved'))
         self.assertFalse(overlay.sweep_pending(self.root))
         self.assertFalse(self.cache.exists())
