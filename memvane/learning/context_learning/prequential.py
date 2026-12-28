@@ -255,7 +255,7 @@ def close(root, cycle_id, reason):
 def close_rejected(root, grant):
     """Recovery: close every open candidate whose application journal is ``rejected``.
 
-    ``shared._profile_apply`` closes a judged candidate in the pass that judged
+    ``shared_run._profile_apply`` closes a judged candidate in the pass that judged
     it; this only catches one a pass stopped before closing. Returns the
     closed cycle ids.
     """
@@ -573,7 +573,7 @@ def record_pass(root, project, grant, result=None):
 
 def progress(db, project, grant):
     """Case-table and promotion counts for ``learning.score`` (A-6, A-10); counts only."""
-    from .shared import CASE_LIMIT
+    from .shared_queue import CASE_LIMIT
     gold = training_rows(db, project, grant)
     job = candidate_job(db, grant)
     # ``cases`` is already the score's scored-case count: the table size is ``caseRows``.

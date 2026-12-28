@@ -81,7 +81,7 @@ Claude·Codex의 command hook을 기준으로, 흐름마다 어느 프로세스�
 | 프로젝트 재개·평가·학습 판단 | `learning-shared` | `memvane/learning/context_learning/shared_run.py` `run_training_pending`, `automatic_staging.py` `evaluate_pending`, `shared_train.py` `train_due` |
 | 전역 학습 판단 | Wake 워커 | `memvane/learning/context_learning/global_selector.py` `run_wake` |
 | 모델 학습 | 프로젝트는 `learning-shared`, 전역은 Wake 워커 → `adapter.py train` 자식 | `memvane/learning/context_learning/local_cycle.py` `VerifiedLayaTrainer` → `adapter.py` `train` |
-| 프로젝트 Selector 적용 | `learning-shared` | `memvane/learning/context_learning/shared.py` `_profile_apply` → `candidate_apply.py` `apply_candidate` |
+| 프로젝트 Selector 적용 | `learning-shared` | `memvane/learning/context_learning/shared_run.py` `_profile_apply` → `candidate_apply.py` `apply_candidate` |
 | 전역 Selector 적용 | Wake 워커 | `memvane/learning/context_learning/global_selector_apply.py` `apply_candidate` |
 
 ## 3. "X를 바꾸고 싶다, 어디를 보면 되는가"
@@ -113,7 +113,7 @@ Claude·Codex의 command hook을 기준으로, 흐름마다 어느 프로세스�
 
 - **Selector 추론 서비스**: `inference_service.py`의 `_ensure`가 공유 상주 서비스를 확보하고, `memvane/resident/resident_service.py`가 `serve_inference(..., hosted=True)`를 실행한다. `context_learning/resident.py`는 소켓 메시지, 추론 입장, 메모리 사용량 기록에 필요한 공용 함수를 제공한다. 학습 상태 디렉터리 검사와 잠금은 `memvane/kernel/atomic_rename.py`에 있다.
 - **`memvane/wiki/pipeline/` ≠ 컴파일 실행 흐름**: `wiki/pipeline`은 `.memvane/compile/wiki-pipeline.sqlite3` SQLite 원장과 원자적 카드 교환 게시·복구 저장소(`PipelineStore`, `publish_card`)다. 실제 컴파일 흐름 오케스트레이션은 `memvane/wiki/compile/`(`selected_execution.py`, `wiki_compile_worker.py`, `wiki_compile.py`)에 있다.
-- **`memvane/learning/context_learning/shared.py`**: CLI(`main`)와 소유 worker 진입점을 담고 `shared_cases.py`·`shared_queue.py`·`shared_train.py`·`shared_run.py`·`shared_dispatch.py`의 이름을 다시 내보낸다. `shared_root.py`가 루트 검증·정책·동의·DB 스키마를 담당한다. 순수 학습 규칙은 `shared_train_rules.py`에 있다.
+- **`memvane/learning/context_learning/shared.py`**: CLI(`main`)와 lease를 상속한 워커 자식의 진입점을 담는다. 호출부는 역할별 정의 모듈을 참조한다. `shared_root.py`는 루트 검증·정책·동의·DB 스키마를 맡고, 입력·재개·학습 주기와 후보 회귀 판정은 `shared_train_rules.py`에 있다.
 - **`claude_adapter.py`·`codex_adapter.py`가 두 곳에 존재**: `memvane/learning/context_learning/{claude,codex}_adapter.py`는 학습 Teacher CLI 호출·스트림 검사기다. `memvane/wiki/engines/extractors/{claude,codex}_adapter.py`는 위키 추출용 CLI 어댑터(`entry/run.py extractor-*`)다.
 - **`publish`의 두 가지 뜻**: 위키 카드 게시는 `.memvane/wiki/` 파일 원자적 교환과 원장 정산(`memvane/wiki/pipeline/publish.py` `publish_card`, `review_queue.py` `publish_first_card`)이다. 색인 세대 게시는 `memvane-db` schema3 view의 새 lexical/vector 세대 head 전환(`memvane/sync/product_sync_worker.py` `_publish_schema3`, `memvane/store/view/view_store.py`)이다.
 - **`wiki_compile.py` vs `wiki_compile_worker.py` vs `wiki_extract.py`**: `wiki_compile_worker.py`가 큐를 소비하는 배치 오케스트레이터다. `wiki_compile.py`는 후보 1건을 검사·기록하는 자식 CLI이고, `wiki_extract.py`는 수동 compact 요약 JSON을 후보로 바꾸는 브리지다.
@@ -127,7 +127,8 @@ Claude·Codex의 command hook을 기준으로, 흐름마다 어느 프로세스�
 
 - **패키지·캡처·저장소·마이그레이션**: `__init__.py`, `contracts.py`, `store.py`, `learning_db.py`, `safe_source.py`, `compact_input.py`, `corpus.py`, `learning.py`, `seam.py`, `invariants.py`, `case_rotation.py`, `prompt_retirement.py`, `edit_git_migration.py`
 - **실시간 선택·추론 서비스**: `selection_port.py`, `selection_read.py`, `live_select.py`, `pairing.py`, `inference_client.py`, `inference_service.py`, `inference_score.py`, `inference_identity.py`, `inference_timing.py`, `idle_release.py`, `warm_lifecycle.py`, `adapter_binding.py`, `resident.py`(추론 서비스 공용 도우미)
-- **공유 큐·워커 디스패치·상태 기계**: `shared.py`, `shared_root.py`, `shared_cases.py`, `shared_queue.py`, `shared_run.py`, `shared_train.py`, `shared_train_rules.py`, `shared_dispatch.py`, `project_worker.py`, `worker_retry.py`, `learning_queue.py`, `evaluation_queue.py`, `jobs.py`, `schedule.py`, `state_model.py`
+- **공유 큐·채점·학습**: `shared_queue.py`(capture·상태·예측), `shared_cases.py`(사례·출처·채점), `shared_train.py`와 `shared_train_rules.py`(학습 실행과 판정), `shared_root.py`(루트와 DB)
+- **공유 워커·상태 기계**: `shared.py`(CLI와 자식 진입점), `shared_run.py`(pass와 적용 연결), `shared_dispatch.py`(요청·시작·정산), `project_worker.py`, `worker_retry.py`, `learning_queue.py`, `evaluation_queue.py`, `jobs.py`, `schedule.py`, `state_model.py`
 - **Teacher·정답(Gold) 생성·격리**: `teacher.py`, `default_teacher.py`, `general_teacher.py`, `general_gold_ledger.py`, `teacher_hosts.py`, `teacher_isolation.py`, `teacher_consent.py`, `teacher_budget.py`, `teacher_model_tiers.py`, `teacher_state.py`, `teacher_stream.py`, `transport.py`, `egress_guard.py`, `claude_adapter.py`, `codex_adapter.py`
 - **코호트·오프라인 데이터셋·검토 라벨·순차 평가**: `automatic_cohort.py`, `general_cohort.py`, `prequential.py`, `offline.py`, `dataset.py`, `raw.py`, `selection_gold.py`(로컬 검토자 선택 라벨 증명), `selection_queue.py`, `cycle_policy.py`
 - **로컬 학습·스테이징·후보 적용·롤백**: `adapter.py`, `bundle_adapter.py`(실행 중인 번들의 어댑터 경로와 `running_adapter`), `edit_segments.py`(`adapter.py segment`의 토큰 창 분할 도우미), `local_cycle.py`, `automatic_staging.py`, `training_cursor.py`, `training_source.py`, `training_watch.py`, `trainer_footprint.py`, `candidate_apply.py`, `candidate_close.py`, `candidate_rollback.py`, `manual_selection.py`

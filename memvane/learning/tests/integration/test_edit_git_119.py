@@ -17,7 +17,7 @@ import subprocess
 import unittest
 from unittest import mock
 
-from memvane.learning.context_learning import edit_git_migration, seam, shared_root, shared
+from memvane.learning.context_learning import edit_git_migration, seam, shared_root, shared_cases, shared_queue
 from memvane.learning.context_learning.contracts import digest, request
 from memvane.learning.context_learning.store import canonical, capture
 from tests.support.case import FixtureCase
@@ -105,9 +105,9 @@ class EditCaseKeepsActive(FixtureCase):
     def test_a_changed_card_keeps_a_v5_case_and_demotes_a_prompt_case(self):
         self.add(edit_sample('edit'))
         self.add(prompt_sample('prompt'))
-        self.assertEqual(shared._reconcile_cases(self.root), 0)
+        self.assertEqual(shared_cases._reconcile_cases(self.root), 0)
         (self.project / 'wiki' / 'card1.md').write_text(BODY + ' regenerated', encoding='utf-8')
-        self.assertEqual(shared._reconcile_cases(self.root), 1)
+        self.assertEqual(shared_cases._reconcile_cases(self.root), 1)
         self.assertEqual(self.states(), {'edit': 'active', 'prompt': 'historical'})
 
     def test_a_v5_case_keeps_its_other_checks(self):
@@ -120,16 +120,16 @@ class EditCaseKeepsActive(FixtureCase):
             db.execute('UPDATE samples SET body=? WHERE request_id=?',
                        (canonical(edit_sample('other')), 'mismatch'))
         (self.project / 'wiki' / 'card0.md').unlink()
-        self.assertEqual(shared._reconcile_cases(self.root), 2)
+        self.assertEqual(shared_cases._reconcile_cases(self.root), 2)
         self.assertEqual(self.states(), {'tombstoned': 'historical', 'mismatch': 'historical',
                                          'kept': 'active'})
         with mock.patch.object(shared_root, '_current_config', return_value=None):
-            self.assertEqual(shared._reconcile_cases(self.root), 1)
+            self.assertEqual(shared_cases._reconcile_cases(self.root), 1)
         self.assertEqual(self.states()['kept'], 'historical')
 
     def test_a_schema_four_case_stays_inactive(self):
         row = (str(self.project), 'v4', json.dumps({'schema_version': 4}))
-        self.assertFalse(shared._case_active(self.root, row, cfg=self.cfg))
+        self.assertFalse(shared_cases._case_active(self.root, row, cfg=self.cfg))
 
 
 class GitIgnoreCheck(FixtureCase):
@@ -208,7 +208,7 @@ class FixTime(FixtureCase):
             return 'duplicate'
         config = {'sharedLearning': {'enabled': True}}
         with mock.patch.object(shared_root, '_safe_root', return_value=root), \
-                mock.patch.object(shared, 'enqueue', side_effect=enqueue):
+                mock.patch.object(shared_queue, 'enqueue', side_effect=enqueue):
             self.assertEqual(seam._store(edit_sample('first'), config, project.resolve(), state,
                                          {}, None), 'stored')
             first = marker.read_bytes()

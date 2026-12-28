@@ -26,7 +26,6 @@ class RuntimeChecks(unittest.TestCase):
             'query_status':{'memory_pressure':'ok'},
             'memory_pressure':{'system_free_percent':70,'level':'normal'},'swap_used_mib':0}
     def test_mac_resource_report_os_warning_needs_free_memory(self):
-        from memvane.learning.context_learning import shared
         for free,ready in ((70,True),(8,False)):
             def probe(argv,**kw):
                 data={'vm_stat':'Mach Virtual Memory Statistics: (page size of 4096 bytes)\nPages free: 2000000.\nPages inactive: 2000000.\nPages speculative: 1000000.\n',
@@ -34,12 +33,12 @@ class RuntimeChecks(unittest.TestCase):
                     'kern.memorystatus_vm_pressure_level':'2','vm.swapusage':'used = 0M'}
                 key=argv[-1] if argv[0].endswith('sysctl') else Path(argv[0]).name
                 return subprocess.CompletedProcess(argv,0,stdout=data[key])
-            with patch.object(shared.sys,'platform','darwin'),patch.object(Path,'is_file',return_value=False), \
-                 patch.object(shared.subprocess,'run',side_effect=probe),patch.object(shared.os,'getloadavg',return_value=(0,0,0)):
+            with patch.object(sys,'platform','darwin'),patch.object(Path,'is_file',return_value=False), \
+                 patch.object(subprocess,'run',side_effect=probe),patch.object(os,'getloadavg',return_value=(0,0,0)):
                 report=runtime_api.resource_report(self.policy,detailed=True)
             self.assertEqual(report['ready'],ready);self.assertEqual(report['memory_pressure']['level'],'warning')
     def test_legacy_adapter_cannot_bypass_active_foreground(self):
-        from memvane.learning.context_learning import local_cycle, shared
+        from memvane.learning.context_learning import local_cycle
         trainer=local_cycle.LocalTrainer([sys.executable],max_rss_mib=512)
         c=Coordinator(self.root)
         with patch.dict(os.environ,{},clear=True),patch('memvane.runtime.api.coordinator',return_value=c), \
@@ -87,7 +86,7 @@ class RuntimeChecks(unittest.TestCase):
         write.assert_not_called()
 
     def test_lp1_owned_pass_forwards_fixture_guard_while_production_spawn_strips_it(self):
-        from memvane.learning.context_learning import shared, shared_dispatch
+        from memvane.learning.context_learning import shared_dispatch
         from memvane.learning.tests.lp1 import Lp1Fixture
 
         seen_prod = []
@@ -114,13 +113,13 @@ class RuntimeChecks(unittest.TestCase):
         fixture.project = self.root
         fixture.environ = {'PATH': os.environ.get('PATH', '')}
         fixture.child_env = lambda patched=True: {'QMD_SETUP_GUARD_FIXTURE': '1', 'PATH': '/bin'}
-        (self.root / shared.FULL_WORKER_STATE).write_text(json.dumps({'status': 'done'}), encoding='utf-8')
+        (self.root / shared_dispatch.FULL_WORKER_STATE).write_text(json.dumps({'status': 'done'}), encoding='utf-8')
 
         def fake_step(_root, _project, _rev, *, spawn):
             spawn(['python3'], env={'HOME': str(self.root)})
             return {'status': 'started'}
 
-        with patch.object(shared, 'learning_worker_step', side_effect=fake_step), \
+        with patch.object(shared_dispatch, 'learning_worker_step', side_effect=fake_step), \
                 patch.object(subprocess, 'Popen', side_effect=lambda argv, **kw: seen_lp1.append(kw['env']) or _FakeProc()):
             fixture.owned_pass('rev-1')
         self.assertEqual(len(seen_lp1), 1)

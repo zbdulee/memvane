@@ -206,7 +206,7 @@ class SettingsLearningKeys(FixtureCase):
         self.assertEqual(refused, 2)
 
     def test_shared_learning_enabled_reaches_the_shared_queue(self):
-        from memvane.learning.context_learning import shared_root, shared
+        from memvane.learning.context_learning import shared_root, shared_queue, shared_run
         from memvane.learning.context_learning.runtime_setup import learning_state_base
         from memvane.learning.context_learning.seam import observe
         consent = self.shared / 'consents'
@@ -223,8 +223,8 @@ class SettingsLearningKeys(FixtureCase):
         self.project.write_note('docs/guide.md', 'synthetic evidence\n')
         hit = [{'file': self.project.raw_name + '/docs/guide.md'}]
         with mock.patch('memvane.learning.context_learning.corpus.snapshot', return_value=None), \
-                mock.patch.object(shared, 'enqueue', return_value='queued') as enqueue, \
-                mock.patch.object(shared, 'launch', return_value=None) as launch:
+                mock.patch.object(shared_queue, 'enqueue', return_value='queued') as enqueue, \
+                mock.patch.object(shared_run, 'launch', return_value=None) as launch:
             states = []
             for enabled in (True, False, True):
                 config = self.found({**self.base, **self.learning(enabled=enabled)})['config']

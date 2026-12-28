@@ -24,21 +24,7 @@ from unittest import mock
 
 from memvane.learning import api as learning_api, default_enrollment, default_teacher_enable as enable
 from memvane.learning.context_learning import global_selector_handoff as selector_handoff
-from memvane.learning.context_learning import (
-    edit_git_migration,
-    general_teacher,
-    global_selector,
-    global_selector_apply as global_apply,
-    global_selector_rules as rules,
-    global_selector_wake as wake,
-    inference_identity,
-    inference_service,
-    learning_profile,
-    live_select,
-    selection_read,
-    shared_root, shared,
-    teacher_state,
-)
+from memvane.learning.context_learning import edit_git_migration, general_teacher, global_selector, global_selector_apply as global_apply, global_selector_rules as rules, global_selector_wake as wake, inference_identity, inference_service, learning_profile, live_select, selection_read, shared_root, teacher_state, shared
 from memvane.learning.context_learning.local_cycle import _atomic_json
 from memvane.learning.tests.old_bundle_121 import EnabledInstall, ROOT, edit_payload
 from memvane.runtime import api as runtime_api

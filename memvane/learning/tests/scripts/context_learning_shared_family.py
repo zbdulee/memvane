@@ -8,7 +8,10 @@ import tempfile
 from unittest.mock import patch
 
 from memvane.learning.context_learning.contracts import digest, request
-from memvane.learning.context_learning.shared import _due_threshold, _holdout_diagnostic, _evaluation_keys, _training_exposure_keys, _selection_exposure_keys, _screen_observation, _training_provenance, enqueue, observe_trial, status, train_due
+from memvane.learning.context_learning.shared_train_rules import due_threshold as _due_threshold
+from memvane.learning.context_learning.shared_cases import _holdout_diagnostic, _evaluation_keys, _training_exposure_keys, _selection_exposure_keys, _screen_observation, _training_provenance
+from memvane.learning.context_learning.shared_queue import enqueue, status
+from memvane.learning.context_learning.shared_train import observe_trial, train_due
 from memvane.learning.context_learning.shared_root import _db
 from memvane.learning.context_learning.runtime_setup import learning_state_base
 from memvane.learning.context_learning.store import canonical, capture

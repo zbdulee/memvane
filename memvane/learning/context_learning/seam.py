@@ -382,7 +382,8 @@ def _store(sample, config, root, state, compact_sources, current_corpus, decisio
         # It never runs an external teacher in the prompt hook.
         failure = {}; stage = 'enqueue'
         try:
-            from .shared import enqueue, launch
+            from .shared_queue import enqueue
+            from .shared_run import launch
             from .shared_root import _safe_root
             if sample.get('context_origin') == 'tool_edit':
                 # Before the first checked edit case is queued (decision 8).

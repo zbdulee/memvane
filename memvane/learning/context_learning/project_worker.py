@@ -179,7 +179,7 @@ def _held_damaged(root, project, policy):
 
 
 def run(root, project, config=None):
-    from . import shared_root, shared
+    from . import shared_root, shared_run
     from memvane.settings import api as qmd_config
     root,project=Path(root),Path(project).resolve(strict=True)
     config=config if config is not None else qmd_config.find_project_config(str(project))['config']
@@ -255,7 +255,7 @@ def run(root, project, config=None):
                     'teacher':teacher}
         import time
         started=time.time()
-        cycle=shared.run_training_pending(root,project)
+        cycle=shared_run.run_training_pending(root,project)
         if cycle.get('status')=='deferred_resource':
             _record_deferral(root,project,policy,cycle,started)
         elif cycle.get('status') in HELD:

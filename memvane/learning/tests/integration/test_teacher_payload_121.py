@@ -8,7 +8,7 @@ import pathlib
 import shutil
 from unittest import mock
 
-from memvane.learning.context_learning import general_teacher, seam, shared_root, shared, shared_cases, teacher_state
+from memvane.learning.context_learning import general_teacher, seam, shared_root, shared_cases, teacher_state, shared_queue
 from memvane.learning.context_learning.contracts import digest
 from memvane.learning.context_learning.store import canonical, capture
 from memvane.learning.tests.fake_teacher_cli_121 import TeacherFixture, edit_sample, prompt_sample
@@ -47,7 +47,7 @@ class Payload(TeacherFixture):
         with mock.patch.object(shared_root, '_safe_root', return_value=self.root), \
                 mock.patch.object(shared_root, '_policy', return_value=self.policy), \
                 mock.patch.object(shared_root, '_consent', return_value=True):
-            self.assertEqual(shared.enqueue({}, self.project, sample, compact), 'queued')
+            self.assertEqual(shared_queue.enqueue({}, self.project, sample, compact), 'queued')
         path.write_text('{"name":"fixture","skipPaths":["/notes/private-path.md"]}')
         cfg = settings.load_project_config(str(self.project))
         self.assertTrue(settings.excluded_source('notes/private-path.md', cfg['skipPaths']))

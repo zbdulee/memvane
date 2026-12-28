@@ -201,12 +201,12 @@ class TrainerTelemetry(unittest.TestCase):
         self.assertIsNone(finished_resources['resource_samples'])
 
     def test_detached_worker_records_a_failed_cycle_as_an_error(self):
-        from memvane.learning.context_learning.shared import run
+        from memvane.learning.context_learning.shared_run import run
         path = self.root / 'job-telemetry.jsonl'
         telemetry_emit(path, 'queued', job_id='worker:1', op='shared_worker')
         with patch.dict(os.environ, {'QMD_JOB_ID': 'worker:1', 'QMD_JOB_QUEUED_AT': str(time.time() - 0.1)}), \
                 patch('memvane.learning.context_learning.shared_root._policy', return_value={}), \
-                patch('memvane.learning.context_learning.shared._run_impl', return_value={'status': 'failed'}):
+                patch('memvane.learning.context_learning.shared_run._run_impl', return_value={'status': 'failed'}):
             run(self.root)
         written = [row for row in rows(path) if row.get('job_id') == 'worker:1']
         self.assertEqual([row['phase'] for row in written], ['queued', 'started', 'finished'])

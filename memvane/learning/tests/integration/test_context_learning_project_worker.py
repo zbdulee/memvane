@@ -31,7 +31,7 @@ class ProjectWorkerTests(unittest.TestCase):
              patch('memvane.learning.context_learning.project_scope.require',return_value={'projectRoot':str(self.project)}), \
              patch('memvane.learning.context_learning.general_teacher.process_pending',side_effect=gold), \
              patch('memvane.learning.context_learning.general_teacher.read_weekly_quota',return_value={'remainingPercent':80}), \
-             patch('memvane.learning.context_learning.shared.run_training_pending',side_effect=train):
+             patch('memvane.learning.context_learning.shared_run.run_training_pending',side_effect=train):
             return project_worker.run(self.state,self.project,self.cfg)
     def test_capture_and_auto_cycle_are_independent_stop_gates(self):
         for flag in ('capture','autoCycle'):
@@ -60,13 +60,13 @@ class ProjectWorkerTests(unittest.TestCase):
         with patch('memvane.learning.context_learning.general_teacher.read_weekly_quota',side_effect=ValueError('weekly_quota_checkpoint')):
             # execute patches the default successful probe, so invoke the
             # worker with the remaining dependencies at their real boundary.
-            from memvane.learning.context_learning import shared_root, shared,project_scope,general_teacher
+            from memvane.learning.context_learning import shared_root, project_scope, general_teacher, shared_run
             with patch.object(shared_root,'_safe_root',return_value=self.state), \
                  patch.object(shared_root,'_policy',return_value={}), \
                  patch.object(runtime_api,'resource_report',return_value={'ready':True}), \
                  patch.object(project_scope,'require',return_value={}), \
                  patch.object(general_teacher,'process_pending',return_value={'status':'drained'}), \
-                 patch.object(shared,'run_training_pending',return_value={'status':'waiting_fresh_train'}) as train:
+                 patch.object(shared_run,'run_training_pending',return_value={'status':'waiting_fresh_train'}) as train:
                 answer=project_worker.run(self.state,self.project,self.cfg)
                 self.assertEqual(answer['status'],'deferred_quota');train.assert_not_called()
     def test_small_cohort_reports_training_separately_from_publication(self):
@@ -93,20 +93,20 @@ class ProjectWorkerTests(unittest.TestCase):
         self.assertEqual(resolved['trainerArgv'][1],str(Path(shared.__file__).with_name('adapter.py')))
         self.assertTrue(resolved['_runtime_authorization_v2'])
     def test_training_only_retry_rechecks_weekly_quota(self):
-        from memvane.learning.context_learning import shared_root, shared,project_scope,general_teacher
+        from memvane.learning.context_learning import shared_root, project_scope, general_teacher, shared_run
         with patch('memvane.settings.api.find_project_config',return_value={'config':self.cfg}), \
              patch.object(shared_root,'_safe_root',return_value=self.state), \
              patch.object(shared_root,'_policy',return_value={'_runtime_authorization_v2':True}), \
              patch.object(project_scope,'present',return_value=True), \
              patch.object(general_teacher,'read_weekly_quota',side_effect=ValueError('weekly_quota_checkpoint')):
-            result=shared.run_training_pending(self.state,self.project)
+            result=shared_run.run_training_pending(self.state,self.project)
         self.assertEqual(result['status'],'deferred_quota')
 
     def test_a_damaged_base_model_that_is_the_active_file_ends_the_pass_held_with_its_row(self):
         # 1.1.x: the grant binds the base file's bytes, so the scope check raised and the pass
         # ended with no stored result and no event.
         import hashlib
-        from memvane.learning.context_learning import shared_root, shared,project_scope,general_teacher
+        from memvane.learning.context_learning import shared_root, project_scope, general_teacher, shared_run
         from memvane.learning.context_learning.candidate_apply import INCUMBENT_DAMAGED
         from memvane.learning.context_learning.local_cycle import _atomic_json
         base=self.state/'base.artifact';base.write_bytes(b'base');base.chmod(0o600)
@@ -123,7 +123,7 @@ class ProjectWorkerTests(unittest.TestCase):
                  patch.object(runtime_api,'resource_report',return_value={'ready':True}), \
                  patch.object(project_scope,'require',side_effect=ValueError('project_scope_binding_changed')), \
                  patch.object(general_teacher,'process_pending',side_effect=AssertionError('teacher')), \
-                 patch.object(shared,'run_training_pending',side_effect=AssertionError('cycle')), \
+                 patch.object(shared_run,'run_training_pending',side_effect=AssertionError('cycle')), \
                  patch('memvane.journal.api.select_route',return_value={}), \
                  patch('memvane.diagnostics.api.emit',side_effect=lambda event,**f:emitted.append((event,f))):
                 return project_worker.run(self.state,self.project,self.cfg),emitted

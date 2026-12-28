@@ -7,7 +7,7 @@ from memvane.learning.context_learning import global_selector_apply as apply
 from memvane.learning.context_learning import global_selector_read as read
 from memvane.learning.context_learning import global_selector_recovery as recovery
 from memvane.learning.context_learning import global_selector_rules as rules
-from memvane.learning.context_learning import project_scope, shared_root, shared
+from memvane.learning.context_learning import project_scope, shared_root, shared_run
 from memvane.learning.tests.integration.test_global_selector import READY
 from memvane.kernel.resource_deferred import ResourceDeferred
 from memvane.runtime import api as runtime, runtime_work
@@ -221,7 +221,7 @@ class GlobalHandoffRecovery(GlobalWakeFixture):
                         self.assertEqual(result['teacher']['outcomes'], ['gold'])
                         self.assertEqual((result['cycle']['status'], result['cycle'].get('retryInSeconds')), expected)
                         # The training-only retry repeats the handoff without another Teacher call.
-                        again = shared.run_training_pending(self.root, self.project)
+                        again = shared_run.run_training_pending(self.root, self.project)
                         self.assertEqual((again['status'], again.get('retryInSeconds')), expected)
                         if fd is None:
                             self.assertTrue(apply.read_schedule(self.selector)['reconcilePending'])
@@ -233,7 +233,7 @@ class GlobalHandoffRecovery(GlobalWakeFixture):
                 offer = selector.wake.offer
                 with patch.object(selector.wake, 'offer', side_effect=lambda root, **options: (
                         requested.append(root), offer(root, queue=self.queue))[1]):
-                    resumed = shared.run_training_pending(self.root, self.project)
+                    resumed = shared_run.run_training_pending(self.root, self.project)
                 self.assertEqual(resumed['status'], 'global_selector_scheduled')
                 self.assertEqual((requested, len(self.queue.pending()), len(self.train_calls)), ([self.selector], 1, 0))
                 discarded = runtime_work.drain(self.queue, execute=lambda row: True, ready=lambda: True,

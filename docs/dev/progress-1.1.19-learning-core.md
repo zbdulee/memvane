@@ -8,7 +8,7 @@
 
 학습 상태 디렉터리 검사와 잠금의 구현은 `memvane.kernel.atomic_rename`에 있다.
 
-공유 학습 루트 검증, 추론 인자, 정책, 동의와 SQLite 연결은 `shared_root.py`가 담당한다. 읽기 전용 검증은 같은 모듈의 `ContextVar`를 통해 정책과 DB에 적용된다. `shared.py`는 CLI와 소유 worker 진입점을 담고 역할 모듈의 이름을 제공한다.
+공유 학습 루트 검증, 추론 인자, 정책, 동의와 SQLite 연결은 `shared_root.py`가 담당한다. 읽기 전용 검증은 같은 모듈의 `ContextVar`를 통해 정책과 DB에 적용된다. `shared.py`는 CLI와 lease를 상속받은 워커의 진입점을 담당한다. `shared_run.py`가 pass와 후보 적용 연결을 맡는다. 사례 변환과 채점은 `shared_cases.py`에, 후보 회귀 판정은 `shared_train_rules.py`에 있다. 호출부는 정의 모듈을 사용한다.
 
 ## CGC 영향
 
@@ -24,6 +24,8 @@ CodeGraphContext의 worktree 경로 지정 호출·import 조회를 소스 검�
 | 공유 루트·정책·동의 | `learning.api`, `wiki_card_budget`, `default_enrollment`, `project_learning_setup`, `learning_profile`, `project_worker`, `shared_dispatch`, `shared_run`, `shared_queue` | 프로젝트 등록·공유 학습·visibility·selector·이전 번들 검사 |
 | 공유 DB·메타데이터 | `shared_cases`, `shared_queue`, `shared_train`, `automatic_staging`, `prequential`, `candidate_apply`, `candidate_close`, `case_rotation`, `project_worker`, `general_teacher`, `default_teacher`, `invariants` | 후보 적용·teacher·학습 worker·편집 및 정리 검사, `tests/support/crash.py`의 커밋 경계 관측 |
 | 학습 실행 | `local_cycle.VerifiedLayaTrainer.__init__`, `automatic_staging._trainer`, `shared_train.train_due`, `shared_train.observe_trial`, `global_selector._make_trainer`, `context_learning_auto.run`, `context_learning_cli.execute` | `test_context_learning_local_adapter_binding.py`, `test_context_learning_project_worker.py`, 공유 학습 scenario 스크립트, `renewal_fixture.py` 및 이를 사용하는 프로젝트·갱신·출시 이력 테스트 |
+| 공유 사례·큐·채점 | `seam`, `general_teacher`, `selection_read`, `inference_service`, `global_selector_read`, `manual_selection`, `training_source`, `prequential`, `candidate_apply`, `automatic_staging`, `project_inspection`, `shared_train`, `shared_run` | capture·visibility·후보 채점·학습 출처·holdout·quality retention·공유 학습 scenario |
+| 학습 pass·워커 진입 | `learning.api`, `project_worker`, `shared`, `shared_run`, `shared_dispatch` | `test_learning_full_worker.py`, `test_m08_worker_request.py`, `test_context_learning_laya_route.py`, `test_global_selector_schedule_1118.py`, `test_cycle_results.py`, LP-1과 이전 번들 fixture |
 | 구조 검사 | `tests/structure/v1_guard.py`의 `main → inspect` | `static.test.mjs`와 `guard-rules.test.mjs` |
 
 `project_scope`, `runtime_authorization`, `adapter_binding`, `project_learning_setup`, `default_renewal_plan`은 다른 번들의 절대 경로와 파일도 확인한다. 이 경로 판정과 영속 기록을 읽고 쓰는 경계는 기존 모듈에 있다.

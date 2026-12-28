@@ -15,7 +15,7 @@ from unittest import mock
 from tests.support.case import FixtureCase
 from memvane.learning import default_enrollment, project_learning_setup as setup, selector_maintenance
 from memvane.learning.context_learning import adapter, dataset, host_inventory
-from memvane.learning.context_learning import learning_profile, project_scope, selector_heal, shared_root, shared
+from memvane.learning.context_learning import learning_profile, project_scope, selector_heal, shared_root, shared, shared_run
 from memvane.learning.context_learning.inference_identity import file_sha
 from memvane.learning.context_learning.selector_heal import heal
 from memvane.learning.context_learning.store import canonical
@@ -297,7 +297,7 @@ class DefaultRenewal(RenewalFixture):
         self.maintenance()
         out=io.StringIO()
         with mock.patch.object(runtime_api,'resource_report',return_value={'ready':True}), \
-                mock.patch.object(shared,'run_training_pending',return_value={'status':'no_synthetic_cases'}), \
+                mock.patch.object(shared_run,'run_training_pending',return_value={'status':'no_synthetic_cases'}), \
                 redirect_stdout(out):
             self.assertEqual(shared.main(['run-project',str(self.project)]),0)
         result=json.loads(out.getvalue())

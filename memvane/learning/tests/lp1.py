@@ -21,8 +21,7 @@ import tempfile
 import time
 from unittest import mock
 
-from memvane.learning.context_learning import (automatic_staging, candidate_apply, general_teacher,
-                                               shared_root, shared)
+from memvane.learning.context_learning import automatic_staging, candidate_apply, general_teacher, shared_root, shared, shared_dispatch
 from memvane.learning.context_learning.contracts import digest
 from memvane.learning.context_learning.store import canonical
 from memvane.learning.tests.fake_teacher_cli_121 import edit_sample
@@ -46,7 +45,7 @@ if _lp1:
         import tempfile
         from unittest import mock
         from memvane.learning.context_learning import (automatic_staging, candidate_apply,
-                                                       general_teacher, global_selector, shared)
+                                                       general_teacher, global_selector, shared_cases)
         from memvane.learning.tests import lp1
         from memvane.runtime import api as runtime_api
         tempfile.tempdir = config['tmp']
@@ -65,7 +64,7 @@ if _lp1:
             mock.patch.object(module, 'resource_report', report).start()
         if config.get('seeded'):
             # Seeded gold rows name no real source file: the source check is answered for them.
-            for module in (shared, general_teacher):
+            for module in (shared_cases, general_teacher):
                 mock.patch.object(module, '_case_active', return_value=True).start()
         if config.get('k'):
             from memvane.learning.tests.support import crash
@@ -315,11 +314,11 @@ class Lp1Fixture(EnabledInstall):
             children.append(subprocess.Popen(argv, **options))
             return children[-1]
         try:
-            step = shared.learning_worker_step(self.root, self.project, revision, spawn=spawn)
+            step = shared_dispatch.learning_worker_step(self.root, self.project, revision, spawn=spawn)
             codes = [child.wait(CHILD_SECONDS) for child in children]
         finally:
             self.child_config = None
-        state = json.loads((self.root / shared.FULL_WORKER_STATE).read_text())
+        state = json.loads((self.root / shared_dispatch.FULL_WORKER_STATE).read_text())
         return step, codes, state
 
     def child_calls(self, kind):

@@ -288,12 +288,12 @@ def _case_identity(project, case):
 
 
 def _check_case(db, root, identity):
-    from . import shared
+    from . import shared_cases
 
     case = db.execute(
         "SELECT project_root,request_id,sample FROM cases WHERE project_root=? AND request_id=? "
         "AND input_sha256=? AND use_state='active'", identity).fetchone()
-    if case is None or not shared._case_active(root, case, create_private_state=False):
+    if case is None or not shared_cases._case_active(root, case, create_private_state=False):
         raise ValueError('selector_model_source_unavailable')
 
 
@@ -417,7 +417,7 @@ def _retained_sources(db, root, project, stage, retained, deadline):
 def _disabled_historical(root, project, stages):
     """Look only at scoped case row keys; mutation rechecks private source proofs."""
     from memvane.learning.project_inspection import _open
-    from .shared import CASE_LIMIT
+    from .shared_queue import CASE_LIMIT
     from .shared_root import DATABASE_NAME
 
     if not stages:

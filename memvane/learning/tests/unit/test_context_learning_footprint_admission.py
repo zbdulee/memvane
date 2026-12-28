@@ -333,7 +333,7 @@ class TrainerFootprintTests(unittest.TestCase):
 
     def test_uncoordinated_shared_and_cli_training_keep_the_conservative_floor(self):
         from memvane.kernel.resource_deferred import ResourceDeferred
-        from memvane.learning.context_learning import adapter, local_cycle, shared
+        from memvane.learning.context_learning import adapter, local_cycle
         from memvane.runtime import api as runtime
 
         controller = runtime.coordinator(self.root, clock=lambda: 1000., wall=lambda: 1500001000.)

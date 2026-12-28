@@ -11,7 +11,11 @@ import time
 from unittest.mock import patch
 
 from memvane.learning.context_learning.contracts import digest, request
-from memvane.learning.context_learning.shared import _cadence, _due_threshold, _reconcile_cases, _training_provenance, enqueue, observe_trial, rollback, run, status, sync_reviewed, train_due, trial_eligible
+from memvane.learning.context_learning.shared_train import _cadence, observe_trial, rollback, train_due
+from memvane.learning.context_learning.shared_train_rules import due_threshold as _due_threshold
+from memvane.learning.context_learning.shared_cases import _reconcile_cases, _training_provenance, trial_eligible
+from memvane.learning.context_learning.shared_queue import enqueue, status, sync_reviewed
+from memvane.learning.context_learning.shared_run import run
 from memvane.learning.context_learning.shared_root import _db, _policy
 from memvane.learning.context_learning.store import canonical, capture
 from memvane.learning.context_learning.seam import observe
@@ -207,7 +211,7 @@ with tempfile.TemporaryDirectory(prefix="qmd-shared-", dir="/tmp") as name:
             _atomic_json(path, value)
             if Path(path).name == "experimental-checkpoint.json":
                 raise RuntimeError("synthetic_post_publish_crash")
-        with patch("memvane.learning.context_learning.shared._atomic_json", side_effect=interrupted_publish):
+        with patch("memvane.learning.context_learning.shared_queue._atomic_json", side_effect=interrupted_publish):
             interrupted = train_due(root, policy, trainer_factory=lambda _: FakeTrainer())
         assert interrupted["status"] == "failed"
         assert TRAINER_CALLS.count("train") == 1
@@ -284,8 +288,8 @@ with tempfile.TemporaryDirectory(prefix="qmd-shared-", dir="/tmp") as name:
     def timed_active(*args, **kwargs):
         simulated_clock[0] += .0003
         return True
-    with patch("memvane.learning.context_learning.shared._case_active", side_effect=timed_active), patch(
-            "memvane.learning.context_learning.shared.time.monotonic", side_effect=lambda: simulated_clock[0]):
+    with patch("memvane.learning.context_learning.shared_cases._case_active", side_effect=timed_active), patch(
+            "time.monotonic", side_effect=lambda: simulated_clock[0]):
         assert not trial_eligible(root)
         assert trial_eligible(root, max_seconds=5)
     pointer_path.write_text(canonical(pointer))
@@ -331,7 +335,7 @@ with tempfile.TemporaryDirectory(prefix="qmd-shared-", dir="/tmp") as name:
         "contextLearning": {"capture": True, "stateRoot": str(state_parent)}}
     os.environ["QMD_ENGINE"] = "codex"
     try:
-        with patch("memvane.learning.context_learning.shared.launch", return_value={"status": "fixture_no_worker"}):
+        with patch("memvane.learning.context_learning.shared_run.launch", return_value={"status": "fixture_no_worker"}):
             observed = observe({"prompt": "Where is the synthetic blue bridge?"},
                 observed_config, a, [{"file": f"qmd://{WIKI}/bridge.md"}],
                 phases=[{"name": "primary", "results": [{"file": f"qmd://{WIKI}/bridge.md"}],

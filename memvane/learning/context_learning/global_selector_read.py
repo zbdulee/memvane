@@ -205,9 +205,9 @@ def _renewal_status(ns_root):
         return None
 
 
-def _strict_case_active(shared, entry, project, item):
+def _strict_case_active(shared_cases, entry, project, item):
     try:
-        return shared._case_active(entry['ns_root'], (str(project), item[1], item[3]),
+        return shared_cases._case_active(entry['ns_root'], (str(project), item[1], item[3]),
                                    cfg=entry['cfg'], create_private_state=False, strict=True)
     except ResourceDeferred:
         raise
@@ -217,7 +217,7 @@ def _strict_case_active(shared, entry, project, item):
 
 def verify_single_ref(ref, by_project):
     """Recheck one contributing gold case against its verified project entry."""
-    from . import prequential, shared
+    from . import prequential, shared_cases
     entry = by_project.get(ref['projectRoot'])
     if entry is None or str(entry['ns_root']) != ref['namespaceRoot']:
         raise ValueError('global_contributor_revoked')
@@ -234,7 +234,7 @@ def verify_single_ref(ref, by_project):
         raise ValueError('global_contributor_revoked')
     item = admitted[1]
     if (item[2] != ref['inputSha256'] or digest(item[5]) != ref['goldSha256']
-            or not _strict_case_active(shared, entry, project_path, item)):
+            or not _strict_case_active(shared_cases, entry, project_path, item)):
         raise ValueError('global_contributor_revoked')
 
 
@@ -296,7 +296,7 @@ def _enumerated_namespace(entry, fresh_inventory, strict, target_family, exclude
 
 
 def _collect_project_cases(entry, *, strict=False):
-    from . import prequential, shared
+    from . import prequential, shared_cases
     project, ns_root, grant, cfg = entry['project'], entry['ns_root'], entry['grant'], entry['cfg']
     project_path, cutoff = prequential._scope(project, grant)
     collected = []
@@ -310,11 +310,11 @@ def _collect_project_cases(entry, *, strict=False):
         if admitted is None:
             continue
         row = admitted[1]
-        if not shared._case_active(ns_root, (str(project_path), row[1], row[3]),
+        if not shared_cases._case_active(ns_root, (str(project_path), row[1], row[3]),
                                    cfg=cfg, create_private_state=False, **({'strict': True} if strict else {})):
             continue
         gold_sha = digest(row[5])
-        payload = {k: v for k, v in shared._case(row[:6]).items() if k != 'project_key'}
+        payload = {k: v for k, v in shared_cases._case(row[:6]).items() if k != 'project_key'}
         collected.append({
             'project_root': str(project_path),
             'namespace_root': str(ns_root),

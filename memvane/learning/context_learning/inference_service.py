@@ -642,7 +642,7 @@ def _policy(state, pointer_name, *, deadline):
         active = read_private_json(state / pointer_name)
         from .adapter import EDIT_INPUT_VIEW
         if active.get('model_input_view') == EDIT_INPUT_VIEW:
-            from .shared import trial_eligible
+            from .shared_cases import trial_eligible
             from .shared_root import _policy as shared_policy, inference_argv as shared_argv
             shared = shared_policy(state)
             if shared.get('modelInputView') != EDIT_INPUT_VIEW or not trial_eligible(state, deadline=deadline):

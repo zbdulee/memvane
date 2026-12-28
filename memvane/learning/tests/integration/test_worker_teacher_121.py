@@ -14,10 +14,7 @@ import time
 from unittest import mock
 
 from memvane.learning import default_enrollment
-from memvane.learning.context_learning import (automatic_staging, candidate_apply, general_teacher,
-                                               inference_identity, learning_profile, prequential,
-                                               project_scope, project_worker, prompt_retirement,
-                                               runtime_authorization, shared_root, shared)
+from memvane.learning.context_learning import automatic_staging, candidate_apply, general_teacher, inference_identity, learning_profile, prequential, project_scope, project_worker, prompt_retirement, runtime_authorization, shared_root, local_cycle, shared_cases, shared_run
 from memvane.learning.context_learning.contracts import digest
 from memvane.learning.context_learning.store import canonical
 from memvane.learning.tests.fake_teacher_cli_121 import TeacherFixture, edit_sample, prompt_sample
@@ -73,7 +70,7 @@ class WorkerFixture(TeacherFixture):
                               'targetExact': .95, 'safetySeconds': 60, 'maxRssMib': 4096,
                               'goldModel': 'gpt-6-luna', 'maxGoldCalls': 20}
         pointer = {'schema_version': 1, 'artifact_path': str(self.base),
-                   'artifact_sha256': shared._hash(self.base), 'cycle_id': 'base', 'model_input_view': VIEW}
+                   'artifact_sha256': local_cycle._hash(self.base), 'cycle_id': 'base', 'model_input_view': VIEW}
         self.write_json(self.root / 'active-checkpoint.json', pointer)
         receipt = {'schema': inference_identity.SCHEMA, 'view': VIEW,
                    'verified': {'base_model_sha256': 'a' * 64},
@@ -96,7 +93,7 @@ class WorkerFixture(TeacherFixture):
         self.real_teacher = lambda root, project, policy, **k: real_default(
             root, project, policy, environ=self.environ, **k)
         self.teacher = mock.Mock(side_effect=self.real_teacher)
-        self.training = mock.Mock(side_effect=shared.run_training_pending)
+        self.training = mock.Mock(side_effect=shared_run.run_training_pending)
         self.weekly = mock.Mock(side_effect=AssertionError('weekly quota read by a default teacher'))
         real_remaining = general_teacher.read_weekly_remaining
         self.remaining = mock.Mock(side_effect=real_remaining)
@@ -105,14 +102,14 @@ class WorkerFixture(TeacherFixture):
             (global_selector, 'delegates_training', mock.Mock(return_value=False)),
             (shared_root, '_policy', mock.Mock(side_effect=lambda root, **k: self.shared_policy)),
             (shared_root, '_safe_root', mock.Mock(return_value=self.root)),
-            (shared, '_case_active', mock.Mock(return_value=True)),
+            (shared_cases, '_case_active', mock.Mock(return_value=True)),
             (runtime_api, 'resource_report', mock.Mock(side_effect=lambda *a, **k:
                                                   dict(ready, observed_at_mono=time.monotonic()))),
             # The teacher reads its own binding of resource_report: without this the
             # pre-send check samples the machine the test runs on.
             (general_teacher, 'resource_report', mock.Mock(side_effect=lambda *a, **k:
                 dict(ready, observed_at_mono=time.monotonic()))),
-            (shared, 'run_training_pending', self.training),
+            (shared_run, 'run_training_pending', self.training),
             (project_scope, 'require', mock.Mock(side_effect=grant)),
             (project_scope, 'present', mock.Mock(return_value=True)),
             (runtime_authorization, 'require_operation', mock.Mock(side_effect=grant)),

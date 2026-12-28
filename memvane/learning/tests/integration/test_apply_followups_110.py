@@ -14,7 +14,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from memvane.learning.context_learning import candidate_apply as A
-from memvane.learning.context_learning import candidate_close, prequential, runtime_authorization, shared_root, shared
+from memvane.learning.context_learning import candidate_close, prequential, runtime_authorization, shared_root, local_cycle, shared_cases, store
 from memvane.learning.context_learning.evaluation_queue import EvaluationQueue
 from memvane.learning.tests.integration import test_context_learning_candidate_apply as apply_tests
 
@@ -48,7 +48,7 @@ class Case(unittest.TestCase):
     # What can change between the pointer and the activation without anyone deciding anything.
     def edit_member_card(self, case):
         gone = case.train[0][1]
-        patch.object(shared, '_case_active', side_effect=lambda _root, key: key[1] != gone).start()
+        patch.object(shared_cases, '_case_active', side_effect=lambda _root, key: key[1] != gone).start()
 
     def renew_approval(self, case):
         case.grant['binding'] = {'pluginVersion': 'next'}
@@ -101,7 +101,7 @@ class AfterThePointer(Case):
                          ('apply_blocked', 'apply_source_or_artifact_changed', 1, 'pointer_committed'))
         case.write(artifact, b'candidate')
         with case.db(None) as db:
-            db.execute('UPDATE cycles SET evidence=?', (shared.canonical({**case.stage, 'note': 'changed'}),))
+            db.execute('UPDATE cycles SET evidence=?', (store.canonical({**case.stage, 'note': 'changed'}),))
         with self.later(case):
             answer = case.run_apply()
         self.assertEqual((answer['status'], answer['reason']), ('apply_blocked', 'apply_intent_changed'))
@@ -402,7 +402,7 @@ class FailuresBeforeAJournal(Case):
         active.write_bytes(b'damaged')
         if evaluated_after:
             # What an evaluation of the damaged bytes records as its incumbent.
-            case.stage['metrics']['incumbentArtifactSha256'] = shared._hash(active)
+            case.stage['metrics']['incumbentArtifactSha256'] = local_cycle._hash(active)
             with case.db(None) as db:
                 db.execute('UPDATE cycles SET evidence=? WHERE cycle_id=?',
                            (apply_tests.canonical(case.stage), case.cycle))

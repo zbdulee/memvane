@@ -332,7 +332,13 @@ with patch.object(writer.subprocess, 'Popen') as spawn, patch.object(writer.time
 
 
 def _interrupt_gold_before_handoff(case):
-    from memvane.learning.context_learning import global_selector as selector, global_selector_apply as apply, shared
+    from memvane.learning.context_learning import global_selector as selector, global_selector_apply as apply
+    from memvane.learning.context_learning import shared as released_shared
+
+    # This helper is also copied into the released writer, which looks up the call on shared.
+    owner = released_shared
+    if not hasattr(owner, 'run_training_pending'):
+        from memvane.learning.context_learning import shared_run as owner
 
     before = apply.read_schedule(case.selector)
     saved = apply.write_schedule(case.selector, complete_scan_seq=before['scheduleSeq'], pending=False)
@@ -342,7 +348,7 @@ def _interrupt_gold_before_handoff(case):
     def stop(*_):
         raise Interrupted()
 
-    with patch.object(shared, 'run_training_pending', side_effect=stop), case.assertRaises(Interrupted):
+    with patch.object(owner, 'run_training_pending', side_effect=stop), case.assertRaises(Interrupted):
         case.run_project(case.project)
     case.assertEqual(apply.read_schedule(case.selector), saved)
     rows = selector.collect_gold_cases(selector.eligible_projects(strict=True))
@@ -572,10 +578,10 @@ try:
     assert (member['project'], member['ns_root']) == (project, root)
     cases = selector.collect_gold_cases([member], strict=True)
     if data['action'] == 'gold-before-handoff':
-        from memvane.learning.context_learning import shared
+        from memvane.learning.context_learning import shared_run
         before = sorted(item['evidence_key'] for item in cases)
         assert before == data['gold'], (before, data['gold'])
-        handoff = shared.run_training_pending(root, project)
+        handoff = shared_run.run_training_pending(root, project)
         assert handoff['status'] == 'global_selector_scheduled', handoff
         launches = (Path(data['logs']) / 'calls.jsonl').read_text().splitlines()
         assert sum(json.loads(row).get('stage') == 'body' for row in launches) == data['teacher_bodies']
@@ -718,10 +724,10 @@ class HistoricalApproval(GlobalWakeFixture):
         self._run_historical_world('repeat')
 
     def test_gold_commit_survives_handoff_interruption(self):
-        from memvane.learning.context_learning import global_selector as selector, shared
+        from memvane.learning.context_learning import global_selector as selector, shared_run
 
         before = _interrupt_gold_before_handoff(self)
-        self.assertEqual(shared.run_training_pending(self.root, self.project)['status'], 'global_selector_scheduled')
+        self.assertEqual(shared_run.run_training_pending(self.root, self.project)['status'], 'global_selector_scheduled')
         self.assertEqual(sum(item.get('stage') == 'body' for item in self.launches()), before['teacher_bodies'])
         rows = selector.collect_gold_cases(selector.eligible_projects(strict=True))
         self.assertEqual(sorted(item['evidence_key'] for item in rows), before['gold'])

@@ -72,3 +72,12 @@ def due_threshold(rows, threshold, policy):
                         for old in previous) < .2):
             return min(threshold, policy["batchMin"]), "new_question_topic"
     return threshold, "count"
+
+
+def _regression_reason(incumbent, candidate):
+    if candidate["exact"] < incumbent["exact"]:
+        return "aggregate_regression"
+    if any(candidate["projects"].get(key, {}).get("exact", 0) < group["exact"]
+           for key, group in incumbent["projects"].items()):
+        return "project_regression"
+    return None

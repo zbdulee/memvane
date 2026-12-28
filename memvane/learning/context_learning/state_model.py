@@ -76,7 +76,7 @@ M1 = Machine(
            for status in ('queued', _RUNNING, _KEPT, 'gold', 'pending_review')},
     },
     where={
-        'capture': 'memvane.learning.context_learning.shared.enqueue',
+        'capture': 'memvane.learning.context_learning.shared_queue.enqueue',
         'local_check_failed': _TEACHER + '_default_case',
         'claim': _TEACHER + '_default_case',
         'answer_committed': _TEACHER + '_call',
@@ -110,7 +110,7 @@ M1U = Machine(
         ('active', 'scope_changed'): 'historical',
     },
     where={
-        'capture': 'memvane.learning.context_learning.shared.enqueue',
+        'capture': 'memvane.learning.context_learning.shared_queue.enqueue',
         'captured_before_grant': _TEACHER + '_migration_ready',
         'scope_changed': _TEACHER + '_default_case',
     })
@@ -365,7 +365,8 @@ M7 = Machine(
 # in a row with one status settles the request with that status instead: no wake is
 # asked for, and one ``learning.cycle`` ``retry_cap`` row names the status. The next hook
 # launch opens a new request.
-_SHARED = 'memvane.learning.context_learning.shared.'
+_SHARED_RUN = 'memvane.learning.context_learning.shared_run.'
+_SHARED_DISPATCH = 'memvane.learning.context_learning.shared_dispatch.'
 M8 = Machine(
     'M8', 'worker request', store='full-worker-request.json, full-worker-state.json',
     lock='full-worker.lock', owner='hook launch (request), dispatcher step and owned child (state)',
@@ -380,8 +381,8 @@ M8 = Machine(
         ('last_start', 'child_result'): 'settled',
         ('last_start', 'child_retry_result'): 'open',
     },
-    where={'launch': _SHARED + 'launch', 'third_start': _SHARED + '_full_step', 'step': _SHARED + '_full_step',
-           'child_result': _SHARED + '_settle_owned', 'child_retry_result': _SHARED + '_settle_owned'})
+    where={'launch': _SHARED_RUN + 'launch', 'third_start': _SHARED_DISPATCH + '_full_step', 'step': _SHARED_DISPATCH + '_full_step',
+           'child_result': _SHARED_DISPATCH + '_settle_owned', 'child_retry_result': _SHARED_DISPATCH + '_settle_owned'})
 
 # M9: the ``learning`` wake row. A request while the row runs raises its revision, and
 # the acknowledgement of the older revision leaves it pending. A pass that was not done

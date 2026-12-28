@@ -3,7 +3,7 @@
 The namespace is ``old_bundle_121.EnabledInstall``'s (real selected install,
 real enrollment and enable). Each old bundle comes from its git tag and runs
 as a child process: the worker command (``learning-shared run-project``), the
-dispatcher's learning worker step (``shared.learning_worker_step`` with the
+dispatcher's learning worker step (``learning_worker_step`` with the
 owned child it starts), the ``recall`` and ``posttool`` hooks
 (``hooks/run-hook``) and ``selector-maintenance``. Assertions are bytes, row
 lists, exit codes, launch counts and event lines, never elapsed time.
@@ -42,13 +42,13 @@ LISTING = ['plugin', 'list', '--json']
 STEP = '''
 import subprocess
 from pathlib import Path
-from memvane.learning.context_learning import shared
+from memvane.learning.context_learning import shared as released_shared
 children = []
 def spawn(*args, **kwargs):
     child = subprocess.Popen(*args, **kwargs)
     children.append(child)
     return child
-step = shared.learning_worker_step(Path(%r), Path(%r), %d, spawn=spawn)
+step = released_shared.learning_worker_step(Path(%r), Path(%r), %d, spawn=spawn)
 result = {'step': step, 'children': [child.wait(timeout=120) for child in children],
           'state': json.loads((Path(%r) / 'training-worker-state.json').read_text())}
 '''

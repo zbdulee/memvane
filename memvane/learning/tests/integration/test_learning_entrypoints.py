@@ -60,12 +60,11 @@ class EntryPoints(FixtureCase):
             result=budget.budgeted_review_request(self.root,'case','attempt',{})
         self.assertEqual(result['status'],'deferred_resource');reserve.assert_not_called()
     def test_mac_probes_share_the_remaining_observation_deadline(self):
-        from memvane.learning.context_learning import shared
         clock=[100.];timeouts=[]
         def probe(argv,**options):
             timeouts.append(options['timeout']);clock[0]+=options['timeout']
             raise subprocess.TimeoutExpired(argv,options['timeout'])
-        with patch.object(shared.sys,'platform','darwin'),patch.object(shared.time,'monotonic',side_effect=lambda:clock[0]),patch.object(Path,'is_file',return_value=False),patch.object(shared.subprocess,'run',side_effect=probe):
+        with patch.object(sys,'platform','darwin'),patch.object(time,'monotonic',side_effect=lambda:clock[0]),patch.object(Path,'is_file',return_value=False),patch.object(subprocess,'run',side_effect=probe):
             report=runtime.resource_report({'maxRssMib':512,'minAvailableMib':768,'maxLoadPerCpu':1},detailed=True,deadline=100.3)
         self.assertFalse(report['ready']);self.assertEqual(len(timeouts),1)
         self.assertAlmostEqual(timeouts[0],.3)

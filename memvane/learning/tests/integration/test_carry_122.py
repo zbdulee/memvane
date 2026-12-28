@@ -15,8 +15,7 @@ import time
 from contextlib import redirect_stdout
 from unittest import mock
 
-from memvane.learning.context_learning import (automatic_staging, candidate_apply, candidate_close,
-                                               general_teacher, prequential, project_scope, runtime_authorization, shared_root, shared)
+from memvane.learning.context_learning import automatic_staging, candidate_apply, candidate_close, general_teacher, prequential, project_scope, runtime_authorization, shared_root, local_cycle, shared, shared_cases, shared_train
 from memvane.learning.context_learning.learning_queue import LearningQueue
 from memvane.learning.context_learning.contracts import digest
 from memvane.learning.context_learning.store import canonical
@@ -57,7 +56,7 @@ class CarryFixture(RenewalFixture):
         self.gold_ids, self.empty_heads = {}, set()
         self.base_style, self.candidate_style = 'empty', 'gold'
         self.clock = time.time()
-        self.due = mock.Mock(side_effect=shared.train_due)
+        self.due = mock.Mock(side_effect=shared_train.train_due)
         self.receipt()
         ready = {'ready': True, 'available_mib': 10000, 'load_per_cpu': 0.1, 'total_mib': 16384,
                  'query_status': {'memory_pressure': 'ok'},
@@ -69,7 +68,7 @@ class CarryFixture(RenewalFixture):
                 (global_selector, 'delegates_training', mock.Mock(return_value=False)),
                 (runtime_api, 'resource_report', report),
                 (general_teacher, 'resource_report', report),
-                (shared, '_case_active', mock.Mock(return_value=True)),
+                (shared_cases, '_case_active', mock.Mock(return_value=True)),
                 (general_teacher, '_case_active', mock.Mock(return_value=True)),
                 (automatic_staging, '_trainer', mock.Mock(side_effect=lambda *a, **k: FakeTrainer(self))),
                 (candidate_apply, 'service_transport', mock.Mock(side_effect=lambda *a: self.transport)),
@@ -77,7 +76,7 @@ class CarryFixture(RenewalFixture):
                 (general_teacher, '_emit', mock.Mock(side_effect=record)),
                 (prequential, 'recall_selection', mock.Mock(return_value=None)),
                 (prequential, 'recall_selections', mock.Mock(return_value={})),
-                (shared, 'train_due', self.due)):
+                (shared_train, 'train_due', self.due)):
             patcher = mock.patch.object(target, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -177,8 +176,8 @@ class CarryFixture(RenewalFixture):
         artifact.chmod(0o600)
         stage = {'schema_version': 1, 'cohort_id': grant['cohort']['id'], 'authorizationSha256': approval,
                  'trainEvidenceSha256': automatic_staging._case_evidence(rows),
-                 'artifactPath': str(artifact), 'artifactSha256': shared._hash(artifact),
-                 'baseArtifactSha256': shared._hash(policy['baseArtifact']),
+                 'artifactPath': str(artifact), 'artifactSha256': local_cycle._hash(artifact),
+                 'baseArtifactSha256': local_cycle._hash(policy['baseArtifact']),
                  'model_input_view': 'tool-edit-8192-choice-v1',
                  'trainCases': [{'projectRoot': r[7], 'requestId': r[1], 'inputSha256': r[2]} for r in rows],
                  'sourceActiveAtStage': True}

@@ -16,7 +16,7 @@ from memvane.learning.context_learning import global_selector as selector
 from memvane.learning.context_learning import global_selector_handoff as selector_handoff
 from memvane.learning.context_learning import global_selector_apply as apply
 from memvane.learning.context_learning import global_selector_rules as rules
-from memvane.learning.context_learning import shared, shared_dispatch
+from memvane.learning.context_learning import shared_dispatch, shared, shared_run
 from memvane.learning.tests.integration.global_admission_fixture import GlobalWakeFixture, Interrupted
 from memvane.learning.tests.integration.test_global_selector import READY
 from memvane.runtime import api as runtime, runtime_work
@@ -121,10 +121,10 @@ class DurableInventoryRetry(GlobalWakeFixture):
 
     def _start_project_training(self):
         row, = self.queue.pending()
-        fd = runtime.coordination_lock(self.root / shared.FULL_WORKER_LOCK)
+        fd = runtime.coordination_lock(self.root / shared_dispatch.FULL_WORKER_LOCK)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            result = shared._training_step(self.root, self.project, row['revision'], fd,
+            result = shared_dispatch._training_step(self.root, self.project, row['revision'], fd,
                                            lambda *_args, **_options: None)
         finally:
             os.close(fd)
@@ -132,7 +132,7 @@ class DurableInventoryRetry(GlobalWakeFixture):
 
     def _project_training(self):
         handoff = selector_handoff.handoff_from_project
-        fd = runtime.coordination_lock(self.root / shared.FULL_WORKER_LOCK)
+        fd = runtime.coordination_lock(self.root / shared_dispatch.FULL_WORKER_LOCK)
 
         def request(kind, project, *, delay=0):
             return {'status': self.queue.offer(kind, project, delay=delay, now=self.now)}
@@ -140,7 +140,7 @@ class DurableInventoryRetry(GlobalWakeFixture):
         with patch.object(selector_handoff, 'handoff_from_project', side_effect=lambda root, project: handoff(
                 root, project, now=self.now, queue=self.queue)), \
                 patch.object(runtime, 'request', side_effect=request), \
-                patch.object(shared, 'run', side_effect=AssertionError('teacher repeated')):
+                patch.object(shared_run, 'run', side_effect=AssertionError('teacher repeated')):
             return shared._run_owned_training(self.project, str(fd))
 
     def _drain_project_ack(self):
@@ -176,16 +176,16 @@ class DurableInventoryRetry(GlobalWakeFixture):
             for failure in failures:
                 with self.subTest(write_failure=type(failure).__name__):
                     self._start_project_training()
-                    before = shared._training_worker_state(self.root)
+                    before = shared_dispatch._training_worker_state(self.root)
                     with patch.object(selector, '_write_schedule', side_effect=failure):
                         if isinstance(failure, Interrupted):
                             with self.assertRaises(Interrupted):
                                 self._project_training()
-                            self.assertEqual(shared._training_worker_state(self.root), before)
+                            self.assertEqual(shared_dispatch._training_worker_state(self.root), before)
                         else:
                             self.assertEqual(self._project_training()['status'], 'deferred_resource')
                     pending, = self.queue.pending()
-                    state = shared._training_worker_state(self.root)
+                    state = shared_dispatch._training_worker_state(self.root)
                     self.assertEqual((pending['kind'], state['outcome'], state['acked']), ('learning', None, False))
                     self.assertFalse(apply.read_schedule(self.selector)['reconcilePending'])
                     self.advance(pending['due'] - self.now)
@@ -200,23 +200,23 @@ class DurableInventoryRetry(GlobalWakeFixture):
         self._clear_scan()
         self.assertEqual(self.queue.offer('learning', str(self.project)), 'queued')
         self._start_project_training()
-        before = shared._training_worker_state(self.root)
+        before = shared_dispatch._training_worker_state(self.root)
         self.assertEqual((before['outcome'], before['acked']), (None, False))
 
         def stop(*_args):
             raise Interrupted()
 
         with patch.object(selector, 'eligible_projects', side_effect=ResourceDeferred('learning_compute_busy')):
-            with patch.object(shared, '_settle_owned', side_effect=stop), self.assertRaises(Interrupted):
+            with patch.object(shared_dispatch, '_settle_owned', side_effect=stop), self.assertRaises(Interrupted):
                 self._project_training()
             saved = apply.read_schedule(self.selector)
-            self.assertEqual(shared._training_worker_state(self.root), before)
+            self.assertEqual(shared_dispatch._training_worker_state(self.root), before)
             self._unread_handoff()
             self._unread_handoff()
             saved = {**saved, 'scheduleSeq': saved['scheduleSeq'] + 2}
         with patch.object(shared_dispatch, 'MAX_FULL_WORKER_STARTS', before['starts']):
             self._drain_project_ack()
-        state = shared._training_worker_state(self.root)
+        state = shared_dispatch._training_worker_state(self.root)
         self.assertEqual((state['outcome'], state['acked']), ('abandoned_after_restarts', True))
         self.assertEqual(apply.read_schedule(self.selector), saved)
         self.assertEqual(self.queue.pending(), [])

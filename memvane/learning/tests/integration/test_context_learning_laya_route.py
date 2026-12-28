@@ -20,7 +20,7 @@ import sqlite3
 import time
 from unittest.mock import patch
 
-from memvane.learning.context_learning import corpus, learning, shared
+from memvane.learning.context_learning import corpus, learning, shared, shared_dispatch, shared_run
 from memvane.learning.context_learning.contracts import digest
 from memvane.learning.context_learning.runtime_setup import learning_state_base
 from memvane.learning.tests.support.seed import forget_path_keyed_caches
@@ -268,10 +268,10 @@ class SelectedRoute(FixtureCase):
         def run_owned(project):
             fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
             with patch.object(shared, '_owned_root', return_value=(project, self.settings, self.tmp)), \
-                    patch.object(shared, '_check_owned_lease'), \
-                    patch.object(shared, '_training_worker_state', return_value={'outcome': None}), \
-                    patch.object(shared, 'run_training_pending', return_value={'status': 'trained'}), \
-                    patch.object(shared, '_settle_owned', side_effect=lambda _r, _n, _s, result, _p: result):
+                    patch.object(shared_dispatch, '_check_owned_lease'), \
+                    patch.object(shared_dispatch, '_training_worker_state', return_value={'outcome': None}), \
+                    patch.object(shared_run, 'run_training_pending', return_value={'status': 'trained'}), \
+                    patch.object(shared_dispatch, '_settle_owned', side_effect=lambda _r, _n, _s, result, _p: result):
                 return shared._run_owned_training(project, fd)
 
         self.assertEqual(run_owned(self.project), {'status': 'trained'})

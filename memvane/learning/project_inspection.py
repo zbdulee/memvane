@@ -216,9 +216,9 @@ def inspect_project(project_root, *, check_invariants=False, home=None):
     if root is None:
         return {'status': 'no_namespace'}
     from memvane.learning import project_training_inspection
-    from memvane.learning.context_learning import shared_root, shared
+    from memvane.learning.context_learning import shared_root, shared_queue
     mode = _selector_mode(root, project, config, home=home)
-    result = {'status': 'read', 'caseRows': None, 'caseLimit': shared.CASE_LIMIT,
+    result = {'status': 'read', 'caseRows': None, 'caseLimit': shared_queue.CASE_LIMIT,
               'promotion': None, 'evaluation': None, 'scores': None,
               'trainingProgress': None, 'trainingHistory': None,
               'profileKind': mode['profileKind'],

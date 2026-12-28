@@ -118,17 +118,17 @@ class Checks(unittest.TestCase):
  def test_retry_glue_revalidates_scope_and_calls_only_local_train(self):
   from unittest.mock import patch
   from memvane.settings import api as config
-  from memvane.learning.context_learning import shared_root, shared,runtime_authorization
+  from memvane.learning.context_learning import shared_root, runtime_authorization, shared_run, shared_train
   cfg={'sharedLearning':{'enabled':True,'root':str(self.root)}}
-  with patch.object(config,'find_project_config',return_value={'config':cfg}),patch.object(shared_root,'_safe_root',return_value=self.root),patch.object(shared_root,'_policy',return_value={'_runtime_authorization_v2':True}),patch.object(runtime_authorization,'require_operation',return_value={}) as grant,patch.object(shared,'train_due',return_value={'status':'staged'}) as train,patch.object(shared,'_run_impl',side_effect=AssertionError('teacher worker must not run')):
-   self.assertEqual(shared.run_training_pending(self.root,self.root/'project')['status'],'staged')
+  with patch.object(config,'find_project_config',return_value={'config':cfg}),patch.object(shared_root,'_safe_root',return_value=self.root),patch.object(shared_root,'_policy',return_value={'_runtime_authorization_v2':True}),patch.object(runtime_authorization,'require_operation',return_value={}) as grant,patch.object(shared_train,'train_due',return_value={'status':'staged'}) as train,patch.object(shared_run,'_run_impl',side_effect=AssertionError('teacher worker must not run')):
+   self.assertEqual(shared_run.run_training_pending(self.root,self.root/'project')['status'],'staged')
    grant.assert_called_once_with(self.root,{'_runtime_authorization_v2':True},'local_train')
    train.assert_called_once()
    train.reset_mock();grant.side_effect=ValueError('revoked')
-   self.assertEqual(shared.run_training_pending(self.root,self.root/'project')['status'],'runtime_approval_required')
+   self.assertEqual(shared_run.run_training_pending(self.root,self.root/'project')['status'],'runtime_approval_required')
    train.assert_not_called()
   with patch.object(config,'find_project_config',return_value={'config':{}}),patch.object(shared_root,'_policy',side_effect=AssertionError('disabled scope must stop')):
-   self.assertEqual(shared.run_training_pending(self.root,self.root/'project')['status'],'disabled')
+   self.assertEqual(shared_run.run_training_pending(self.root,self.root/'project')['status'],'disabled')
  def test_uncertain_or_dangling_final_artifact_is_not_retrained(self):
   from memvane.learning.context_learning.automatic_staging import _train_once
   artifact=self.root/'candidate.artifact';outside=self.root/'outside';artifact.symlink_to(outside)

@@ -29,7 +29,7 @@ from unittest import mock
 
 from memvane.learning import default_enrollment, project_learning_setup as setup
 from memvane.learning.context_learning import bundle_adapter
-from memvane.learning.context_learning import host_inventory, learning_profile, selector_heal, shared, teacher_state
+from memvane.learning.context_learning import host_inventory, learning_profile, selector_heal, teacher_state, shared
 from memvane.learning.context_learning.store import canonical
 from memvane.learning.tests.old_bundle_121 import EnabledInstall, Interrupted, old_bundle
 from memvane.settings import api as settings_api, types as settings_types

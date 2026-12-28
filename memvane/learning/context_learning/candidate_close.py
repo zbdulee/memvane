@@ -2,7 +2,7 @@
 
 A plugin update (renewal) rewrites only the grant's ``binding``, yet the
 approval hash covers the whole grant. ``supersede`` runs before the staged
-selection of ``shared.run_training_pending``: it carries the default
+selection of ``shared_run.run_training_pending``: it carries the default
 teacher's frozen candidate to the current approval when every condition
 holds and closes every other staged cycle of an earlier approval.
 ``close_judged`` closes a candidate the application judged (both profiles).

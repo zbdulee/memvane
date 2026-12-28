@@ -20,8 +20,7 @@ import json
 from unittest import mock
 
 from memvane.learning.context_learning import general_gold_ledger as ledger
-from memvane.learning.context_learning import (case_rotation, edit_git_migration, general_teacher,
-                                               prompt_retirement, seam, shared_root, shared)
+from memvane.learning.context_learning import case_rotation, edit_git_migration, general_teacher, prompt_retirement, seam, shared_root, shared_queue
 from memvane.learning.context_learning.contracts import digest
 from memvane.learning.context_learning.state_model import ABSENT, M1, M1U, M2
 from memvane.learning.tests.fake_teacher_cli_121 import TeacherFixture, edit_sample
@@ -239,7 +238,7 @@ class TeacherPassTable(ParkMixin, TeacherFixture):
         with mock.patch.object(shared_root, '_safe_root', return_value=self.root), \
                 mock.patch.object(shared_root, '_policy', return_value={}), \
                 mock.patch.object(shared_root, '_consent', return_value=True):
-            return shared.enqueue({}, self.project, sample, sources)
+            return shared_queue.enqueue({}, self.project, sample, sources)
 
     def leave_use(self):
         """The case leaves use the way a pass finds its consent or source changed."""

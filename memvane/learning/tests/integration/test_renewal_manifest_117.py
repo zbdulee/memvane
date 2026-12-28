@@ -12,7 +12,7 @@ import types
 from unittest import mock
 
 from memvane.learning import default_renewal as renewal, project_learning_recovery as recovery
-from memvane.learning.context_learning import dataset, learning_profile, project_scope, shared_root, shared
+from memvane.learning.context_learning import dataset, learning_profile, project_scope, shared_root, shared_run
 from memvane.learning.tests.renewal_fixture import RenewalFixture
 
 
@@ -48,7 +48,7 @@ class ManifestCases:
         entry=Path(__file__).resolve().parents[4]/'entry/run.py'
         out,err=io.StringIO(),io.StringIO()
         with mock.patch.object(runtime_api,'resource_report',return_value={'ready':True}), \
-                mock.patch.object(shared,'run_training_pending',return_value={'status':'no_synthetic_cases'}), \
+                mock.patch.object(shared_run,'run_training_pending',return_value={'status':'no_synthetic_cases'}), \
                 mock.patch.object(sys,'argv',[str(entry),'learning-shared','run-project',str(self.project)]), \
                 redirect_stdout(out),redirect_stderr(err):
             with self.assertRaises(SystemExit) as ended:runpy.run_path(str(entry),run_name='__main__')

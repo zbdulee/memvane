@@ -11,10 +11,7 @@ from __future__ import annotations
 import json
 from unittest import mock
 
-from memvane.learning.context_learning import (automatic_cohort, automatic_staging, candidate_apply,
-                                               general_teacher, learning_profile, prequential,
-                                               project_scope, runtime_authorization, selector_heal,
-                                               shared_root, shared)
+from memvane.learning.context_learning import automatic_cohort, automatic_staging, candidate_apply, general_teacher, learning_profile, prequential, project_scope, runtime_authorization, selector_heal, shared_root, shared_train
 from memvane.learning.tests.integration.test_worker_teacher_121 import WorkerFixture
 from memvane.learning.tests.renewal_fixture import RenewalFixture
 
@@ -29,8 +26,8 @@ class ApplyCounter(WorkerFixture):
             self.applied.append(cycle_id)
             return real(root, policy, cycle_id, **kwargs)
         self.patches.enter_context(mock.patch.object(candidate_apply, 'apply_candidate', side_effect=apply))
-        self.due = mock.Mock(side_effect=shared.train_due)
-        self.patches.enter_context(mock.patch.object(shared, 'train_due', self.due))
+        self.due = mock.Mock(side_effect=shared_train.train_due)
+        self.patches.enter_context(mock.patch.object(shared_train, 'train_due', self.due))
 
     def evaluation(self, cycle):
         with shared_root._db(self.root) as db:

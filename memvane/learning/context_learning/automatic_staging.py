@@ -1,6 +1,6 @@
 """Normal-worker local training with no trial or active pointer publication.
 
-This is invoked by shared.train_due under the same worker lock and resource
+This is invoked by shared_train.train_due under the same worker lock and resource
 monitor as the existing scheduler. It uses only v2 authorization cohort rows.
 An insufficient validation cohort leaves a hash-pinned trained artifact staged.
 """
@@ -157,7 +157,7 @@ def job_family(policy):
 
 
 def _prepare_staged(root,policy,grant):
-    from .shared import _case_active
+    from .shared_cases import _case_active
     from .shared_root import _db
     from .adapter import EDIT_INPUT_VIEW, model_identity
     from .learning_queue import FINAL_BLOCKS, LearningQueue
@@ -177,7 +177,7 @@ def _prepare_staged(root,policy,grant):
         cohort_train, validation = training_and_validation(db, _project(root, grant), grant)
         frozen=prequential.candidate_job(db,grant) if sequential else None
     if frozen is not None and frozen['id'] in prequential.rejected_cycles(root):frozen=None
-    # The shared case table stops capture at 2,000 rows (``shared.enqueue`` ``queue_full``),
+    # The shared case table stops capture at 2,000 rows (``shared_queue.enqueue`` ``queue_full``),
     # so a default-teacher namespace never reaches this bound.
     if len(cohort_train)>2000 or len(validation)>2000:
         return {'status':'cohort_source_revoked'}
@@ -262,7 +262,7 @@ def _prepare_staged(root,policy,grant):
 
 
 def _train_pinned(root,policy,grant,job,queue,train,validation,cohort_train,*,trainer_factory=None,claim_fd=None,coordination=None,continuation=False):
-    from .shared import _case_active
+    from .shared_cases import _case_active
     from .shared_root import _db, read_only_validation
     from .adapter import EDIT_INPUT_VIEW
     from .training_source import stage_authorization, training_cutoff, training_request
@@ -430,7 +430,8 @@ def _requeue_after_trainer(queue, cycle_id, exc, *, deferred, advanced):
 def _evaluate_staged(root,policy,grant,job,stage,train,validation,cohort_train,*,trainer_factory,coordination):
     from .evaluation_queue import EvaluationQueue
     from memvane.runtime.api import admission_policy
-    from .shared import _predict, _case, _case_active
+    from .shared_queue import _predict
+    from .shared_cases import _case, _case_active
     from .shared_root import _db, read_only_validation
     from .adapter import EDIT_INPUT_VIEW
     from .training_source import comparison_holdout
@@ -504,7 +505,7 @@ def evaluate_pending(root,policy,cycle_id,*,trainer_factory=None,coordinator=Non
 
 
 def _prepare_evaluation(root,policy,cycle_id):
-    from .shared import _case_active
+    from .shared_cases import _case_active
     from .shared_root import _db, read_only_validation
     from .learning_queue import LearningQueue
     from .evaluation_queue import EvaluationQueue
@@ -555,7 +556,8 @@ def _prepare_evaluation(root,policy,cycle_id):
 
 
 def _evaluate_impl(root,policy,grant,stage,train,validation,cohort_train,*,cycle_id,project,grant_sha,folder,incumbent,trainer_factory,control,fds,coord_fd,quality_epoch,job=None):
-    from .shared import _predict, _case, _case_active
+    from .shared_queue import _predict
+    from .shared_cases import _case, _case_active
     from .shared_root import _db, read_only_validation
     from .adapter import EDIT_INPUT_VIEW
     from .training_source import comparison_holdout

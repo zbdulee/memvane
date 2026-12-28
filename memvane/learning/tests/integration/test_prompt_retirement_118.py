@@ -16,7 +16,7 @@ import subprocess
 import unittest
 from unittest import mock
 
-from memvane.learning.context_learning import general_cohort, prompt_retirement, shared_root, shared
+from memvane.learning.context_learning import general_cohort, prompt_retirement, shared_root, shared_queue
 from memvane.learning.context_learning.contracts import digest, request, validate_request
 from memvane.learning.context_learning.store import canonical, capture
 from tests.support.case import FixtureCase
@@ -318,7 +318,7 @@ class EditEnqueue(FixtureCase):
         with mock.patch.object(shared_root, '_safe_root', return_value=root), \
                 mock.patch.object(shared_root, '_policy', return_value={}), \
                 mock.patch.object(shared_root, '_consent', return_value=True):
-            self.assertEqual(shared.enqueue({}, project, sample, sources), 'queued')
+            self.assertEqual(shared_queue.enqueue({}, project, sample, sources), 'queued')
         with closing(sqlite3.connect(root / shared_root.DATABASE_NAME)) as db:
             input_sha, raw, bodies, status = db.execute(
                 'SELECT input_sha256,sample,bodies,status FROM cases').fetchone()

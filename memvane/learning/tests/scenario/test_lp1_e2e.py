@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import json
 
-from memvane.learning.context_learning import shared_root, shared
+from memvane.learning.context_learning import shared_root, shared_dispatch
 from memvane.learning.tests.lp1 import Lp1Fixture
 from memvane.learning.tests.old_bundle_121 import ROOT
 from memvane.learning.tests.support import invariants
@@ -43,8 +43,8 @@ class LearningPath(Lp1Fixture):
         self.assertEqual(self.edit(EDITS, real_hook_head=8, real_hook_tail=1), ['stored'] * EDITS)
         self.assertEqual(self.counts(), {'cases': {'queued': EDITS}, 'jobs': {}, 'cycles': {}})
         # The capture's launch left the worker request the wake dispatcher reads.
-        request = shared._full_worker_request(self.root)
-        self.assertEqual((request['schema'], sorted(request)), (shared.FULL_WORKER_SCHEMA,
+        request = shared_dispatch._full_worker_request(self.root)
+        self.assertEqual((request['schema'], sorted(request)), (shared_dispatch.FULL_WORKER_SCHEMA,
                                                                ['afterIndex', 'job', 'nonce', 'schema']))
         base = self.pointer()
         for number in range(1, APPLIED_AT + 1):
@@ -86,7 +86,7 @@ class LearningPath(Lp1Fixture):
         # The child's result is the request's outcome, and the next step acknowledges it.
         self.assertEqual((state['nonce'], state['outcome'], state['acked']),
                          (request['nonce'], result['cycle']['status'], False))
-        self.assertEqual(shared.learning_worker_step(self.root, self.project, 2),
+        self.assertEqual(shared_dispatch.learning_worker_step(self.root, self.project, 2),
                          {'status': 'settled', 'outcome': result['cycle']['status']})
         self.assertEqual(invariants.check(self.root), [])
         self.old_workers_meet_the_open_job(with_job[0])

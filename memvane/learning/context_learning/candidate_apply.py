@@ -144,7 +144,7 @@ def validate_candidate(root,policy,cycle_id,*,expected=None,manual=False):
     from .automatic_cohort import training_and_validation
     from .automatic_staging import _case_evidence,_quality_ready
     from .prequential import min_nonempty_validation
-    from .shared import _case_active
+    from .shared_cases import _case_active
     from . import shared_root
     from .training_source import comparison_holdout,stage_authorization
     manual = _manual_intent(expected, manual)

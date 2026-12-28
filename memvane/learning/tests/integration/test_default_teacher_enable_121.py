@@ -12,7 +12,7 @@ from unittest import mock
 
 from memvane.learning import default_enrollment, default_teacher_enable as enable
 from memvane.learning import project_learning_setup as setup
-from memvane.learning.context_learning import learning_profile, project_scope, shared_root, shared
+from memvane.learning.context_learning import learning_profile, project_scope, shared_root, shared, shared_run
 from memvane.learning.context_learning import teacher_consent, teacher_state
 from memvane.learning.context_learning.inference_identity import file_sha
 from memvane.learning.tests.renewal_fixture import RenewalFixture
@@ -533,7 +533,7 @@ class TeacherRenewal121(renewal_tests.DefaultRenewal):
         self.maintenance()
         out = io.StringIO()
         with mock.patch.object(runtime_api, 'resource_report', return_value={'ready': True}), \
-                mock.patch.object(shared, 'run_training_pending',
+                mock.patch.object(shared_run, 'run_training_pending',
                                   return_value={'status': 'no_synthetic_cases'}) as cycle, \
                 redirect_stdout(out):
             self.assertEqual(shared.main(['run-project', str(self.project)]), 0)

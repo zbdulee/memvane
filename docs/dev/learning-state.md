@@ -19,7 +19,7 @@ teacher)만 담는다.
 
 | 상태 | 사건 | 다음 | 쓰는 곳 |
 |---|---|---|---|
-| `(absent)` | `capture` | `queued` | `shared.enqueue` |
+| `(absent)` | `capture` | `queued` | `shared_queue.enqueue` |
 | `queued` | `claim` | `first_running` | `default_teacher._default_case` |
 | `queued` | `git_migrated` | `(absent)` | `edit_git_migration.migrate` |
 | `queued` | `local_check_failed` | `pending_review` | `default_teacher._default_case` |
@@ -58,7 +58,7 @@ teacher)만 담는다.
 
 | 상태 | 사건 | 다음 | 쓰는 곳 |
 |---|---|---|---|
-| `(absent)` | `capture` | `active` | `shared.enqueue` |
+| `(absent)` | `capture` | `active` | `shared_queue.enqueue` |
 | `active` | `captured_before_grant` | `historical` | `default_teacher._migration_ready` |
 | `active` | `scope_changed` | `historical` | `default_teacher._default_case` |
 
@@ -251,16 +251,16 @@ teacher)만 담는다.
 
 | 상태 | 사건 | 다음 | 쓰는 곳 |
 |---|---|---|---|
-| `(absent)` | `launch` | `open` | `shared.launch` |
-| `open` | `child_result` | `settled` | `shared._settle_owned` |
-| `open` | `third_start` | `last_start` | `shared._full_step` |
-| `last_start` | `child_result` | `settled` | `shared._settle_owned` |
-| `last_start` | `child_retry_result` | `open` | `shared._settle_owned` |
-| `last_start` | `launch` | `open` | `shared.launch` |
-| `last_start` | `step` | `acknowledged` | `shared._full_step` |
-| `settled` | `launch` | `open` | `shared.launch` |
-| `settled` | `step` | `acknowledged` | `shared._full_step` |
-| `acknowledged` | `launch` | `open` | `shared.launch` |
+| `(absent)` | `launch` | `open` | `shared_run.launch` |
+| `open` | `child_result` | `settled` | `shared_dispatch._settle_owned` |
+| `open` | `third_start` | `last_start` | `shared_dispatch._full_step` |
+| `last_start` | `child_result` | `settled` | `shared_dispatch._settle_owned` |
+| `last_start` | `child_retry_result` | `open` | `shared_dispatch._settle_owned` |
+| `last_start` | `launch` | `open` | `shared_run.launch` |
+| `last_start` | `step` | `acknowledged` | `shared_dispatch._full_step` |
+| `settled` | `launch` | `open` | `shared_run.launch` |
+| `settled` | `step` | `acknowledged` | `shared_dispatch._full_step` |
+| `acknowledged` | `launch` | `open` | `shared_run.launch` |
 
 ## M9 learning wake
 

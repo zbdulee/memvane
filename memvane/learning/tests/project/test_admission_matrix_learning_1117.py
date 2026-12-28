@@ -11,7 +11,6 @@ from memvane.kernel.resource_deferred import ResourceDeferred
 from memvane.learning.context_learning import global_selector as selector
 from memvane.learning.context_learning import global_selector_apply as apply
 from memvane.learning.context_learning import global_selector_rules as rules
-from memvane.learning.context_learning import shared
 from memvane.learning.context_learning import global_selector_read as read
 from memvane.learning.context_learning.trainer_footprint import admission_view
 from memvane.learning.tests.integration.global_admission_fixture import GlobalWakeFixture

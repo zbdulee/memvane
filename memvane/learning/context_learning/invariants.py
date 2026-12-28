@@ -37,7 +37,7 @@ import json
 from pathlib import Path
 
 from . import general_gold_ledger as ledger
-from . import shared_root, shared
+from . import shared_root, local_cycle
 from .contracts import digest
 from .store import canonical
 
@@ -134,7 +134,7 @@ def _jobs(db, tables):
             continue
         stage = _json(evidence) or {}
         path = Path(str(stage.get('artifactPath', '')))
-        if not path.is_file() or shared._hash(path) != stage.get('artifactSha256'):
+        if not path.is_file() or local_cycle._hash(path) != stage.get('artifactSha256'):
             found.append('I-4 cycle %s artifact differs from its evidence' % cycle_id)
     return found
 

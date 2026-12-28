@@ -16,9 +16,7 @@ import sys
 from unittest import mock
 
 from memvane.diagnostics import api as diagnostics
-from memvane.learning.context_learning import (default_teacher, edit_git_migration, general_teacher,
-                                               prequential, project_worker, seam, shared_root, shared,
-                                               teacher_hosts, teacher_isolation, teacher_state)
+from memvane.learning.context_learning import default_teacher, edit_git_migration, general_teacher, prequential, project_worker, seam, shared_root, teacher_hosts, teacher_isolation, teacher_state, compact_input, shared_queue, shared_run
 from memvane.learning.context_learning.contracts import digest, request
 from memvane.learning.context_learning.store import canonical
 from memvane.learning.tests.fake_teacher_cli_121 import BODY, TeacherFixture, edit_sample, sampling
@@ -64,11 +62,11 @@ class CaseLimit(StateRoot):
         with mock.patch.object(shared_root, '_safe_root', return_value=self.root), \
                 mock.patch.object(shared_root, '_policy', return_value={}), \
                 mock.patch.object(shared_root, '_consent', return_value=True), \
-                mock.patch.object(shared, 'derive', return_value={'body_text': 'body'}):
-            return shared.enqueue({}, self.project, sample, {cid: {} for cid in bodies})
+                mock.patch.object(compact_input, 'derive', return_value={'body_text': 'body'}):
+            return shared_queue.enqueue({}, self.project, sample, {cid: {} for cid in bodies})
 
     def test_t6_1_t6_3_capture_stops_at_the_row_limit_without_deleting(self):
-        self.assertEqual(shared.CASE_LIMIT, 2000)
+        self.assertEqual(shared_queue.CASE_LIMIT, 2000)
         self.fill(1999)
         self.assertNotEqual(self.enqueue(), 'queue_full')
         with shared_root._db(self.root) as db:
@@ -90,8 +88,8 @@ class CaseLimit(StateRoot):
                     mock.patch.object(seam, 'capture', return_value='stored'), \
                     mock.patch.object(shared_root, '_safe_root', return_value=self.root), \
                     mock.patch.object(edit_git_migration, 'record_fix_time'), \
-                    mock.patch.object(shared, 'enqueue', return_value=status), \
-                    mock.patch.object(shared, 'launch'), \
+                    mock.patch.object(shared_queue, 'enqueue', return_value=status), \
+                    mock.patch.object(shared_run, 'launch'), \
                     mock.patch('memvane.diagnostics.api.emit',
                                side_effect=lambda event, **f: self.emit(event, **{k: v for k, v in f.items()
                                                                                   if k != 'decision'})):
@@ -241,7 +239,7 @@ class Deferral(StateRoot):
                 mock.patch.object(project_worker, '_delete_unchecked_edit_cases'), \
                 mock.patch.object(runtime_api, 'resource_report', return_value=report), \
                 mock.patch('memvane.learning.context_learning.project_scope.require', side_effect=require), \
-                mock.patch.object(shared, 'run_training_pending',
+                mock.patch.object(shared_run, 'run_training_pending',
                                   side_effect=AssertionError('the cycle must not start')):
             return project_worker.run(self.root, self.project, config)
 
@@ -466,7 +464,7 @@ class SmallFixes(StateRoot):
                     mock.patch.object(shared_root, '_policy', return_value={}), \
                     mock.patch.object(shared_root, '_consent', return_value=True):
                 try:
-                    status = shared.enqueue({}, self.project, sample, {'wiki/card0.md': {}})
+                    status = shared_queue.enqueue({}, self.project, sample, {'wiki/card0.md': {}})
                 except (ValueError, KeyError, TypeError):
                     status = 'refused'
             self.assertIn(status, ('ineligible', 'refused'))

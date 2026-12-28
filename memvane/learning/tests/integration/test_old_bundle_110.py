@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import time
 
-from memvane.learning.context_learning import shared_root, shared
+from memvane.learning.context_learning import shared_root, shared_dispatch
 from memvane.learning.context_learning.state_model import CYCLE_RESULTS
 from memvane.learning.context_learning.store import canonical
 from memvane.learning.tests.integration import test_old_bundle_121 as old_tests
@@ -71,7 +71,7 @@ class PreviousBundles(old_tests.OldBundles):
                 self.assertEqual(self.teacher_launches(), [])
                 # What the old hooks left is readable by this bundle: the worker request
                 # (none, or one this bundle accepts) and the rows.
-                request = shared._full_worker_request(self.root)
+                request = shared_dispatch._full_worker_request(self.root)
                 self.assertTrue(request is None or set(request) >= {'schema', 'nonce', 'job', 'afterIndex'})
                 self.assertEqual(self.open_rows(), rows)
         # This bundle's hook and worker run on the install the old bundles wrote on.

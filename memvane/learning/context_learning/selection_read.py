@@ -125,7 +125,7 @@ def select_published(pool, *, prompt, config, project_root,
                 if state is not None:
                     pointer = _select_pointer(state, config, project_root)
             elif shared.get('trialSelection') is True:
-                from .shared import trial_eligible
+                from .shared_cases import trial_eligible
                 from .shared_root import _safe_root, _policy, _current_config
                 state = _safe_root(config, project_root)
                 if state is not None:
