@@ -1,0 +1,371 @@
+# 1.1.19 wake 대기와 중복 순회 반복 설계
+
+기준 코드는 `e1162cd4`다. 이 문서는 설계이며 제품 코드는 바꾸지 않는다. 범위는 둘이다.
+
+- **A.** wake worker가 프로세스마다 호스트 번들 목록 명령을 다시 실행하고, 실패하면 최대 120초를 다시 기다린다.
+- **B.** 카드 중복 순회가 남으면 수명 주기 전체 조사를 새로 요청한다. 둘이 같은 회차에 끝나지 않는 카드 수에서는 멈추지 않는다.
+
+A의 대기가 B의 반복 속도를 늦추고 있다. 같은 릴리스에 함께 넣고, 커밋은 B를 먼저 둔다.
+
+## 현재 동작
+
+| 항목 | 사실 |
+|---|---|
+| 목록 명령 | `host_bundle._host_listing`이 `codex plugin list --json`과 `claude plugin list --json`을 각각 120초 한도로 실행한다. Codex가 실패하면 Claude는 실행하지 않는다. |
+| 결과 보관 | 성공은 1시간, 실패는 60초·300초·3,600초다. 모두 프로세스 메모리(`_BACKGROUND_INVENTORY`)에만 있다. worker·timer·monitor·resident·UI가 각자 다시 센다. |
+| 대기 위치 | `drain`은 첫 행을 고르기 전에 `_uninstalled()`를 부른다. worker는 `runtime-worker.lock`을 쥔 채 기다리므로 모든 프로젝트의 wake가 함께 멈춘다. |
+| 실패 기록 | 목록을 읽는 시점의 worker에는 설치 로그가 묶여 있지 않아 이벤트가 남지 않는다. |
+| 전체 조사 | 수명 주기는 회차마다 카드 300장(`maxCardsPerScan`)을 처리한다. 요청 하나는 전 카드를 돈 회차에 ACK된다. |
+| 어휘 중복 순회 | `local_duplicate_pairs`는 회차마다 50장을 본다. 끝까지 가면 `dedup_cursor`를 빈 값으로 되돌리고 다음 회차에 처음부터 다시 돈다. 완료 기록이 없다. |
+| 반복 | `_review_existing_cards`는 지연이 있으면 `request_lifecycle`을 부른다. 순회가 한 장이라도 남은 회차가 새 조사를 만들고, 조사 회차가 다시 순회를 돌린다. |
+| 유실 창 | 커서를 커밋한 뒤 쌍을 원장에 넣는다. 그 사이에 멈추면 쌍을 잃는다. 지금은 반복 순회가 다시 찾는다. |
+
+요청의 조사와 순회가 같은 회차에 끝나야 멈춘다. 위 규칙을 옮긴 모형에서 1,200장·커서 0은 24회차에 멈추고, 1,200장·커서 50과 9,567장·커서 50 또는 4,385는 2,000회차 안에 멈추지 않는다.
+
+## 측정
+
+개발용 macOS 호스트 1대, 합성 자료, 구성마다 1회다. 시제품은 저장소 밖에 있다.
+
+| 확인 | 결과 |
+|---|---|
+| 응답하지 않는 가짜 `codex`, 프로세스 10개를 차례로 실행 | 현재 코드 10회 실행, 공유 파일 시제품 1회 실행(Python 3.13·3.9 동일) |
+| 같은 조건으로 1분마다 프로세스 1개, 2시간 | 첫 실행 뒤 3회 |
+| 프로세스 8개 동시 시작 | 1회(파일만 쓴 시제품은 4개 중 2~4회) |
+| 설정 파일 변경, 파일 손상, 시계 하루 후퇴 | 각각 1회만 다시 실행하고 다음 프로세스는 공유 |
+| 실제 `overlay_paths`로 카드 1장 조회, 1,200장 | 중앙값 2.8 ms, 95% 3.7 ms |
+| 같은 조회, 9,567장 | 중앙값 11.2 ms, 95% 14.2 ms, 최대 151 ms |
+| 새 순회 회차 수, 쌍 없음 | 1,200장 24, 1,251장 26, 9,567장 192. 끝난 뒤 카드 1장 변경은 1 |
+| 새 순회 회차 수, 쌍 있음 | 1,200장·10쌍 25, 1,200장·1,320쌍 135, 9,567장·200쌍 196 |
+
+카드당 조회는 약 0.15초를 넘지 않으므로 50장은 순회 예산 6초 안에 든다. 실제 Codex가 멈추는 원인과 실제 카드의 조회 시간은 확인하지 않았다.
+
+## 설계 A: 목록 결과 공유
+
+### 파일
+
+- 위치는 wake 큐 옆 `<state base>/wake/runtime-host-inventory.json`이다. 소유자는 runtime 도메인의 `host_bundle.py`다.
+- 디렉터리 0700, 파일 0600이다. `private_json.read_private_json`으로 읽고 `atomic_rename.atomic_json`으로 바꾼다.
+- 지워도 되는 파생물이다. 없거나 깨지면 목록을 한 번 다시 읽는다.
+- 쓰는 조건은 `MEMVANE_TEST_RUNTIME_ROOT`가 있거나, `QMD_SETUP_GUARD_FIXTURE`가 `1`이 아니면서 이 번들이 실제 계정의 호스트 설치 경로(`installed_plugin_root(account=실제 계정 홈)`)에 있을 때다. 그 밖의 개발 사본은 지금처럼 메모리만 쓴다.
+
+```json
+{"<key>": {"at": 0.0, "until": 0.0, "failures": 0, "failure": null, "ms": 0,
+           "reported": false, "root": "<bundle>", "certain": true}}
+```
+
+- `key`는 `_inventory_stamp()`의 경로와 identity(장치 번호 제외), 실행 파일 `codex`·`claude`의 실제 경로와 identity를 합친 digest다. 설정 홈이나 PATH가 다른 프로세스는 다른 항목을 쓴다.
+- 최신 8개만 둔다. 설정이 바뀌면 key가 바뀌므로 실패 횟수가 0에서 시작한다. 별도 무효화 코드는 없다.
+- 유효 조건은 `0 < until - now <= 3,900`이다. 시계가 5분 이내로 뒤로 가면 그대로 쓰고, 더 뒤로 가면 한 번 다시 읽는다.
+- 읽은 `root`는 호스트 cache 아래에 있고 manifest를 읽을 수 있을 때만 쓴다. 아니면 다시 읽는다.
+
+### 순서
+
+1. 메모리에 유효한 성공 답이 있고 key가 같으면 그대로 쓴다.
+2. `WakeQueue.connect()`에서 `BEGIN IMMEDIATE`를 잡고 파일을 읽는다. 유효한 항목이 있으면 그것을 쓴다.
+3. 없으면 같은 트랜잭션 안에서 `failure: "listing"`, `failures + 1`, `until = now + 300`을 먼저 쓴다. 트랜잭션을 닫은 뒤 목록 명령을 실행한다.
+4. 끝나면 결과로 항목을 바꾼다. 성공은 `until = now + 3,600`, `failures = 0`이다. 실패는 60·300·3,600초다.
+
+- 동시에 도는 목록은 key마다 하나다. 새 잠금 파일은 없다. 큐 DB의 기존 쓰기 잠금을 파일을 읽고 쓰는 동안만 잡는다. 목록 명령은 잠금 밖에서 돈다.
+- 큐 DB가 0.2초 안에 잠기지 않으면 목록을 읽지 않고 「모름」으로 답한다.
+- 먼저 쓴 시작 기록이 강제 종료도 막는다. 목록 도중 죽은 프로세스의 항목은 300초 뒤 만료되고 다음 실패는 이어서 센다.
+- 메모리는 성공 답만 보관한다. 「모름」은 부를 때마다 파일을 다시 읽는다. 다른 프로세스의 답을 바로 쓰기 위해서다.
+- 120초 한도는 그대로다.
+
+### 답이 없는 동안
+
+답은 `None`(모름)이다. 지금의 실패와 같은 길로 간다. `preferred`는 참이고, `uninstalled`는 거짓이며, `entry_argv`는 자기 번들이 온전하면 자기 번들을 쓴다. worker는 기다리지 않고 작업을 처리한다.
+
+응답하지 않는 호스트는 0초, 그 실패 뒤 60초, 300초, 그 뒤 1시간마다 120초를 쓴다. 안정 상태에서 약 3.2%(120/3,720)다. 설정 파일이나 실행 파일이 바뀌면 다시 0부터 센다.
+
+### 제거와 업데이트를 알아채는 길
+
+- 설치·제거·업데이트는 `config.toml`, `settings.json`, `installed_plugins.json`, Codex cache 디렉터리, Hermes `config.yaml`·`plugin.json` 중 하나를 바꾸므로 key가 바뀐다. 다음 호출이 바로 다시 읽는다.
+- 실행 중인 번들의 삭제·교체는 `BundleIdentity.intact()`가 파일로 직접 본다. 공유 답과 무관하다.
+- hook은 목록 명령 없이 `fast_installed`를 쓰며 공유 파일을 읽지 않는다.
+- `absentSince`는 공유하지 않는다. 각 프로세스가 자기가 처음 본 때부터 300초를 센다. 60초만 도는 worker가 공유 기록만으로 「제거됨」에 이르지 않는다.
+
+### 사용처와 낡은 답
+
+key가 같다는 것은 설치 기록 파일이 그대로라는 뜻이다. 아래는 그래도 답이 틀렸을 때의 결과다.
+
+| 사용처 | 낡은 답이 만드는 판단 | 결과와 회복 |
+|---|---|---|
+| `runtime_work.drain`, `_drain_and_rewake` | 옛 번들을 「최신」으로 봄 | 온전한 번들로 작업을 마친다. 행은 유지된다. key 변경 때 `bundle_changed` |
+| 같은 곳의 `uninstalled` | 재설치를 못 봄 | 재설치가 key를 바꾸므로 생기지 않는다. 파일 변경 없는 제거는 최대 1시간 늦게 안다 |
+| `entry_argv(background=True)`(worker·timer·handoff·후속 resident) | 없는 번들을 고름 | `root` 검증과 `intact()`가 막고 목록을 다시 읽는다 |
+| `runtime_wake_timer.timer` | 자기 번들이 바뀐 뒤 「모름」 | timer가 15초마다 다시 묻고 잠금을 유지한다. 큐는 남는다 |
+| `runtime_monitor.run` | 옛 번들로 계속 돎 | 표본 기록만 한다. 다음 key 변경 때 끝난다 |
+| `resident_service._tick_loop`, `wait_for_successor` | 교체·종료가 늦음 | 최대 1시간. 자기 번들이 바뀌면 `intact()`로 바로 안다 |
+| `ui.lifecycle.probe_installed_bundle` | 최신 버전 표시가 늦음 | 표시만 다르다 |
+| `retire_old_helpers(background=True)` | 새 버전을 모르고 종료 신호를 보냄 | 후보는 자기보다 낮은 버전의 timer·monitor뿐이다. 「모름」이면 보내지 않는다 |
+| `fast_installed`(hook의 `entry_argv`, `session_notice`, `preferred()`) | 해당 없음 | 공유 파일을 읽지 않는다 |
+
+### 실패 이벤트
+
+- 실패가 확정된 항목은 `failure`에 `host_listing_timeout` 또는 `host_listing_failed`를, `ms`에 걸린 시간을 둔다.
+- `app/runtime_dispatch.run`이 다음 wake를 처리할 때 `runtime.api.take_listing_failure()`를 부른다. 이 함수는 key와 무관하게 알리지 않은 실패 하나를 골라 같은 큐 트랜잭션에서 `reported`를 먼저 참으로 쓰고 항목을 돌려준다.
+- 디스패처는 그 wake의 프로젝트 설치 로그에 `runtime.bundle`, `outcome=unavailable`, 위 이유, `ms`, `failures`를 한 줄 남긴다. 이벤트 종류는 이미 있는 것이다.
+- 실패 하나에 최대 한 줄이다. 표시와 기록 사이에 멈추면 그 줄은 없고 파일에 실패가 남는다. 목록 도중 강제 종료된 실행은 이벤트가 없고 `failures`에만 센다.
+
+## 설계 B: 순회만 잇기
+
+### 상태
+
+새 파일은 없다. 지워도 되는 카드 FTS 캐시 `.memvane/compile/wiki-retrieval/cards.sqlite`를 쓴다.
+
+- `dedup_cursor`는 「시작한 순회가 남았다」는 표시다. 비어 있지 않으면 남았다. v1.1.18이 남긴 경로 값도 같은 뜻으로 읽는다. 위치로는 쓰지 않는다.
+- 표 `swept(path, other, sha, PRIMARY KEY(path, other))`를 더한다. `other=''` 행은 그 내용(`sha`)의 카드 확인이 끝났다는 뜻이다. `other`가 있는 행은 그 카드에서 이미 원장에 넣은 상대다.
+- 표는 `CREATE TABLE IF NOT EXISTS`로 만들고 `OVERLAY_SCHEMA`는 1로 둔다. identity가 바뀌거나 버전 0이면 `cards`와 함께 비운다. 카드가 없어지면 그 행을 지운다.
+- 확인할 카드는 `sha`가 있고 같은 `sha`의 끝난 행이 없는 카드다. 경로 순으로 51장을 읽어 50장을 본다.
+
+### 한 회차
+
+1. FTS 갱신이 끝나지 않았으면 표시를 켜고 끝낸다.
+2. 카드마다 지금과 같은 조회·유사도 0.65·`accept`를 쓴다. 그 카드에서 이미 넣은 상대는 제외하고 첫 상대 하나를 고른다.
+3. 상대가 있으면 **원장에 먼저 넣고**(overlay 트랜잭션 안에서 부르는 callback) `swept`에 상대를 적는다. 그 카드는 다음 회차에 다시 본다. 상대가 없으면 끝난 행을 적는다.
+4. 쌍 10개 또는 시간 한도에서 멈춘다. 첫 카드는 남은 시간과 무관하게 최소 1초를 받고, 그 안에 조회가 끝나지 않아도 로그를 남기고 끝난 것으로 적는다. 순회가 시작된 회차는 항상 한 장 이상 나아간다.
+5. 51번째 카드가 있거나, 쌍을 넣었거나, 중간에 멈췄으면 표시를 켜 둔다. 아니면 지운다. `swept`와 표시는 한 트랜잭션이다.
+
+`wiki_dedup_review.run`의 「남은 시간 7초 이하면 순회를 건너뜀」은 없앤다. 건너뛴 회차는 표시를 남기지 못하기 때문이다. 순회는 늘 자기 6초를 쓴다.
+
+### wake
+
+- `_review_existing_cards`는 `dedupScanPending`일 때만 `request_lifecycle`을 부른다. 벡터 순회는 수명 주기 자식 안에서 돌기 때문이다.
+- 그 밖의 지연(어휘 순회 남음, 판정 대기, 재시도)은 `runtime.api.request('laya-compile', root, start=False, delay=min(delay, 10,800))`만 부른다. wake 종류는 그대로다.
+- `_run_service_lifecycle`은 요청이 없고 상태가 `none`일 때 `_has_pending_dedup` 또는 순회 표시가 있으면 검토만 돌린다. 표시는 `errors._query_only_uri`와 `PRAGMA query_only`로 읽고, 파일이 없거나 읽지 못하면 거짓이다.
+
+### 순회가 다시 시작하는 때
+
+- 시작 계기는 지금과 같다. 수명 주기 요청(세션 시작, 외부 편집, 문서 편집)을 처리한 회차다. compile이 카드를 쓴 것만으로는 시작하지 않는다. 검수 전후의 카드를 따로 판정해 유료 호출이 늘지 않게 하기 위해서다.
+- 볼 카드는 내용이 바뀌었거나 새로 생긴 카드뿐이다. 바뀐 카드가 없으면 0장이고 표시도 켜지지 않는다. mtime만 바뀐 카드는 `sha`가 같아 다시 보지 않는다.
+- 순회 도중 바뀐 카드는 끝난 행의 `sha`와 달라지므로 같은 순회 안에서 다시 본다. 이미 지난 경로여도 같다. 새 카드도 같다.
+- `skipPaths`나 설치가 바뀌면 identity가 바뀌어 전체를 한 번 다시 본다.
+
+### 유료 호출
+
+- 후보 조건, 억제 기록, 판정 함수, 회차당 판정 한도(`dedupPairsPerScan`)는 그대로다. 새 유료 호출 경로는 없다.
+- 원장에 넣은 쌍은 `_has_pending_dedup`이 이어서 판정한다. 조사 요청이 없어도 멈추지 않는다.
+- 같은 내용의 카드에서 같은 상대를 넣는 것은 한 번이다. 쌍 하나는 양쪽 카드에서 최대 두 번 들어가며, 판정이 끝난 두 번째는 억제 기록이 막는다.
+- 총 호출은 늘지 않지만 120초 대기와 불필요한 조사가 없어지므로 같은 호출이 더 짧은 시간에 몰릴 수 있다.
+
+### 회차 수
+
+카드 N장, 확인할 카드 U장, 새로 넣는 쌍 P개, 카드 한 장에서 넣는 쌍의 최대 수 k다. 도중에 카드가 바뀌지 않고 시간 한도에 걸리지 않는 경우다.
+
+- 조사: `C = ceil(N / 300)`
+- 순회: 쌍이 없으면 정확히 `S = ceil(U / 50)`. 쌍이 있으면 `S <= floor((U + P) / 50) + floor(P / 10) + k + 1`
+- 벡터 순회: 새로 볼 카드가 V장이면 `Sv = ceil(V / 50)`. 회차당 새 쌍 10개 한도에 걸리면 그만큼 늘어난다
+- 전체: `max(C * max(1, ceil(Sv / C)), S)`. 조사 회차도 순회를 한 걸음씩 돌린다
+
+시간 한도에 걸린 회차도 한 장 이상 끝내므로 S는 어떤 경우에도 `U + P` 이하다. 여기에 FTS 갱신 회차(512장 또는 8 MB마다 1회)가 앞에 붙는다.
+
+| 입력(벡터 순회 완료, 쌍 없음) | C | S | 전체 |
+|---|---|---|---|
+| 1,200장, 업그레이드 뒤 첫 순회(커서 50 포함) | 4 | 24 | 24 |
+| 9,567장, 업그레이드 뒤 첫 순회(커서 무관) | 32 | 192 | 192 |
+| 9,567장, 벡터 순회도 처음(Sv = 192) | 32 | 192 | 192 |
+| 9,567장, 변경 없음, 새 세션 | 32 | 0 | 32 |
+| 9,567장, 1장 변경, 새 세션 | 32 | 1 | 32 |
+
+순회만 남은 회차 사이는 30초다. 9,567장의 첫 순회는 최소 약 80분이다.
+
+### 실패 재시도의 끝
+
+순회와 별개로, 원장의 쌍이 계속 거절되면(디스크 쓰기 실패 등) 60초마다, CLI가 계속 실패하면 식힘 시간(기본 600초)마다 끝없이 깨운다. CLI 실패는 매번 유료 시도일 수 있다. 「바뀌지 않은 입력으로 영원히 깨우지 않는다」를 지키려면 끝이 필요하다.
+
+- 실패 재시도 지연은 `min(10,800, max(기본 지연, 쌍의 나이))`다. 나이는 원장의 `created_ns`로 센다. 새 상태는 없다.
+- 나이가 24시간 이상이거나 음수면 시간 재시도를 하지 않는다. 쌍은 대기로 남고, 다음 compile wake나 sync 게시 뒤의 `_has_open_wiki_work`가 다시 처리한다.
+- 60초 기본 지연은 최대 16회, 600초는 최대 13회로 끝난다. 판정 한도나 시간 때문에 남은 쌍의 30초 재개는 실패가 아니므로 그대로다.
+
+### 깨진 캐시
+
+`overlay`가 `sqlite3.DatabaseError`(하위 클래스 제외: 손상 또는 SQLite 파일 아님)를 만나면 `cards.sqlite`와 journal을 지우고 예외를 올린다. 다음 사용이 새로 만든다. 지금은 사람이 지울 때까지 어휘 중복 확인과 compile의 비슷한 카드 찾기가 계속 실패한다.
+
+## 상태 조합표
+
+「자연 wake」는 세션 시작, 편집, sync 게시처럼 이미 있는 계기다. 유료 칸은 그 칸이 더하는 호출이다.
+
+### A
+
+| 상태 | 결과 | 다음 wake | 유료 |
+|---|---|---|---|
+| 파일 없음, v1.1.18이 남긴 상태 | 한 번 읽고 기록한다. v1.1.18은 파일을 만들지 않는다 | 현재 작업이 이어짐 | 0 |
+| 유효한 성공, key 같음 | 목록 명령 0회 | 그대로 | 0 |
+| 유효한 실패 | 모름. 자기 번들로 작업 | 그대로 | 0 |
+| 시작 기록 전 중단 | 바뀐 것 없음 | `running` 행이 다음 `drain`에서 `pending` | 0 |
+| 시작 기록 뒤, 목록 도중 중단 | 최대 300초 모름, 그 뒤 1회 다시 읽음 | 같음 | 0 |
+| 목록 뒤, 결과 기록 전 중단 | 위와 같음 | 같음 | 0 |
+| 결과 기록 뒤 중단 | 다음 프로세스가 공유 | 같음 | 0 |
+| `reported` 기록 뒤, 이벤트 전 중단 | 이벤트 1줄 없음, 파일에 실패 남음 | 같음 | 0 |
+| worker·timer·resident 동시 | 목록 1회, 나머지는 모름 | 그대로 | 0 |
+| 큐 DB 잠금 0.2초 초과 | 그 호출만 모름, 목록 없음 | 다음 호출이 다시 봄 | 0 |
+| 손상·권한 이상·형식 오류 | 없는 것으로 보고 한 번 읽음. 실패 횟수는 0부터 | 그대로 | 0 |
+| 쓰기 실패 | 목록을 읽고 메모리만 쓴다. 같은 디렉터리의 큐도 쓰지 못하므로 작업이 시작되지 않는다 | 저장소 회복 뒤 자연 wake | 0 |
+| 시계 후퇴 5분 이내 | 그만큼 더 유지 | 그대로 | 0 |
+| 시계 후퇴 5분 초과 | 한 번 다시 읽음 | 그대로 | 0 |
+| 시계 전진 | 만료로 보고 한 번 다시 읽음 | 그대로 | 0 |
+| 명령이 끝나지 않는 호스트 | 120초를 0·60·300초 뒤, 이후 1시간마다. 그 사이 작업은 바로 처리 | 그대로 | 0 |
+| 플러그인 업데이트·제거 | key 변경, 다음 호출이 1회 읽음 | `bundle_changed` 뒤 후속 프로세스, 또는 `uninstalled` | 0 |
+| 공유 답의 번들이 지워짐(기록 파일은 그대로) | `root` 검증 실패, 다시 읽음. 계속 틀리면 실패 백오프 | 그대로 | 0 |
+| 재부팅 | 장치 번호를 key에서 뺐으므로 그대로 씀 | 그대로 | 0 |
+
+### B
+
+| 상태 | 결과 | 다음 wake | 유료 |
+|---|---|---|---|
+| 조사 끝, 순회 남음 | 순회만 이어감 | 30초 뒤 compile, 최대 S회 | 0 |
+| 조사 남음, 순회 남음 | 한 회차에 둘 다 진행 | 기존 compile 재시도 | 0 |
+| 조사 남음, 순회 끝 | 조사만 진행 | 기존 compile 재시도 | 0 |
+| 둘 다 끝, 변경 없음 | 할 일 없음 | 없음 | 0 |
+| 새 요청이 순회 도중 도착 | 새 조사 C회차, 순회는 되돌지 않음 | 요청의 wake | 0 |
+| 순회 도중 카드 변경·추가 | 그 카드만 다시 봄 | 이어지는 30초 wake | 후보가 생긴 쌍의 기존 판정 |
+| 순회 도중 카드 삭제 | 행을 지움. 원장의 쌍은 `pair_missing`으로 닫힘 | 같음 | 0 |
+| 원장에 쌍을 넣기 전 중단 | 표시·`swept`가 롤백되어 같은 카드를 다시 봄 | `running` 행이 `pending`으로 돌아옴 | 0 |
+| 쌍을 넣은 뒤, overlay 커밋 전 중단 | 쌍은 대기로 남음. 다시 보면 대기 쌍이라 건너뜀 | 같음 | 0(판정은 1회 그대로) |
+| overlay 커밋 뒤, wake 예약 전 중단 | 표시가 켜져 있어 이어감 | 같음 | 0 |
+| wake 예약 뒤 중단 | 지연된 행이 남음 | 예약 시각 | 0 |
+| 요청 ACK 뒤, 첫 순회 전 중단 | 표시가 없어 이번 순회는 시작되지 않음. 카드는 확인 안 됨으로 남음 | 다음 수명 주기 요청 | 0 |
+| 판정 저장 뒤 쌍 닫기 전 중단 | 저장된 판정을 다시 씀 | `_has_pending_dedup` | 0 |
+| v1.1.18: 빈 커서, 요청 없음 | 다음 요청 때 전체를 한 번 봄 | 자연 wake | 이미 있던 후보의 기존 판정 |
+| v1.1.18: 커서 있음, 지연 요청 있음 | 조사 1번과 전체 순회 1번 뒤 끝 | 남아 있는 compile 행 | 같음 |
+| v1.1.18: 커서 있음, 요청 없음 | 조사 없이 순회만 | 다음 compile wake부터 30초 간격 | 같음 |
+| v1.1.18: 처리 중 요청(`inFlight`), 프로세스 없음 | 다시 잡아 조사 1번 | 남아 있는 compile 행 | 0 |
+| v1.1.18: 처리 중 요청, 같은 PID가 살아 있음 | 600초 뒤 다시 잡음 | 기존 `owner_busy` 재시도 | 0 |
+| v1.1.18: 커서 커밋 뒤 원장 기록 전에 잃은 쌍 | 전체 순회가 다시 찾음 | 위와 같음 | 그 쌍의 첫 판정 |
+| worker 두 개 | compile은 worker lease로 하나다. 수동 실행은 overlay의 `BEGIN IMMEDIATE`에서 최대 2초 기다린 뒤 미룸 | 먼저 잡은 쪽이 예약 | 0 |
+| `cards.sqlite` 없음 | 새로 만들고 전체를 한 번 봄. 표시도 없으므로 요청 때 시작 | 다음 수명 주기 요청 | 억제 기록이 막아 0 |
+| `cards.sqlite` 손상 | 지우고 다음 사용에서 새로 만듦 | 다음 compile wake | 0 |
+| 지원하지 않는 스키마 | 검토를 미루고 파일은 건드리지 않음 | 자연 wake | 0 |
+| 원장(`wiki-pipeline.sqlite3`) 쓰기 실패 | overlay도 롤백, `DEFER` 로그 | 자연 wake | 0 |
+| 시계 후퇴 | `swept`는 시각을 쓰지 않음. 쌍 나이가 음수면 시간 재시도 없음 | 자연 wake | 0 |
+| 지연 요청이 미래 시각에 묶임(시계 후퇴) | 순회는 요청과 무관하게 이어감. 요청 자체는 기존 동작 | 새 계기가 바로 처리 | 0 |
+| 한 카드의 조회가 늘 시간 초과 | 1초 뒤 끝난 것으로 적고 로그 | 30초 뒤 다음 카드 | 0 |
+| 카드 스냅샷 불가(128 KB 초과 등) | 쌍을 닫음. 양쪽에서 최대 2번만 들어감 | 없음 | 0 |
+| 판정 CLI 없음 | 쌍은 대기 | 자연 wake | 0 |
+| CLI·쓰기 실패가 계속됨 | 간격을 늘리다 24시간 뒤 시간 재시도 끝 | 최대 16회, 그 뒤 자연 wake | 기존보다 적음 |
+| 중복 검토 꺼짐, compile 꺼짐 | 검토 0초로 끝, 표시는 남음 | 없음. 켜면 이어감 | 0 |
+| A의 명령이 끝나지 않는 호스트 | 순회 회차는 기다리지 않음 | 30초 간격 | 0 |
+
+## 더 단순한 대안
+
+| 문제 | 대안 | 고르지 않는 이유 |
+|---|---|---|
+| A | 한도를 5~10초로 줄이고 실패하면 `fast_installed` 사용 | 한도는 처음 켜는 Codex 때문에 정해졌고 시험이 60초 이상을 요구한다. 느린 호스트는 늘 실패가 되어 다운그레이드와 제거를 알 수 없다. 프로세스마다 다시 도는 것도 그대로다 |
+| A | 항목 하나짜리 파일 | PATH나 설정 홈이 다른 프로세스가 서로의 답과 실패 횟수를 지운다 |
+| A | 파일만 쓰고 DB 잠금 없음 | 동시에 시작한 프로세스가 함께 목록을 돌린다(시제품에서 4개 중 2~4개) |
+| A | 새 잠금 파일 | 큐 DB의 기존 잠금으로 충분하다 |
+| B | wake만 바꾸고 커서는 유지 | 새 요청이 올 때마다 전 카드를 다시 본다. 중단 때 잃은 쌍을 찾을 길이 없어지고, 순회 도중 이미 지난 경로의 변경을 놓친다 |
+| B | 전체 카드 목록의 digest를 완료 표시로 사용 | 카드 1장만 바뀌어도 N/50회차를 다시 돈다 |
+| B | 카드마다 후보를 한꺼번에 넣고 끝냄 | 앞의 병합으로 내용이 바뀌어 더는 비슷하지 않은 쌍까지 판정해 유료 호출이 늘 수 있다 |
+| B | 회차당 장수를 50에서 300으로 올림 | 커서 0에서만 함께 끝난다. 중간에 멈춘 커서는 다시 어긋난다. 회차 시간도 6초를 넘을 수 있다 |
+
+## CGC 영향
+
+색인한 worktree에서 호출부와 import를 조회하고 지연 import와 속성 호출은 `rg`로 보충했다.
+
+### 제품 호출부
+
+| 바꾸는 기호 | 호출부 |
+|---|---|
+| `host_bundle.background_installed` | `entry_argv`, `preferred`, `latest_background`, `background_absent_seconds`, `retire_old_helpers`, `runtime_wake_timer.timer` |
+| `host_bundle.latest_installed`, `_inventory`, `_host_listing`, `_inventory_stamp` | 같은 모듈 안(`background_installed`, `latest_installed`, `_codex_inventory`·`_claude_listing`, `background_installed`) |
+| `BundleIdentity`의 간접 사용처 | `runtime_work`(`drain`, `_uninstalled`, `_wake`, `_arm_timer`, `_handoff`, `_drain_and_rewake`), `runtime_monitor`, `resident_service`, `ui/lifecycle.probe_installed_bundle`, `host/session_notice`, `app/setup_entry`, `app/runtime_dispatch._run_target` |
+| `host_bundle` import | `runtime/api.py`, `runtime/runtime_monitor.py`, `runtime/runtime_work.py`, `runtime/runtime_wake_timer.py` |
+| `app/runtime_dispatch.run` | `app/wiring.laya_sync`, `laya_compile`, `app/wake_entry.main` |
+| `local_duplicate_pairs` | `wiki/compile/api.py` → `selected_execution._review_existing_cards` → `dedup.review` → `wiki_dedup_review._queue_local_pairs` |
+| `overlay`, `refresh` | `matches`, `local_duplicate_pairs`. `matches`는 `wiki_compile.query_wiki_candidates`, `wiki_compile_worker.gather_similar_pages`가 쓴다 |
+| `_review_existing_cards` | `_settle_lifecycle_result`, `_run_service_lifecycle` |
+| `_run_service_lifecycle` | `_pre_worker_lifecycle`, `_run`, `_service_lifecycle` |
+| `wiki_dedup_review.run`, `drain_pairs` | `wiki/dedup/api.review`, `run` |
+| `request_lifecycle`(바꾸지 않음, 호출만 줄어듦) | `host_response._request_wiki_lifecycle`, `external_edits.drain`, `_review_existing_cards` |
+| `pipeline.dedup_pairs`(`createdNs` 추가) | `records.dedup_queue` → `wiki_ledger` CLI, `_has_pending_dedup`, `wiki_dedup_resolve.main`, `wiki_dedup_review`, `wiki_dedup_scan.run` |
+
+### 시험 호출부
+
+| 대상 | 시험 | 할 일 |
+|---|---|---|
+| A | `test_host_bundle_handoff.py` | `_BACKGROUND_INVENTORY`를 비워 재실행을 기대하는 자리는 공유 파일도 비운다. 한도 60초 이상 단정은 그대로 |
+| A | `test_uninstalled_110.py`, `test_learning_wake_bundle.py`, `tests/e2e/handoff_four_processes.py`, resident의 번들 시험 | 기대값 그대로. 개발 사본이 실제 상태를 쓰지 않는지 확인 |
+| B | `test_selected_execution_queue.py`의 `test_lifecycle_worker_connects_dedup_review_to_the_compile_pass` | `request_lifecycle` 1회 단정을 compile wake 1회·조사 요청 0회로 바꿈 |
+| B | `test_wiki_auto_maintenance.py`, `test_automatic_wiki_dedup.py`, `test_dedup_verdict_recovery.py`, `test_retrieval_overlay.py`, `test_lifecycle_restart_recovery.py`, `test_lifecycle_compile_pass.py`, `test_lifecycle_requests.py` | 기대값 그대로 |
+
+### 영속 데이터
+
+| 데이터 | writer | reader | v1.1.18 writer |
+|---|---|---|---|
+| `runtime-host-inventory.json` | `host_bundle`(시작, 결과, `reported`) | `host_bundle` | 없음 |
+| `cards.sqlite`의 `dedup_cursor` | `local_duplicate_pairs` | `local_duplicate_pairs`, `selected_execution`(읽기 전용) | `local_duplicate_pairs`: 마지막 경로 또는 빈 값 |
+| `cards.sqlite`의 `swept` | `local_duplicate_pairs`, `refresh`(삭제) | `local_duplicate_pairs` | 없음 |
+| `cards.sqlite`의 `cards`·`search`·`seen`·`state` | `refresh`, `matches`(`status`) | 같은 모듈 | 같은 모양 |
+| `dedup_pairs` | `queue_dedup_pairs`(어휘·벡터), `finish_dedup_pair`, 판정 체크포인트 | 위 `dedup_queue` 호출부, `product_sync_worker._has_open_wiki_work` | 같은 모양 |
+| 수명 주기 요청·처리 파일 | `lifecycle_requests.record`·`claim`·`ack`·`release` | `pending_state`, `claim` | 같은 모양. `delay`가 붙은 순회용 요청이 있을 수 있음 |
+| `runtime-wakes.sqlite3` | `WakeQueue.offer`, `drain` | `drain`, timer, monitor, UI | 같은 모양 |
+
+`host_bundle.py`, `wiki_compile_retrieval.py`, `selected_execution.py`는 v1.1.18과 같은 코드다.
+
+### 머지 안 된 브랜치
+
+- `global-selector`와 `ui-copy`는 `memvane/runtime`과 `memvane/wiki`를 바꾸지 않는다.
+- 시험을 더하면 `tests/support/durations.json`이 `global-selector`와 겹칠 수 있다.
+
+## 회귀 시험
+
+벽시계가 아니라 개수와 상태를 단정한다. 가짜 목록 명령의 실행 횟수는 실행마다 한 줄을 붙이는 파일로 센다.
+
+| 시험 | 세는 것 |
+|---|---|
+| `test_ten_worker_processes_run_one_failed_listing` | 실제 프로세스 10개, 명령 실행 1회 |
+| `test_concurrent_processes_run_one_listing` | 동시 프로세스 8개, 명령 1회, 나머지 답 `None` |
+| `test_a_shared_failure_backs_off_60_300_3600_across_processes` | 주입한 시각마다 실행 횟수 1·2·3·4 |
+| `test_a_killed_listing_holds_300_seconds_then_runs_once` | 시작 기록만 있는 상태에서 만료 전 0회, 뒤 1회 |
+| `test_a_changed_host_record_or_executable_starts_a_new_entry` | 파일별 변경마다 명령 1회, `failures` 1 |
+| `test_a_reboot_device_number_keeps_the_shared_answer` | 장치 번호만 바뀔 때 명령 0회 |
+| `test_clock_steps_and_corrupt_files_cost_one_listing` | 후퇴 200초 0회, 하루 1회, 손상 1회 |
+| `test_a_shared_root_that_is_gone_is_listed_again` | 없는 `root`에서 명령 1회, 반환값에 그 경로 0회 |
+| `test_a_shared_absence_starts_the_grace_in_each_process` | 새 프로세스의 `uninstalled` 거짓, 자기 300초 뒤 참 |
+| `test_an_uninstalled_copy_never_touches_the_shared_file` | 개발 사본에서 파일 생성 0, 메모리 백오프 그대로 |
+| `test_one_event_records_a_failed_listing` | 실패 1번과 wake 3개에서 `runtime.bundle` 1줄, 이유와 `failures` |
+| `test_1200_cards_at_cursor_50_finish_in_24_passes` | v1.1.18 writer가 만든 overlay에서 회차 24, 조사 요청 0 |
+| `test_9567_cards_need_192_sweep_passes`(순수 모형, 조회는 가짜) | 회차 192, 방문 9,567, 두 번 본 카드 0 |
+| `test_an_unchanged_wiki_opens_no_sweep` | 두 번째 요청에서 방문 0, 예약 wake 0 |
+| `test_a_card_changed_behind_the_sweep_is_visited_once_more` | 지난 경로 1장 변경, 추가 방문 1 |
+| `test_a_touched_card_is_not_visited_again` | mtime만 변경, 방문 0 |
+| `test_sweep_only_passes_request_no_census` | compile wake 예약 1, `request_lifecycle` 0, 수명 주기 자식 0 |
+| `test_a_pending_vector_scan_still_requests_the_lifecycle` | `dedupScanPending`에서 `request_lifecycle` 1 |
+| `test_a_pair_survives_each_interruption_of_the_sweep` | 원장 기록 전·후, overlay 커밋 뒤, 예약 뒤 중단마다 대기 쌍 1, 판정 1 |
+| `test_every_pair_of_a_cluster_is_judged_once` | 카드 4장·쌍 6개에서 판정 6, 억제 뒤 재순회 0 |
+| `test_an_unsnapshottable_pair_ends` | 큰 카드 2장에서 원장 입력 최대 2, 판정 0, 표시 꺼짐 |
+| `test_a_card_whose_lookup_never_finishes_is_passed` | 늘 중단되는 조회에서 회차마다 끝난 카드 1 |
+| `test_a_late_review_still_starts_the_sweep` | 남은 시간 7초 이하에서 표시 켜짐 |
+| `test_a_corrupt_overlay_is_rebuilt_by_the_next_use` | 손상 뒤 첫 사용 예외 1, 다음 사용 성공 |
+| `test_tagged_1118_lifecycle_request_runs_one_census` | v1.1.18이 쓴 지연·처리 중 요청에서 조사 1번 |
+| `test_a_failing_pair_stops_timed_retries_after_a_day` | 60초 기본에서 예약 16, 600초에서 13, 그 뒤 0. 쌍은 대기 1 |
+
+## 커밋 나누기
+
+1. `fix(wiki)`: `swept`, 원장 먼저 넣기, 깨진 캐시 다시 만들기, 7초 건너뛰기 제거. dedup README, `release.md`의 파생물 설명.
+2. `fix(wiki)`: 순회만 남으면 compile wake만 예약. 1과 같은 PR에 둔다.
+3. `fix(wiki)`: 실패 재시도의 끝. 소유자가 고르지 않으면 뺄 수 있다.
+4. `fix(runtime)`: 목록 결과 공유. runtime README, `release.md`의 파생물 목록.
+5. `feat(runtime)`: 실패 이벤트 한 줄.
+
+4는 1·2보다 먼저 배포하지 않는다. 대기만 없애면 B의 반복이 빨라진다.
+
+## 소유자 결정
+
+| 항목 | 추천 |
+|---|---|
+| 새 파일 `runtime-host-inventory.json`의 위치와 「지워도 되는 파생물」 지위 | 승인. 파일 공유 방식은 이미 승인되었고 이름과 지위만 확인한다 |
+| 기존 캐시 `cards.sqlite`에 표 `swept` 추가 | 승인. 기존 상태만으로는 바뀐 카드를 구분할 수 없다 |
+| 실패한 쌍의 시간 재시도를 24시간에서 끝냄(커밋 3) | 승인. 안 하면 60초·600초 재시도가 끝없이 남는다. 대신 24시간이 지난 쌍은 다음 편집·세션까지 기다린다 |
+| 벡터 순회가 남으면 조사도 계속 요청 | 유지. 카드마다 완료를 기록하므로 끝난다. 조사를 떼려면 수명 주기 명령에 순회 전용 인자를 더해야 한다 |
+| 120초 한도 | 유지. 틀렸다는 근거가 없다 |
+
+새 잠금, 새 wake 종류, 새 hook action, 새 설정 키는 없다.
+
+## 남은 한계
+
+- 카드 B만 바뀌면 B를 다시 본다. A의 후보에는 B가 있고 B의 후보 20장에는 A가 없으면 A가 바뀔 때까지 어휘 순회는 그 쌍을 찾지 못한다. 벡터 순회는 별도로 본다.
+- 폐기 준비 중이라 제외한 쌍은 폐기가 취소되어도 카드 내용이 그대로면 다시 보지 않는다. 벡터 순회도 같은 규칙이다.
+- 목록 명령이 스스로 설정 파일을 바꾸면 key가 매번 달라져 공유가 되지 않는다. 실제 명령으로 확인하지 않았다. 구현 뒤 실제 설치에서 명령 전후의 파일 identity를 대조한다.
+- 순회 도중 카드가 계속 바뀌면 회차도 그만큼 늘어난다. 조사는 카드 목록이 바뀌면 보호 판정을 처음부터 다시 센다.
