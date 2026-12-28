@@ -59,7 +59,7 @@ A의 대기가 B의 반복 속도를 늦추고 있다. 같은 릴리스에 함�
 - `_inventory_stamp()`는 설정 파일의 원래 경로와 symlink를 푼 경로, 대상의 identity를 함께 쓴다. 실행 파일은 목록 명령과 같은 안전한 PATH에서 고른다.
 - 최신 8개만 둔다. 설정이 바뀌면 key가 바뀌므로 실패 횟수가 0에서 시작한다. 별도 무효화 코드는 없다.
 - 유효 조건은 `0 < until - now <= 3,900`이다. 남은 유효 시간이 3,900초를 넘을 때만 만료 전에 다시 읽는다. 방금 쓴 항목이 견디는 시계 후퇴는 1시간짜리(성공, 세 번째 이후 실패) 300초, 300초짜리(시작 기록, 두 번째 실패) 3,600초, 60초짜리(첫 실패) 3,840초이고, 지난 시간만큼 늘어난다. 시계가 뒤로 가도 한 항목은 그때부터 최대 3,900초 유지된다.
-- 읽은 `root`는 `_under_host_root`를 통과하고(Codex·Claude의 `plugins/cache`, Hermes의 `plugins`) manifest를 읽을 수 있을 때만 쓴다. 아니면 다시 읽는다.
+- 읽은 `root`는 `_under_host_root`를 통과하고(Codex·Claude의 `plugins/cache`, Hermes의 `plugins`) 루트·entry 디렉터리와 실행 파일이 소유자·권한 검사를 통과하고 manifest의 이름과 1.x 버전이 맞을 때만 쓴다. Claude·Codex는 버전 디렉터리 이름과 `plugin.json` 버전이 같아야 한다. Hermes의 고정 경로 `plugins/memvane`은 디렉터리 이름으로 버전을 확인하지 않는다. 아니면 다시 읽는다.
 
 ### 순서
 
@@ -69,9 +69,9 @@ A의 대기가 B의 반복 속도를 늦추고 있다. 같은 릴리스에 함�
 4. 끝나면 결과로 항목을 바꾼다. 성공은 `until = now + 3,600`, `failures = 0`이다. 실패는 60·300·3,600초다.
 
 - 동시에 도는 목록은 key마다 하나다. 새 잠금 파일은 없다. 큐 DB의 기존 쓰기 잠금을 파일을 읽고 쓰는 동안만 잡는다. 목록 명령은 잠금 밖에서 돈다.
-- 큐 DB가 0.2초 안에 잠기지 않으면 목록을 읽지 않고 「모름」으로 답한다.
+- 시작 기록을 쓰는 단계에서 SQLite의 BUSY·LOCKED만 목록을 실행하지 않고 「모름」으로 답한다. 잠금 대기는 0.2초다. 확장 오류 코드의 하위 8비트를 보고, 코드가 없는 Python 3.9에서는 잠금 메시지를 대조한다. 다른 오류는 프로세스 안에서 한 번 조회하고 결과와 재시도 간격을 메모리에 둔다.
 - 먼저 쓴 시작 기록이 강제 종료도 막는다. 목록 도중 죽은 프로세스의 항목은 300초 뒤 만료되고 다음 실패는 이어서 센다.
-- 메모리는 성공 답만 보관한다. 「모름」은 부를 때마다 파일을 다시 읽는다. 다른 프로세스의 답을 바로 쓰기 위해서다.
+- 공유 저장에 성공하면 메모리는 성공 답만 보관한다. 「모름」은 부를 때마다 파일을 다시 읽는다. 다른 프로세스의 답을 바로 쓰기 위해서다.
 - 120초 한도는 그대로다.
 
 ### 답이 없는 동안
@@ -82,10 +82,12 @@ A의 대기가 B의 반복 속도를 늦추고 있다. 같은 릴리스에 함�
 
 ### 제거와 업데이트를 알아채는 길
 
-- 설치·제거·업데이트는 `config.toml`, `settings.json`, `installed_plugins.json`, Codex cache 디렉터리, Hermes `config.yaml`·`plugin.json` 중 하나를 바꾸므로 key가 바뀐다. 다음 호출이 바로 다시 읽는다. 설정 파일이 symlink이면 대상의 변경으로 안다. 예외는 「남은 한계」의 Codex 업데이트 하나다.
+- 설치·제거·업데이트는 `config.toml`, `settings.json`, `installed_plugins.json`, Codex cache 디렉터리, Hermes `config.yaml`·`plugin.json` 중 하나를 바꾸므로 key가 바뀐다. 다음 호출이 바로 다시 읽는다. 설정 파일이 symlink이면 대상의 변경으로 안다. 설치 기록이 그대로인 경우는 「남은 한계」에서 다룬다.
 - 실행 중인 번들의 삭제·교체는 `BundleIdentity.intact()`가 파일로 직접 본다. 공유 답과 무관하다.
 - hook은 목록 명령 없이 `fast_installed`를 쓰며 공유 파일을 읽지 않는다.
 - `absentSince`는 공유하지 않는다. 각 프로세스가 자기가 처음 본 때부터 300초를 센다. 60초만 도는 worker가 공유 기록만으로 「제거됨」에 이르지 않는다.
+- 잠금 경합 중에는 같은 key와 공유 여부에서만 최초 부재 시각을 보관한다. 그 호출은 유효한 답이 없어 `background_absent_seconds`가 `None`을 반환하고 `BundleIdentity.uninstalled`는 거짓이다. 다음 확실한 부재에서만 보관한 시각을 쓴다. key 변경·설치 확인·불확실한 목록 결과는 시각을 지운다. Codex가 활성 번들을 보고했지만 경로나 버전을 확인하지 못하면 부재로 세지 않는다.
+- `retire_old_helpers`는 부재 시각을 쓰지 않는다. 선택한 경로가 없으면 신호를 보내지 않는다. 현재 번들이 온전하고 선택 버전과 일치할 때만 더 낮은 버전의 timer·monitor에 한해 프로세스와 잠금 소유를 다시 확인한다.
 
 ### 사용처와 낡은 답
 
@@ -106,7 +108,7 @@ key가 같다는 것은 설치 기록 파일이 그대로라는 뜻이다. 아�
 ### 실패 이벤트
 
 - 실패가 확정된 항목은 `failure`에 `host_listing_timeout` 또는 `host_listing_failed`를, `ms`에 걸린 시간을 둔다.
-- `app/runtime_dispatch.run`이 다음 wake를 처리할 때 `runtime.api.background_bundle().take_listing_failure()`를 부른다. 이 함수는 key와 무관하게 알리지 않은 실패 하나를 골라 같은 큐 트랜잭션에서 `reported`를 먼저 참으로 쓰고 항목을 돌려준다.
+- 다음 비종료 프로젝트 wake(`terminal=False`)에서 설치 로그 경로(`state_root`)가 있을 때 `app/runtime_dispatch._event`가 `runtime.api.background_bundle().take_listing_failure()`를 부른다. 이 함수는 key와 무관하게 알리지 않은 실패 하나를 골라 같은 큐 트랜잭션에서 `reported`를 먼저 참으로 쓰고 항목을 돌려준다.
 - 디스패처는 그 wake의 프로젝트 설치 로그에 `runtime.bundle`, `outcome=unavailable`, 위 이유, `ms`, `failures`를 한 줄 남긴다. 이벤트 종류는 이미 있는 것이다.
 - 실패 하나에 최대 한 줄이다. 표시와 기록 사이에 멈추면 그 줄은 없고 파일에 실패가 남는다. 목록 도중 강제 종료된 실행은 이벤트가 없고 `failures`에만 센다.
 
@@ -213,12 +215,16 @@ key가 같다는 것은 설치 기록 파일이 그대로라는 뜻이다. 아�
 | worker·timer·resident 동시 | 목록 1회, 나머지는 모름 | 그대로 | 0 |
 | 큐 DB 잠금 0.2초 초과 | 그 호출만 모름, 목록 없음 | 다음 호출이 다시 봄 | 0 |
 | 손상·권한 이상·형식 오류 | 없는 것으로 보고 한 번 읽음. 실패 횟수는 0부터 | 그대로 | 0 |
-| 쓰기 실패 | 목록을 읽고 메모리만 쓴다. 같은 디렉터리의 큐도 쓰지 못하므로 작업이 시작되지 않는다 | 저장소 회복 뒤 자연 wake | 0 |
+| 시작 기록 쓰기 실패(디스크 부족·읽기 전용·I/O·WAL 열기 실패) | 프로세스에서 목록 1회, 메모리로 재시도 간격 유지 | 큐 저장소 회복 뒤 자연 wake | 0 |
+| 결과 기록 잠금 경합·쓰기 실패 | 이미 얻은 결과를 메모리에 유지, 추가 명령 0회 | 다른 프로세스는 시작 기록 만료 뒤 재조회 | 0 |
+| 실패 보고 표시를 쓸 수 없음 | 이벤트 0건, 목록 실행 0회 | 다음 보고 가능 wake에서 다시 확인 | 0 |
+| 부재 유예 중 잠금 경합 | 그 호출은 제거 판단 보류, 같은 key에서 다시 부재를 확인하면 유예를 이어 셈 | 설치 확인 또는 key 변경 시 초기화 | 0 |
 | 시계 후퇴, 남은 유효 시간 3,900초 이하 | 그만큼 더 유지, 최대 3,900초 | 그대로 | 0 |
 | 시계 후퇴, 남은 유효 시간 3,900초 초과 | 한 번 다시 읽음 | 그대로 | 0 |
 | 시계 전진 | 만료로 보고 한 번 다시 읽음 | 그대로 | 0 |
 | 명령이 끝나지 않는 호스트 | 120초를 0·60·300초 뒤, 이후 1시간마다. 그 사이 작업은 바로 처리 | 그대로 | 0 |
 | 플러그인 업데이트·제거 | key 변경, 다음 호출이 1회 읽음 | `bundle_changed` 뒤 후속 프로세스, 또는 `uninstalled` | 0 |
+| 공유 번들 루트 권한·버전 불일치 | 다시 조회하고 활성 번들 검증 실패 시 제거 판단 보류 | 다음 유효한 답에서 재판단 | 0 |
 | 공유 답의 번들이 지워짐(기록 파일은 그대로) | `root` 검증 실패, 다시 읽음. 계속 틀리면 실패 백오프 | 그대로 | 0 |
 | 재부팅 | 장치 번호를 key에서 뺐으므로 그대로 씀 | 그대로 | 0 |
 
@@ -299,6 +305,8 @@ key가 같다는 것은 설치 기록 파일이 그대로라는 뜻이다. 아�
 | `host_bundle.latest_installed`, `_inventory`, `_host_listing`, `_inventory_stamp` | 같은 모듈 안(`_list_background`, `latest_installed`, `_codex_inventory`·`_claude_listing`, `background_installed`) |
 | `BundleIdentity`의 간접 사용처 | `runtime_work`(`drain`, `_uninstalled`, `_wake`, `_arm_timer`, `_handoff`, `_drain_and_rewake`), `runtime_monitor`, `resident_service`, `ui/lifecycle.probe_installed_bundle`, `host/session_notice`, `app/setup_entry`, `app/runtime_dispatch._run_target` |
 | `host_bundle` import | `runtime/api.py`, `runtime/runtime_monitor.py`, `runtime/runtime_work.py`, `runtime/runtime_wake_timer.py` |
+| `host_inventory.lookup`, `_valid_root` | `background_installed`의 메모리 검사 및 `lookup` → `_reserve`의 공유 결과 검사 |
+| `background_absent_seconds`, `retire_old_helpers` | 각각 `BundleIdentity.uninstalled`, `runtime_work._wake`에서 호출 |
 | `host_inventory` | `host_bundle.background_installed`와 `BundleIdentity.take_listing_failure`가 사용. `runtime_dispatch._event`는 `run`에서 호출 |
 | `app/runtime_dispatch.run` | `app/wiring.laya_sync`, `laya_compile`, `app/wake_entry.main` |
 | `local_duplicate_pairs` | `wiki/compile/api.py` → `selected_execution._review_existing_cards` → `dedup.review` → `wiki_dedup_review._queue_local_pairs` |
@@ -365,6 +373,9 @@ v1.1.18의 `runtime_work.WakeQueue.offer`, `wiki_compile_retrieval.local_duplica
 | `test_a_shared_root_that_is_gone_is_listed_again` | 없는 `root`에서 명령 1회, 반환값에 그 경로 0회. 온전한 Hermes 번들의 답은 명령 0회 |
 | `test_a_shared_absence_starts_the_grace_in_each_process` | 새 프로세스의 `uninstalled` 거짓, 자기 300초 뒤 참 |
 | `test_an_uninstalled_copy_never_touches_the_shared_file` | 개발 사본에서 파일 생성 0, 메모리 백오프 그대로 |
+| `test_only_lock_errors_defer_a_local_listing` | 예약·결과·보고 단계별 잠금과 저장소 오류, 목록 실행 0·1회와 로컬 재시도 간격 |
+| `test_contention_suspends_only_the_same_absence` | 경합 중 제거 판단·종료 신호 없음, 같은 부재 301초, key 변경·설치 확인 뒤 0초 |
+| `test_cached_roots_match_the_installation_layout` | Claude·Codex·Hermes 0700·0750·0755에서 한 번만 조회. 0775와 버전 경로 불일치 거부 |
 | `test_busy_queue_defers_instead_of_listing` | 큐 잠금 중 실행 0회, 해제 뒤 1회 |
 | `test_listing_timeout_is_reported_once_and_no_hook_reads_the_cache` | 120초 제한, 시간 초과 알림 1회, 빠른 조회의 큐 접근 0회 |
 | `test_one_event_records_a_failed_listing` | 공개 API가 실패 1건을 넘기는 wake 3개에서 `runtime.bundle` 1줄, 이유와 `failures`. 실제 파일에서 한 번만 가져오는 검사는 runtime 시험이 맡는다 |
@@ -398,6 +409,8 @@ v1.1.18의 `runtime_work.WakeQueue.offer`, `wiki_compile_retrieval.local_duplica
 새 잠금, 새 wake 종류, 새 hook action, 새 설정 키는 없다. 목록 한도는 120초다.
 
 ## 남은 한계
+
+- 기존 버전 디렉터리 안의 파일을 제자리에서 바꾸면 상위 디렉터리와 설치 기록이 그대로여서 변경을 늦게 알 수 있다. 루트 검증에서 드러나지 않는 변경은 성공 답이 만료될 때 다시 확인한다(정상 시계 기준 최대 1시간).
 
 - 첫 카드의 조회가 한 번만 시간 초과해도 진행을 위해 완료로 적는다. 내용이나 identity가 바뀔 때까지 그 방향의 후보를 놓칠 수 있다.
 
