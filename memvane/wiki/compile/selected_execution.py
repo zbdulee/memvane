@@ -286,7 +286,9 @@ def _quota_work(project, bound, refreshes=None):
             item['sourcePath'], policy, wiki_source=True)]
     config = settings.find_project_config(str(project))['config']
     ready = verify.review_policy_known(project, bound[0].get('recallSettings', {}).get('skipPaths'), config=config)
-    return work_availability(project, config, refresh_settlement.unsettled(project, refreshes), verify_ready=ready)
+    work = work_availability(project, config, refresh_settlement.unsettled(project, refreshes), verify_ready=ready)
+    work['reviewPolicyKnown'] = ready
+    return work
 
 
 def _quota_drained(project, bound, result):
@@ -412,6 +414,19 @@ def _pending_discard_intents(project: Path, *, schedulable=True) -> int | None:
         return None
 
 
+def _policy_held_review_targets(project, bound):
+    from memvane.wiki.compile import supersession
+    from memvane.wiki.verify import api as verify
+
+    try:
+        targets = supersession._open_targets(project)
+    except FileNotFoundError:
+        return ()
+    if targets and not verify.review_policy_known(project, bound[0]['recallSettings']['skipPaths']):
+        return targets
+    return ()
+
+
 def _backlog(project: Path, source: Path, bound):
     """Source rows, active refresh events, pending retirements and discard intents; None if unknown.
 
@@ -436,7 +451,10 @@ def _backlog(project: Path, source: Path, bound):
         count = len(refresh_settlement.unsettled(project, active))
         from memvane.wiki.workspace import api as workspace
         count += len(workspace.read_queue(source))
-        return count + supersession.pending_work(project) + pending_discards
+        retirements = supersession.pending_work(project)
+        if retirements and (held_targets := _policy_held_review_targets(project, bound)):
+            retirements = supersession.pending_work(project, blocked_targets=held_targets)
+        return count + retirements + pending_discards
     except Exception:
         return None
 
@@ -470,8 +488,6 @@ def _startup_wiki_work(project):
 
 def _idle_locked(project: Path, source: Path, verify: Path, bound, *, include_lifecycle: bool = True, probe_publish=False):
     from memvane.wiki.card import api as wiki_freshness
-    from memvane.wiki.pipeline import api as pipeline
-    from memvane.wiki.verify import api as wiki_verify
     from memvane.wiki.workspace import api as workspace
     try:
         # Before the 1.x cutover marker the next worker pass still has the migration to run.
@@ -502,11 +518,14 @@ def _idle_locked(project: Path, source: Path, verify: Path, bound, *, include_li
             return False
         quota = _quota_work(project, bound, active_unresolved)
         if quota is not None:
+            blocked_targets = (quota['quotaVerifyTargets'] if quota['reviewPolicyKnown']
+                               else supersession._open_targets(project))
             return not (any(quota['runnable'].values()) or (probe_publish and quota['publishHeld'])
-                        or supersession.pending_work(project, blocked_targets=quota['quotaVerifyTargets']))
-        if supersession.pending_work(project) or refresh_settlement.unsettled(project, active_unresolved):
+                        or supersession.pending_work(project, blocked_targets=blocked_targets))
+        held_targets = _policy_held_review_targets(project, bound)
+        if (supersession.pending_work(project, blocked_targets=held_targets)
+                or refresh_settlement.unsettled(project, active_unresolved)):
             return False
     except (OSError, ValueError, sqlite3.Error):
         return None
-    return not (_queue_busy(source) | (_queue_busy(verify) and wiki_verify.review_policy_known(
-        project, bound[0]['recallSettings']['skipPaths'])))
+    return not (_queue_busy(source) | (_queue_busy(verify) and not held_targets))

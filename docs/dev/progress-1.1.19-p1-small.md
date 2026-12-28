@@ -22,6 +22,7 @@ Store의 세대별 적격 카드 목록은 기존 조회 경로에서 읽는다.
 | 첫 검수·교체·소급 검수·자동 재검수·보정 행 | 아직 선점하지 않은 행은 보존한다. 선점 뒤 실패를 관측하면 선점 이전 상태로 반환한다. 유료 호출 0회. | 같은 행을 기존 자격과 예산으로 재개한다. 허용 경로의 정상 판정은 1회 호출하고 제외 경로는 0회에 닫는다. |
 | 판정을 저장한 뒤 게시 전 | 판정과 대기 이미지를 보존한다. 추가 유료 호출 0회. | 같은 판정으로 게시를 재개한다. 추가 유료 호출 0회. |
 | 누락 검수 복구 전 | 검수 행을 만들거나 1회성 복구 표지를 쓰지 않는다. 유료 호출 0회. | 기존 생애와 입력 증명으로 행을 복구한다. 복구 자체는 0회다. |
+| 열린 검수를 기다리는 대체 정리 | 해당 대체 정리 기록을 유지하고 compile의 유휴 판정과 작업량에서 제외한다. 제공자 한도 조회의 유무와 관계없이 이 기록의 wake와 유료 호출은 0회다. 기다리는 검수가 없는 대체 정리는 처리한다. | 같은 검수 행이 통과하면 대체 정리를 한 번 완료한다. 대체 정리 자체의 유료 호출은 0회다. |
 
 v1.1.18과 현재 writer가 만든 열린 행과 영수증에 같은 규칙을 적용한다. Git 정책 보류는 `st_dev`와 같은 초의 동일한 카드 바이트를 판정 근거로 쓰지 않는다. 읽기가 복구되면 생성·갱신·삭제·병합·보존 정리 이후의 기존 카드 증명과 원문 대조가 자격을 판정한다.
 
@@ -29,7 +30,7 @@ v1.1.18과 현재 writer가 만든 열린 행과 영수증에 같은 규칙을 �
 
 - 제품과 시험에서 적격 카드 카운터의 호출은 0곳이다. 기존 FTS 델타 시험은 충돌 시 롤백, corpus 조회 횟수, 종료 전후 FTS와 seal의 원자성을 검증한다. 검색과 세대 롤백 시험도 각각 벡터 예산과 세대·원문·벡터 복원을 검증한다.
 - 제품의 `wiki_verify_worker.run` 한 곳이 `prepare_plan`을 호출하고, `prepare_plan` 한 곳이 `_inventory`를 호출한다. 계획이 정책 조회를 보류하면 `None`을 돌려주므로 worker는 claim을 잡지 않는다. 직전에 정책을 읽을 수 없게 되면 `process_row`의 실행 전 검사 또는 `_publish_sources_excluded`의 게시 전 검사에서 배치를 멈춘다. `_skip_paths_of`는 `reload_payloads`에서도 쓴다.
-- `selected_execution._idle_locked`와 `_quota_work`, `product_sync_worker._has_open_wiki_work`와 `_has_resumable_publish_held`는 정책을 읽을 수 없는 검수를 wake 후보에서 뺀다. `has_runnable_deferred_reviews`는 대기 중인 계획과 검수 행에 같은 규칙을 적용한다.
+- `selected_execution._idle_locked`와 `_quota_work`, `product_sync_worker._has_open_wiki_work`와 `_has_resumable_publish_held`는 정책을 읽을 수 없는 검수를 wake 후보에서 뺀다. `has_runnable_deferred_reviews`는 대기 중인 계획과 검수 행에 같은 규칙을 적용한다. `supersession.pending_work`의 제품 호출처는 `_idle_locked`의 일반·제공자 한도 경로와 `_backlog`다. 세 곳 모두 열린 검수 행의 대상 경로와 대체 정리 기록의 `written`을 대조한다. 제품 writer인 `supersession._record`와 기존 검수 원장의 행 형식은 그대로 사용한다.
 - 시험은 `test_compile_loop_110.py`에서 `_inventory`를 직접 호출하고 `test_retroactive_recheck.py`에서 worker와 실행 가능 판정을 확인한다. 다른 실행 가능 판정 시험은 `test_automatic_recheck.py`, `test_verify_repair_regressions.py`, `test_sync_publish_held_wake.py`에 있다.
 - 현재와 v1.1.18의 `prepare_plan`이 준비·재확인 표지를 쓰고, pipeline의 `publish_plan`이 게시 표지·집계·항목·감사 행을 쓴다. `prepare_plan`, `has_recheck_plan_work`, `public_plan`, `consume_plan_entry`가 표지를 읽는다. `pipeline_summary`는 `public_plan`과 `has_recheck_plan_work` 결과를 표시와 sync 판정에 전달한다.
 - 현재와 v1.1.18의 `claim_verify_batch`, `record_verify_verdict`, `finish_verify_job`, `release_verify_claim`, `reload_reviews`는 검수 행·판정·복구 표지를 쓴다. 검수 worker가 행과 저장 판정을 읽고, compile의 원장 가용성 조회와 sync의 `pipeline_summary`가 대기 상태를 읽는다. 조회 실패로 선점을 반환하면 예산에 쓰는 선점 횟수도 돌려놓는다.
