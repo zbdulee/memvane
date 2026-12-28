@@ -107,6 +107,8 @@ class DeferredSemanticFallback(RecallInstallCase):
         super().setUp()
         self.install.provider.admit_queries()
         self.searched, self.refusal = [], None
+        self.expire_retry = False
+        self.reader_offset = 0
         real_open = store_api.open_store
 
         def open_store(*args, **kwargs):
@@ -115,6 +117,9 @@ class DeferredSemanticFallback(RecallInstallCase):
 
             def search(pin, query, *rest, **options):
                 self.searched.append(query)
+                if self.expire_retry and query == HERON:
+                    self.reader_offset = 60
+                    raise BlobStoreError('fts_deadline_exceeded')
                 return real_search(pin, query, *rest, **options)
 
             def search_exact(*call, **options):
@@ -144,6 +149,19 @@ class DeferredSemanticFallback(RecallInstallCase):
         _context, _err, event = self.run_recall(SPLIT, None)
         self.assertEqual(event['semantic'], 'complete')
         self.assertEqual(self.searched, [HERON + ' AND ' + SUBMARINE])
+
+    def test_a_single_term_retry_that_spends_the_hook_deadline_answers_empty(self):
+        self.expire_retry = True
+        reader_time = mock.Mock(wraps=time)
+        reader_time.monotonic.side_effect = lambda: time.monotonic() + self.reader_offset
+        with mock.patch.object(reader_dispatch, 'time', reader_time):
+            for reason, status in DEFERRALS:
+                with self.subTest(status=status):
+                    self.reader_offset = 0
+                    context, _err, event = self.run_recall(SPLIT, reason)
+                    self.assertEqual((context, event.get('semantic'), event['outcome']),
+                                     ('', status, 'empty'))
+                    self.assertEqual(self.searched, [HERON + ' AND ' + SUBMARINE, HERON])
 
     def test_lexical_hits_are_not_widened(self):
         context, _err, event = self.run_recall('heron protocol', 'vector_deadline_exceeded')

@@ -231,7 +231,7 @@ _DEADLINE_REASONS = ('reader_snapshot_deadline', 'vector_deadline_exceeded', 'ft
 def _card_source_evidence(store, pin, rows, name, status, deadline):
     from memvane.store.types import BlobStoreError
     remaining = deadline - time.monotonic()
-    if remaining <= 0 and status == 'deferred_deadline':
+    if remaining <= 0 and status.startswith('deferred_'):
         return {}, {}
     if remaining <= 0:
         raise ValueError('reader_snapshot_deadline')
@@ -240,7 +240,7 @@ def _card_source_evidence(store, pin, rows, name, status, deadline):
                                     deadline_seconds=min(30, remaining), include_revisions=True)
     except (BlobStoreError, ValueError) as exc:
         reason = getattr(exc, 'reason', str(exc))
-        if status != 'deferred_deadline' or time.monotonic() < deadline or reason not in _DEADLINE_REASONS:
+        if not status.startswith('deferred_') or time.monotonic() < deadline or reason not in _DEADLINE_REASONS:
             raise
         return {}, {}
 
@@ -334,7 +334,7 @@ def _lexical_signals(timings, queries, lexical):
 
 
 def _atom_fallback(store, pin, queries, lexical, shaped, excluded, query_vector, timings, deadline):
-    """The lexical lists, or single-term lists when the conjunctive query is empty and no semantic list exists.
+    """Retry empty conjunctive lists when the caller permits a lexical retry by passing no query vector.
 
     ``query_vector`` is None without a query vector (a cold provider), and for
     the retry of ``_unsearched_fallback``.
@@ -363,11 +363,10 @@ def _unsearched_fallback(store, pin, queries, lexical, shaped, excluded, query_v
     """``_atom_fallback`` for a query vector whose semantic search did not run or was deferred.
 
     ``status`` is ``lexical_only`` or a ``deferred_*`` status; a completed or
-    partial search keeps the lexical lists. A spent deadline skips the retry,
+    partial search or an invalid embedding set keeps the lexical lists. A spent deadline skips the retry,
     and a retry that hits a search deadline keeps the empty lists. If the
     hook deadline expires, the caller serves an empty result for
-    ``deferred_deadline`` and refuses the other statuses with
-    ``reader_snapshot_deadline``.
+    any ``deferred_*`` status and refuses ``lexical_only`` with ``reader_snapshot_deadline``.
     """
     from memvane.store.types import BlobStoreError
     if (query_vector is None or not status.startswith(('lexical_only', 'deferred_'))
@@ -701,7 +700,7 @@ def _query_persisted_schema3(endpoint, *, checkout, prompt, query_vector, deadli
             finally:
                 if timings is not None:
                     timings['locationsMs'] = round((time.monotonic() - started) * 1000, 3)
-            if time.monotonic() >= eff_deadline and status != 'deferred_deadline':
+            if time.monotonic() >= eff_deadline and not status.startswith('deferred_'):
                 raise ValueError('reader_snapshot_deadline')
             if nearest is not None and _vector_proof(authority, None, decision, provider, eff_deadline) != proof:
                 raise ValueError('reader_vector_caller_unproved')
