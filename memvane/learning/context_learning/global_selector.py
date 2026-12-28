@@ -141,8 +141,6 @@ _read_schedule = apply_mod.read_schedule
 _write_schedule = apply_mod.write_schedule
 
 
-_offer_wake = wake.offer
-_wake_registered = wake.registered
 # The ledger could not be written after a pass: the runtime retries the claimed revision.
 LEDGER_UNWRITABLE = 'global_ledger_unwritable'
 
@@ -307,13 +305,12 @@ def _job_state(groot, cycle_id):
                           (cycle_id,)).fetchone()
 
 
-def _defer_before_start(groot, cycle_id, now, report, schedule_seq):
+def _defer_before_start(groot, cycle_id, now, report, scan):
     """A known veto before any attempt: no job yet reschedules the scan; a job keeps its id
     and attempts and takes only the new reason and due."""
     retry = WakeRetry.from_resource(ResourceDeferred('learning_deferred_resource', report))
     if _job_state(groot, cycle_id) is None:
-        # Not checked: a newer handoff owns the schedule when the sequence moved on.
-        _write_schedule(groot, complete_scan_seq=schedule_seq, scan_due=now + retry.delay)
+        _settle_scan(groot, scan, scan_due=now + retry.delay)
     else:
         with _db(groot) as db:
             db.execute("UPDATE global_jobs SET status=?, reason=?, retry_at=?, updated_at=? "
@@ -441,7 +438,7 @@ def _ensure_trained(groot: Path, anchor: dict, cycle_id: str, folder: Path, arti
     view = admission_view(groot, policy, bounded_training=True)
     ready, report = _check_idle_and_resources(view, controller, resource_probe)
     # The veto's retry counts from when the probe answered.
-    if not ready:return None, _defer_before_start(groot, cycle_id, scan['clock'](), report, scan['seq'])
+    if not ready:return None, _defer_before_start(groot, cycle_id, scan['clock'](), report, scan)
     from . import shared
     probe = resource_probe or (lambda pol: shared.resource_report(pol, detailed=True))
     try:
@@ -468,7 +465,7 @@ def _ensure_trained(groot: Path, anchor: dict, cycle_id: str, folder: Path, arti
                 return None, _record_train_error(groot, cycle_id, exc, ended)
     except ResourceDeferred as exc:
         return None, _defer_before_start(groot, cycle_id, scan['clock'](),
-            {**exc.report, 'reason': exc.report.get('reason', str(exc))}, scan['seq'])
+            {**exc.report, 'reason': exc.report.get('reason', str(exc))}, scan)
     fault('trained')
     return (trained_sha, trained_at), None
 
@@ -489,9 +486,20 @@ def _batch_metadata(anchor: dict, batch: list):
 def _publish_pending(groot, scan, **fields):
     """Publish this pass's own obligation and keep its scan sequence when no other writer intervened."""
     snapshot = _write_schedule(groot, **fields)
-    if snapshot['scheduleSeq'] == scan['seq'] + 1:
+    if scan['seq'] is not None and snapshot['scheduleSeq'] == scan['seq'] + 1:
         scan['seq'] = snapshot['scheduleSeq']
     return snapshot
+
+
+def _settle_scan(groot, scan, **fields):
+    """Settle the scan this pass read and follow its own write.
+
+    A newer handoff owns the schedule when the sequence moved on: nothing is written, and the pass's
+    settle leaves that due alone.
+    """
+    if scan['seq'] is None:return
+    snapshot = _write_schedule(groot, complete_scan_seq=scan['seq'], **fields)
+    scan['seq'] = snapshot and snapshot['scheduleSeq']
 
 
 def _settle_terminal(groot, *, home, now, scan, completed, result, family):
@@ -510,12 +518,13 @@ def _terminal(result) -> bool:
 def _finish_schedule(groot, *, now, scan, completed, family, remaining=0):
     """Keep the next scan while there is fresh gold or a renewal can still expose it."""
     scan_due = scan['preserve']
-    if scan_due is None and (remaining or scan['pending_renewals']):
-        scan_due = now + rules.CHECK_INTERVAL_SECONDS
+    if scan_due is None:
+        wake.release_scan(groot)
+        if not scan['pending_renewals']:wake.note_waiting(groot, now, False)
+        if remaining or scan['pending_renewals']:  # A renewal alone leaves the scan due: the settle holds it.
+            scan_due = now + (rules.CHECK_INTERVAL_SECONDS if remaining else 0)
     due = wake.next_due(groot, now, family=family, scan_due=scan_due)
-    # Not checked: a newer handoff owns the schedule when the sequence moved on, and the pass's settle reads it.
-    _write_schedule(groot, last_check=now, last_trained=completed, pending=due is not None,
-                    complete_scan_seq=scan['seq'], scan_due=scan_due)
+    _settle_scan(groot, scan, last_check=now, last_trained=completed, pending=due is not None, scan_due=scan_due)
 
 
 def _after_activation(groot, *, home, now, result, scan, completed, family):
@@ -539,8 +548,7 @@ def _read_inventory(groot, home, now, family, schedule, scan):
                                  pending_renewals=scan['pending_renewals'])
     except (ResourceDeferred, OSError, sqlite3.Error):
         scan_due = schedule.get('nextCheckAtEpoch')
-        obligation = wake.owed(groot, now, family=family, scan_due=scan_due,
-                               scan_input=schedule.get('inputDigest'), write=False)
+        obligation = wake.owed(groot, now, family=family, scan_due=scan_due, write=False)
         if obligation is None or obligation[1] == wake.SCAN:
             raise
         # A fixed batch and its journal recheck their own contributors. Keep
@@ -559,13 +567,12 @@ def _read_inventory(groot, home, now, family, schedule, scan):
         return eligible
 
 
-def _execute_cycle_locked(groot: Path, *, home, now, live_clock, force_check, trainer_factory,
+def _execute_cycle_locked(groot: Path, *, home, now, scan, live_clock, force_check, trainer_factory,
                           load_verifier, resource_probe, coordinator, fault):
     from . import global_selector_recovery as recovery
     completed = recovery._reconcile_activated_journal(groot, now)
     schedule = _read_schedule(groot, strict=True) or {}
-    scan = {'seq': schedule.get('scheduleSeq', 0), 'clock': time.time if live_clock else (lambda: now),
-            'preserve': None, 'pending_renewals': set()}
+    scan.update(seq=schedule.get('scheduleSeq', 0), clock=time.time if live_clock else (lambda: now))
     family = _target_family(groot, strict=True)
     rollback = recovery.reconcile_apply_rollback(groot, now)
     if rollback is not None:
@@ -638,10 +645,12 @@ def run_cycle(*, home=None, now=None, force_check=False, trainer_factory=None,
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return {'status': 'busy'}
-        floor = 0
+        floor, schedule = 0, _read_schedule(groot) or {}
+        scan = {'preserve': None, 'pending_renewals': set(), 'seq': schedule.get('scheduleSeq', 0),
+                'watched': wake.watched(groot), 'evidence': wake.evidence(groot, schedule), 'progress': _progress(groot)}
         try:
             result = _execute_cycle_locked(
-                groot, home=home, now=now, live_clock=live_clock, force_check=force_check,
+                groot, home=home, now=now, scan=scan, live_clock=live_clock, force_check=force_check,
                 trainer_factory=trainer_factory, load_verifier=load_verifier,
                 resource_probe=resource_probe, coordinator=coordinator, fault=fault,
             )
@@ -652,14 +661,26 @@ def run_cycle(*, home=None, now=None, force_check=False, trainer_factory=None,
             result = WakeRetry('global_state_unavailable')
         ended = time.time() if live_clock else max(now, float(result.get('endedAt', now)) if isinstance(result, dict) else now)
         try:
-            wake.settle_pass(groot, ended, family=_target_family(groot, strict=True), floor=floor,
-                             hold_scan=isinstance(result, WakeRetry))
+            scan.update(floor=result['retryInSeconds'] if _batch_waits(result) else 0,  # Its batch waits for its job.
+                        unread=isinstance(result, WakeRetry) or scan['preserve'] is not None,
+                        progressed=_progress(groot) != scan['progress'])
+            wake.settle_pass(groot, ended, family=_target_family(groot, strict=True), floor=floor, scan=scan)
         except (OSError, ValueError, sqlite3.Error, ResourceDeferred):
             return WakeRetry(LEDGER_UNWRITABLE)
         _diagnose_pass(groot, result)
+        if scan['pending_renewals']:_diagnose_waiting(groot, now, scan['pending_renewals'])
         return result
     finally:
         os.close(fd)
+
+
+def _batch_waits(result):
+    return isinstance(result, dict) and result.get('status') == 'waiting_interval'
+
+
+def _progress(groot):
+    try:return wake.progress(groot)
+    except (OSError, ValueError, sqlite3.Error, ResourceDeferred):return None
 
 
 def _diagnose_pass(groot, result):
@@ -668,94 +689,24 @@ def _diagnose_pass(groot, result):
                        reason=data.get('reason'), jobId=data.get('cycle_id'), jobStatus=data.get('jobStatus'))
 
 
+def _diagnose_waiting(groot, now, roots):
+    """One event per pass: a waiting scan runs one a day at most, so the ticks write none."""
+    from . import global_selector_sweep as sweep
+    try:
+        wake.note_waiting(groot, now, True)
+        reasons = sorted({sweep.waiting_reason(groot, root) for root in roots})
+        _diagnose_schedule(groot, _read_schedule(groot) or {}, phase='sweep', outcome='waiting', reason=reasons[0],
+                           reasons=reasons, namespaces=len(roots), waitingSinceEpoch=wake.waiting_since(groot))
+    except (OSError, ValueError, sqlite3.Error, ResourceDeferred):
+        pass  # Display only: the pass has settled, and the next one writes both again.
+
+
 def _diagnose_schedule(groot, schedule, *, phase, outcome, reason=None, **fields):
     from memvane.diagnostics.api import emit
     # Diagnostic only. A missed event does not affect schedule or queue settlement.
     emit('learning.global_selector', state_root=groot, phase=phase, outcome=outcome, reason=reason,
          scheduleSeq=schedule.get('scheduleSeq'), reconcilePending=schedule.get('reconcilePending'),
          nextCheckAtEpoch=schedule.get('nextCheckAtEpoch'), inputDigest=schedule.get('inputDigest'), **fields)
-
-
-def _arm_schedule_timer(queue):
-    if queue is not None:
-        return
-    from memvane.runtime.api import hook_wake
-    try:
-        hook_wake(recover=True)
-    except (OSError, ResourceDeferred, ValueError, sqlite3.Error):
-        pass  # The committed due is also visible to the resident and hook recovery checks.
-
-
-def schedule_if_needed(*, home=None, now=None, queue=None):
-    """Publish fresh gold's scan due once per input generation (family and fresh evidence keys);
-    offer the wake at once when it is due. The same generation again writes and offers nothing."""
-    now = time.time() if now is None else float(now)
-    groot = global_root(home, create=False)
-    family = _target_family(groot, strict=True) if os.path.lexists(groot) else None
-    projects = eligible_projects(home=home, target_family=family, strict=True)
-    if not projects:
-        return {'status': 'no_eligible_projects', 'freshGold': 0}
-    cases = collect_gold_cases(projects, strict=True)
-    consumed = _consumed_keys(groot) if os.path.lexists(groot) else set()
-    from .global_selector_recovery import select_unblocked
-    selected = select_unblocked(groot, projects[0], cases, consumed)
-    if selected is None:
-        return {'status': 'no_new_gold', 'totalGold': len(cases), 'freshGold': 0}
-    _batch, fresh = selected
-    generation = rules.sha256_json([projects[0]['family'], sorted(item['evidence_key'] for item in fresh)])
-    groot = global_root(home, create=True)
-    schedule = _read_schedule(groot, strict=True)
-    if (schedule or {}).get('inputDigest') == generation:
-        return {'status': 'scheduled', 'freshGold': len(fresh), 'input': 'unchanged'}
-    due, remaining = rules.schedule_due(schedule, now=now)
-    delay = 0.0 if due else remaining
-    scheduled = {'status': 'scheduled', 'freshGold': len(fresh), 'delaySeconds': delay,
-                 'nextCheckAt': rules.format_completed_at(now + delay)}
-    if not due:
-        snapshot = _write_schedule(groot, next_check=now + delay, input_digest=generation)
-        _diagnose_schedule(groot, snapshot, phase='handoff', outcome='scheduled')
-        _arm_schedule_timer(queue)
-        return scheduled
-    _write_schedule(groot, next_check=now)
-    receipt = _offer_wake(groot, queue=queue)
-    # The due and its input generation survive even a dropped queue offer.
-    snapshot = _write_schedule(groot, input_digest=generation)
-    if not _wake_registered(receipt):
-        wake.settle_pass(groot, now, family=family, registration=True)
-        _arm_schedule_timer(queue)
-        reason = 'global_wake_registration_pending'
-        _diagnose_schedule(groot, snapshot, phase='handoff', outcome='scheduled', reason=reason)
-        return {**scheduled, 'reason': reason}
-    _diagnose_schedule(groot, snapshot, phase='handoff', outcome='scheduled')
-    return {**scheduled, 'wake': receipt}
-
-
-def handoff_from_project(root, project, *, home=None, now=None, queue=None):
-    """Project worker handoff for default-teacher projects after teacher gold commit."""
-    del root, project
-    now = time.time() if now is None else float(now)
-    try:
-        scheduled = schedule_if_needed(home=home, now=now, queue=queue)
-    except ResourceDeferred as exc:
-        scheduled = {'status': 'deferred_resource', 'reason': str(exc), 'retryInSeconds': WakeRetry.from_resource(exc).delay}
-    except (OSError, sqlite3.Error):
-        scheduled = {'status': 'deferred_resource', 'reason': 'global_state_unavailable'}
-    if scheduled['status'] == 'deferred_resource':
-        try:
-            snapshot = _write_schedule(global_root(home, create=True), next_check=now, defer_inventory=True)
-        except (ResourceDeferred, OSError, sqlite3.Error, ValueError):
-            # No durable owner took over, so the project worker retains its wake.
-            return {'status': 'deferred_resource', 'global': scheduled}
-        _arm_schedule_timer(queue)
-        _diagnose_schedule(global_root(home), snapshot, phase='handoff', outcome='scheduled',
-                           reason=scheduled.get('reason'))
-        scheduled = {**scheduled, 'status': 'scheduled', 'scheduleSeq': snapshot['scheduleSeq'],
-                     'nextCheckAt': rules.format_completed_at(snapshot['nextCheckAtEpoch'])}
-    if scheduled['status'] == 'scheduled':
-        return {'status': 'global_selector_scheduled', 'global': scheduled}
-    if scheduled['status'] in ('no_new_gold', 'no_eligible_projects'):
-        return {'status': 'global_selector_idle', 'global': scheduled}
-    return {'status': scheduled['status'], 'global': scheduled}
 
 
 _project_uses_global = read_mod.project_uses_global

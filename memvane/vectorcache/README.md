@@ -8,7 +8,7 @@ view store 옆의 파생 vector 파일(arena)을 읽고 scan한다. store는 vec
 - reader(`arena.open_arena`)는 lock을 쥐지 않고 쓰지 않는다. 디렉터리·파일이 없거나 안전하지 않거나 형식 번호·정체성·헤더가 다르면 "arena 없음"(None)이다. idx는 `record crc`가 틀린 레코드(찢어진 append)를 건너뛰고 같은 blob의 레코드는 마지막 것을 쓴다.
 - set이 "덮였다"는 것은 마지막 유효 레코드가 store의 set digest와 chunk 수를 가리키고, 행 구간이 vec 안에 있고, `vec crc`가 매핑한 바이트와 맞는 것이다(`Arena.cover`). 그렇지 않은 set은 missing이고 호출자가 store에서 읽는다. 레코드는 있는데 맞지 않은 set은 inconsistent로도 센다.
 - vec은 private 매핑(`ACCESS_COPY`)으로 연다. scan 커널의 버퍼가 쓰기 가능한 버퍼를 요구하기 때문이고 파일에는 아무것도 쓰이지 않는다.
-- scan(`scan.scan`)은 덮인 set의 행 구간을 틈 256행(`GAP_ROWS`) 이하면 한 커널 호출로 묶는다(커널 호출 하나가 약 190행의 scan과 같다). 틈의 점수는 버린다. 커널이 바이트를 거절한 묶음(norm 0·비유한 값)은 set 단위로 다시 돌고, 혼자서도 거절되는 set은 호출자의 store 읽기로 넘긴다. deadline은 그대로 호출자에게 간다.
+- scan(`scan.scan`)은 덮인 set의 행 구간을 틈 256행(`GAP_ROWS`) 이하면 한 커널 호출로 묶는다(커널 호출 하나가 약 190행의 scan과 같다). 틈의 점수는 버린다. 커널이 바이트를 거절한 묶음(norm 0·비유한 값)은 set 단위로 다시 돌고, 혼자서도 거절되는 set은 호출자의 store 읽기로 넘긴다. deadline은 그대로 호출자에게 간다. set의 crc 검사(`Arena.cover`)는 그 set의 페이지를 올리므로 set마다 먼저 같은 deadline을 확인하고(`native.check`), 지났으면 남은 set을 읽지 않고 같은 `vector_deadline_exceeded`를 낸다.
 - writer(`writer.Writer`)는 설치의 sync owner 하나뿐이고 sync pass마다 하나를 연다. store를 읽지 않고 호출자가 주는 살아 있는 set(`{blob: (chunk 수, set digest)}`)과 `read(blob)`만 쓴다.
   - `start`: 디렉터리와 활성 쌍을 준비하고, 살아 있는 set의 레코드를 store의 digest·chunk 수·행 구간·`vec crc`로 대조하고(자가 대조), 필요하면 compaction하고, 레코드가 없는 set을 pass당 4,096 vector·2초 안에서 append한다(catch-up. store가 읽지 못한 set의 시도도 그 상한에 든다). `add`: 게시 직전에 그 세대가 보이게 할 set을 같은 크기의 따로 둔 상한 안에서 append한다.
   - 대조에서 어긋난 set은 store에서 다시 읽어 append한다(`repaired`). catch-up의 진행으로 세지 않는다. 행 구간은 맞는데 바이트가 `vec crc`와 다른 레코드가 있으면(전원 차단이 남긴 0행 등. 살아 있는 set이든 죽은 set이든) 그 pass에서 compaction해 그 행을 set 사이에 남기지 않는다.

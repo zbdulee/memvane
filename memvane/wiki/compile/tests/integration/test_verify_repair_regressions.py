@@ -210,6 +210,27 @@ class VerifyRepairRegressions(ReviewReload):
         self.assertEqual(calls, ['claude', 'codex', 'claude'])
         self.assertEqual(engines_api.provider_limits(self.root), {})
 
+    def test_claude_account_limit_banner_from_the_cli_holds_the_row_after_one_call(self):
+        self.fresh_project()
+        self.compile_card('alpha')
+        reset = time.localtime(time.time() + 3 * 86400)
+        banner = f"You've hit your weekly limit · resets {time.strftime('%b %d', reset)}, 1pm (Asia/Seoul)"
+        cli, calls = self.home / 'claude-cli', self.home / 'claude-calls'
+        cli.write_text(f'#!{sys.executable}\nwith open({str(calls)!r}, "a") as log:\n    log.write("x")\n'
+                       f'print({banner!r})\nraise SystemExit(1)\n', encoding='utf-8')
+        cli.chmod(0o700)
+        now = time.time()
+        with mock.patch.dict(os.environ, {'MEMVANE_EXTRACTOR_CLAUDE_BIN': str(cli)}), \
+                mock.patch.object(time, 'time', return_value=now) as clock:
+            for elapsed in (0, 30, 150, 750):
+                clock.return_value = now + elapsed
+                self.run_verify()
+        self.assertEqual(calls.read_text(), 'x')
+        limits = engines_api.provider_limits(self.root)
+        self.assertEqual(set(limits), {'claude'})
+        self.assertGreater(limits['claude']['due'], now + 86400)
+        self.assertEqual([row[1] for row in self.rows()], ['queued'])
+
     def test_other_successes_do_not_reset_transport_failure_count(self):
         self.fresh_project()
         self.config['compile'].setdefault('budget', {})['verifyPerRun'] = 1

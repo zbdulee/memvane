@@ -2,6 +2,7 @@
 
 from memvane.learning.tests.integration.global_admission_fixture import GlobalWakeFixture
 from memvane.learning.context_learning import global_selector as selector
+from memvane.learning.context_learning import global_selector_handoff as selector_handoff
 from memvane.learning.context_learning import global_selector_apply as apply
 from memvane.learning.context_learning import global_selector_read as read
 from memvane.learning.context_learning import global_selector_recovery as recovery
@@ -148,10 +149,10 @@ class GlobalWakeRecovery(GlobalWakeFixture):
         current = selector.inspect_global_selector()['currentJob']
         self.assertEqual((current['status'], current['blockedReason']), ('blocked', trainer_footprint.OVER_CAP))
         # The same batch: the fence is final, so a repeated handoff sees no trainable gold and starts nothing.
-        self.assertEqual(selector.schedule_if_needed(now=self.now, queue=self.queue)['status'], 'no_new_gold')
+        self.assertEqual(selector_handoff.schedule_if_needed(now=self.now, queue=self.queue)['status'], 'no_new_gold')
         self.assertEqual((self._idle_ticks(), len(self.train_calls), len(stopped)), ([False, 0] * 4, 0, 1))
         self.add_gold()
-        self.assertEqual(selector.schedule_if_needed(now=self.now, queue=self.queue)['status'], 'scheduled')
+        self.assertEqual(selector_handoff.schedule_if_needed(now=self.now, queue=self.queue)['status'], 'scheduled')
         self.assertEqual(self.dispatch_due(), 1)
         self.assertEqual((len(self.train_calls), len(stopped), self.queue.pending()), (1, 1, []))
 
@@ -268,11 +269,11 @@ class GlobalWakeRecovery(GlobalWakeFixture):
         self.assertEqual((self._idle_ticks(), self.queue.pending(), len(self.train_calls)),
                          ([False, 0] * 4, [], 1))
         # A repeated handoff without new gold sees only the blocked batch: no wake at all.
-        self.assertEqual(selector.schedule_if_needed(now=self.now, queue=self.queue)['status'], 'no_new_gold')
+        self.assertEqual(selector_handoff.schedule_if_needed(now=self.now, queue=self.queue)['status'], 'no_new_gold')
         self.assertEqual((self._idle_ticks(), self.queue.pending(), len(self.train_calls)),
                          ([False, 0] * 4, [], 1))
         self.add_gold()
-        self.assertEqual(selector.schedule_if_needed(now=self.now, queue=self.queue)['status'], 'scheduled')
+        self.assertEqual(selector_handoff.schedule_if_needed(now=self.now, queue=self.queue)['status'], 'scheduled')
         self.assertEqual(self.dispatch_due(), 1)
         self.assertEqual((len(self.train_calls), self.calls("SELECT count(*) FROM global_jobs WHERE status='applied'")),
                          (2, [(1,)]))

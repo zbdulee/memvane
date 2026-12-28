@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import shutil
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from memvane.provider import embed_runtime as runtime
@@ -91,31 +92,53 @@ class NamedGeneration(Machine):
         saved = {path: (path.read_bytes(), path.stat().st_mode & 0o777) for path in files}
         extra = source / 'node_modules' / 'unexpected.js'
         hardlink = self.home / 'second-link'
-        for kind in ('dependency', 'native', 'model', 'extra', 'missing', 'symlink',
-                     'public', 'hardlink', 'metadata'):
+        regular = self.home / 'regular-file-target'
+        regular.write_bytes(saved[dep][0])
+        regular.chmod(saved[dep][1])
+        directory_mode = dep.parent.stat().st_mode & 0o777
+        real_lstat = os.lstat
+        for target in (dep, dep.parent):
+            with self.subTest(wrong_owner=target):
+                def foreign_owner(path, *args, **kwargs):
+                    info = real_lstat(path, *args, **kwargs)
+                    if os.fspath(path) == str(target):
+                        return SimpleNamespace(st_mode=info.st_mode, st_uid=os.getuid() + 1)
+                    return info
+
+                with patch.object(os, 'lstat', foreign_owner), patch.object(Path, 'lstat', foreign_owner):
+                    with self.assertRaisesRegex(runtime.RuntimeUnavailable, '^laya_embed_runtime_corrupt$'):
+                        runtime.select_generation(str(source), self.home)
+
+        def append_bytes(path):
+            path.write_bytes(saved[path][0] + b'changed')
+
+        def make_symlink(target):
+            dep.unlink()
+            dep.symlink_to(target)
+
+        changes = {
+            'dependency': lambda: append_bytes(dep),
+            'native': lambda: append_bytes(native),
+            'model': lambda: append_bytes(model),
+            'metadata': lambda: append_bytes(metadata),
+            'extra': lambda: extra.touch(mode=0o600),
+            'missing': dep.unlink,
+            'symlink to directory': lambda: make_symlink(self.home),
+            'symlink to file': lambda: make_symlink(regular),
+            'public file': lambda: dep.chmod(0o640),
+            'exec bit': lambda: dep.chmod(saved[dep][1] ^ 0o100),
+            'public directory': lambda: dep.parent.chmod(0o750),
+            'hardlink': lambda: os.link(dep, hardlink),
+        }
+        for kind, change in changes.items():
             with self.subTest(kind=kind):
                 try:
-                    if kind in ('dependency', 'native', 'model'):
-                        target = {'dependency': dep, 'native': native, 'model': model}[kind]
-                        target.write_bytes(target.read_bytes() + b'changed')
-                    elif kind == 'extra':
-                        extra.write_text('unexpected')
-                        extra.chmod(0o600)
-                    elif kind == 'missing':
-                        dep.unlink()
-                    elif kind == 'symlink':
-                        dep.unlink()
-                        dep.symlink_to(self.home)
-                    elif kind == 'public':
-                        dep.chmod(0o640)
-                    elif kind == 'hardlink':
-                        os.link(dep, hardlink)
-                    else:
-                        metadata.write_bytes(metadata.read_bytes() + b'corrupt')
-                    with self.assertRaises(runtime.RuntimeUnavailable):
+                    change()
+                    with self.assertRaisesRegex(runtime.RuntimeUnavailable, '^laya_embed_runtime_corrupt$'):
                         runtime.select_generation(str(source), self.home)
                     self.assertEqual(self.pointer.read_bytes(), self.before)
                 finally:
+                    dep.parent.chmod(directory_mode)
                     extra.unlink(missing_ok=True)
                     hardlink.unlink(missing_ok=True)
                     for path, (data, mode) in saved.items():

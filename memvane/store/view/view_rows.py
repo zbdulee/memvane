@@ -1312,12 +1312,6 @@ class RowsMixin:
                 args.append(limit)
             return [(row[0], row[1]) for row in db.execute(sql, args).fetchall()]
 
-    def _eligible_count(self, gen_id):
-        with self._joined_session() as db:
-            view_id, ordinal = self._generation_rows_at(db, gen_id)
-            return db.execute('SELECT COUNT(*) FROM s_cards WHERE view_id=? AND eligible=1 AND gen_from<=? '
-                              'AND (gen_to IS NULL OR gen_to>?)', (view_id, ordinal, ordinal)).fetchone()[0]
-
     def _eligible_member_after(self, gen_id, after):
         """``(path, blob_sha, title)`` of the first eligible card after ``after`` in binary order, or None."""
         with self._joined_session() as db:

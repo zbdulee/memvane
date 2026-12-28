@@ -62,7 +62,7 @@
 코멘트 opt-in은 별도의 `feedback-preferences.json`에 저장하고 파일이 없으면 OFF다.
 명시적 읽기 전용 실행은 `serve-policy.json`으로 이어지며 실행 중인 서버의 `server.json` 스키마는 유지한다.
 
-계약 밖의 파생물(없거나 깨지면 다시 만들거나 0부터 세고, 지워도 된다): `<install state root>/vector-cache/`(vector arena. 레코드·헤더 모양을 바꾸면 `vectorcache.types.FORMAT`을 올리고 같은 번호로 모양을 바꾸지 않는다. 더 높은 번호의 arena는 건드리지 않는다), `<install state root>/linked-reoffer.json`, `<install state root>/edit-recall-sessions/`(24시간 단명 세션 카드 기록 `<sha256(session id)>.json`과 compact/clear 시 생성되는 `<세션 파일>.reset.<nonce>` 마커), `<state base>/wake/runtime-wake-progress.json`(wake 큐 compile 진척 기록), 프로젝트의 `.memvane/compile/wiki-retrieval/cards.sqlite`(카드 FTS 캐시), 학습 namespace의 `apply-failures.json`·`worker-retry.json`·`rollback-announce.json`(되돌리기의 `rolled_back` 행을 아직 남기지 못한 적용, 없으면 남길 행이 없다)·`trainer-footprint.json`(trainer 명령별 측정 peak RSS, 없으면 시작 승인이 policy `maxRssMib`를 쓴다), 로컬 웹 대시보드 상태 `$HOME/.local/state/memvane/v2/ui/`(`server.json`·`server.lock`·`preferences.json`·`auto-open-state.json`·`comments.json`·`comments.lock`. 없으면 기본 preferences로 읽고 서버를 새로 띄운다), 사용자 공통 위키 모델·effort 설정 `~/.config/memvane/extractor-settings.json`(`XDG_CONFIG_HOME` 절대 경로 지정 시 그 아래 `memvane/extractor-settings.json`), 호스트별 teacher 모델·effort 설정 `~/.config/memvane/teacher-model-settings.json`, 사용자 공통 프롬프트 검색 게이트 설정 `~/.config/memvane/search-need-settings.json`(`XDG_CONFIG_HOME` 절대 경로 지정 시 그 아래 `memvane/search-need-settings.json`, 없거나 형식이 틀리면 기본값을 사용한다).
+계약 밖의 파생물(없거나 깨지면 다시 만들거나 0부터 세고, 지워도 된다): `<install state root>/vector-cache/`(vector arena. 레코드·헤더 모양을 바꾸면 `vectorcache.types.FORMAT`을 올리고 같은 번호로 모양을 바꾸지 않는다. 더 높은 번호의 arena는 건드리지 않는다), `<install state root>/linked-reoffer.json`, `<install state root>/edit-recall-sessions/`(24시간 단명 세션 카드 기록 `<sha256(session id)>.json`과 compact/clear 시 생성되는 `<세션 파일>.reset.<nonce>` 마커), `<state base>/wake/runtime-wake-progress.json`(wake 큐 compile 진척 기록), `<state base>/wake/runtime-host-inventory.json`(설치 목록과 실패 재시도 시각), 프로젝트의 `.memvane/compile/wiki-retrieval/cards.sqlite`(카드 FTS 캐시, 어휘 순회 표시 `dedup_cursor`와 내용별 완료·상대 기록 `swept`), 학습 namespace의 `apply-failures.json`·`worker-retry.json`·`rollback-announce.json`(되돌리기의 `rolled_back` 행을 아직 남기지 못한 적용, 없으면 남길 행이 없다)·`trainer-footprint.json`(trainer 명령별 측정 peak RSS, 없으면 시작 승인이 policy `maxRssMib`를 쓴다), 로컬 웹 대시보드 상태 `$HOME/.local/state/memvane/v2/ui/`(`server.json`·`server.lock`·`preferences.json`·`auto-open-state.json`·`comments.json`·`comments.lock`. 없으면 기본 preferences로 읽고 서버를 새로 띄운다), 사용자 공통 위키 모델·effort 설정 `~/.config/memvane/extractor-settings.json`(`XDG_CONFIG_HOME` 절대 경로 지정 시 그 아래 `memvane/extractor-settings.json`), 호스트별 teacher 모델·effort 설정 `~/.config/memvane/teacher-model-settings.json`, 사용자 공통 프롬프트 검색 게이트 설정 `~/.config/memvane/search-need-settings.json`(`XDG_CONFIG_HOME` 절대 경로 지정 시 그 아래 `memvane/search-need-settings.json`, 없거나 형식이 틀리면 기본값을 사용한다).
 
 프로젝트 전용 색인 정리는 `<state base>/auto-context/project-cleanup/<installId>.json`에 관측·실행 의도·완료 영수증을 기록한다. 비공개 `memvane-project-cleanup-v1`은 관측과 DB 범위 거래를 읽으며 `memvane-project-cleanup-v2` 거래는 `arena` 범위와 설치 전용 cache 이미지까지 담을 수 있다. v2에서 분리한 arena 파일은 증명된 `vector-cache/` 디렉터리 안에 `.project-cleanup-<token>-<file>` 이름으로 유지한다. cache 밖의 파일도 원래 디렉터리 안에서 같은 이름 규칙을 쓴다. 8e52ee43의 v1 전용 loader는 v2를 거절하고, 현 loader는 진행 중인 v1 거래와 완료 영수증을 기존 범위대로 읽는다. 다른 1.x 수동 정리의 `.removing-*`, 기존 `stateFormat` 2·잠금·wake 계약은 유지한다.
 
@@ -70,7 +70,7 @@ resident service가 기록하고 `install.api.project_cleanup_status`가 읽는�
 
 임베딩 정체성(모델·토크나이저·chunker·차원·pooling·정규화·최대 토큰 길이·질의 및 문서 템플릿·context 여유)이 바뀌면 재빌드가 필요하다. 실행 방식만 바뀌면 백그라운드 sync owner가 정체성을 확인하고 재봉인한다.
 
-릴리스마다 직전 버전의 worker·provider SHA 쌍과 해당 코드에서 확인한 정체성을 알려진 이전 쌍 표에 넣고, 모르는 쌍은 거절한다.
+봉인 대상인 worker나 provider adapter가 바뀐 릴리스는 직전 버전의 worker·provider SHA 쌍과 해당 코드에서 확인한 정체성을 알려진 이전 쌍 표에 넣는다. 모르는 쌍은 거절한다.
 
 릴리스마다 `memvane/learning/context_learning/teacher_model_tiers.py`의 tier 표(Claude 모델 id, Codex slug 순서와 effort)를 각 호스트의 현재 모델·가격 문서와 다시 대조하고, `RELEASE`를 그 릴리스 버전으로 맞춘다.
 
@@ -81,8 +81,10 @@ resident service가 기록하고 `install.api.project_cleanup_status`가 읽는�
 - `.codex-plugin/plugin.json` — Codex plugin metadata
 - `.claude-plugin/marketplace.json` — Claude marketplace entry
 - `.agents/plugins/marketplace.json` — Codex marketplace entry
-- `tests/plugin-manifest.test.mjs` — 위 매니페스트와 `teacher_model_tiers.RELEASE`의 버전이 `package.json`과 같은지 단정한다
+- `tests/plugin-manifest.test.mjs` — 위 매니페스트와 `teacher_model_tiers.RELEASE`의 버전이 `package.json`과 같은지, Codex marketplace plugin source의 `ref`가 `v<version>`인지 단정한다
+
+`.agents/plugins/marketplace.json`의 plugin source는 `ref`로 출시 태그를 가리킨다. 릴리스 커밋이 버전과 함께 `ref`를 올리고, 그 커밋을 머지한 직후 같은 커밋에 태그를 push한다. 머지와 태그 push 사이에는 태그가 없어 Codex의 새 설치와 갱신이 실패하고 기존 설치본은 그대로 남는다. 같은 버전 재출시의 태그 이동은 설치본을 스스로 바꾸지 않는다. 절차와 Claude entry의 차이는 [release.md](../../release.md#codex-release-tag)를 따른다.
 
 제품이 받는 외부 바이트는 변하지 않는 주소와 해시로 고정한다. 주소 목록과 다운로드 호출은 `tests/structure/static.test.mjs`가 단정한다.
 
-버전 변경 후 최소 `npm run test:focused -- tests/plugin-manifest.test.mjs`를 실행하고, 릴리스 전에는 `npm test`를 실행한다.
+버전 변경 후 최소 `npm run test:focused -- tests/plugin-manifest.test.mjs`를 실행한다. 릴리스 전 검사와 전체 CI의 시점은 [Release Checklist](../../release.md)를 따른다.

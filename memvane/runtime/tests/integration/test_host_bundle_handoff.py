@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import subprocess
 import sys
 import time
@@ -12,6 +13,16 @@ from unittest import mock
 from tests.support.case import FixtureCase, wait_until
 
 from memvane.runtime import host_bundle
+
+
+def _drained(queue):
+    """No wake is left. A queue a worker holds locked past the short product wait is not drained yet."""
+    try:
+        return not queue.pending()
+    except sqlite3.OperationalError as exc:
+        if 'locked' not in str(exc):
+            raise
+        return False
 
 
 class HostBundleHandoff(FixtureCase):
@@ -502,7 +513,7 @@ class HostBundleHandoff(FixtureCase):
                  mock.patch.object(runtime, 'subprocess', process_api):
                 self.assertEqual(runtime._wake(queue, background=True), 'spawned')
             self.assertEqual(child.wait(timeout=15), -15)
-            wait_until(lambda: marker.exists() and not queue.pending(), timeout=30)
+            wait_until(lambda: marker.exists() and _drained(queue), timeout=30)
             self.assertEqual(json.loads(marker.read_text())['entry'], str(new/'entry'/'run.py'))
             self.assertEqual(len(spawned), 1)
             self.assertEqual(spawned[0].wait(timeout=30), 0)
@@ -553,7 +564,7 @@ class HostBundleHandoff(FixtureCase):
                                     max_seconds=1)
             self.assertEqual(outcome, 'bundle_changed')
             runtime._after_timer(queue, outcome)
-        wait_until(lambda: marker.exists() and not queue.pending(), timeout=30)
+        wait_until(lambda: marker.exists() and _drained(queue), timeout=30)
         observed = json.loads(marker.read_text(encoding='utf8'))
         self.assertEqual(observed['entry'], str(new / 'entry' / 'run.py'))
         self.assertEqual(len(queue.pending()), 0)
@@ -608,7 +619,7 @@ class HostBundleHandoff(FixtureCase):
             proceed.write_text('continue', encoding='utf8')
             out, err = child.communicate(timeout=30)
             self.assertEqual(child.returncode, 0, (out, err))
-            wait_until(lambda: handled.exists() and not queue.pending(), timeout=30)
+            wait_until(lambda: handled.exists() and _drained(queue), timeout=30)
             self.assertEqual(len(queue.pending()), 0)
             self.assertGreater(int(handled.read_text()), 1)
         finally:

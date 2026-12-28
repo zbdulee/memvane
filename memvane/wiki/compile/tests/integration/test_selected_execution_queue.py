@@ -45,14 +45,16 @@ class SelectedExecutionQueue(FixtureCase):
              patch.object(execution.subprocess, 'run', return_value=child) as spawn, \
              patch.object(card, 'unresolved_pending_refreshes_strict', return_value=[]), \
              patch.object(dedup, 'review', return_value=30) as review, \
-             patch.object(workspace, 'request_lifecycle') as reoffer:
+             patch.object(workspace, 'request_lifecycle') as reoffer, \
+             patch('memvane.runtime.api.request') as wake:
             result = execution.run(self.root)
         self.assertEqual(result['state'], 'drained')
         self.assertIn('wiki-lifecycle', spawn.call_args.args[0])
         review.assert_called_once()
         self.assertEqual(review.call_args.args, (str(self.root),))
         self.assertTrue(callable(review.call_args.kwargs['local_pairs']))
-        reoffer.assert_called_once_with(self.bound[0], 'session_start', delay=30)
+        reoffer.assert_not_called()
+        wake.assert_called_once_with('laya-compile', str(self.root), start=False, delay=30)
 
     def test_running_compile_worker_is_not_idle(self):
         held = workspace.try_compile_run_lock(self.root)

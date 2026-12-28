@@ -18,6 +18,7 @@ from unittest.mock import patch
 from memvane.diagnostics.api import build_progress_events as read_events
 from memvane.kernel.resource_deferred import ResourceDeferred
 from memvane.learning.context_learning import global_selector as selector
+from memvane.learning.context_learning import global_selector_handoff as selector_handoff
 
 from memvane.learning.context_learning import global_selector_apply as apply
 from memvane.learning.context_learning import global_selector_recovery as recovery
@@ -1175,7 +1176,7 @@ with writer._db(Path(root)) as db:
                     if replace:
                         self.add_gold()
                     elif initial == 'superseded':
-                        self.assertEqual(selector.schedule_if_needed(now=self.now, queue=self.queue)['status'],
+                        self.assertEqual(selector_handoff.schedule_if_needed(now=self.now, queue=self.queue)['status'],
                                          'scheduled')
                     self.assertEqual(self.dispatch_due(), 1)
                     self.assertEqual(len(self.train_calls), 1)

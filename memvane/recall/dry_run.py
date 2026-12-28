@@ -387,7 +387,7 @@ def _dry_run_current_sources(selector, decision, linked, deadline, result, endpo
 
 def _timings(timings, read):
     """Stage times and counts of the read; the candidate path maps stay in the stage lists."""
-    for key in ('semanticSources', 'semanticOnly', 'semanticCosine'):
+    for key in ('semanticSources', 'semanticOnly', 'semanticCosine', 'lexicalRetryDeadline'):
         read.pop(key, None)
     merged = {**timings, **read}
     if 'vectorSource' in merged:

@@ -54,6 +54,7 @@ import tempfile
 import uuid
 
 from memvane.kernel import safe_rmtree
+from memvane.provider.runtime_digests import cache_for, digest
 
 SCHEMA = 'laya-embed-runtime-v1'
 RUNTIME_ID = 'qmd-2.5.3-node-llama-cpp-3.18.1'
@@ -206,6 +207,35 @@ def _relative_ok(value, tail):
             value.endswith(tail) and '\\' not in value and '\x00' not in value and
             not any(part in ('', '.', '..') for part in value.split('/')))
 
+def _verify_files(root, expected, cache):
+    pending = [root]
+    prefix_length = len(root) + 1
+    uid = os.getuid()
+    while pending:
+        directory = pending.pop()
+        # Refuse a directory replaced by a symlink between lookup and descent.
+        fd = os.open(directory, FLAGS | os.O_DIRECTORY)
+        try:
+            with os.scandir(fd) as entries:
+                for entry in entries:
+                    path = os.path.join(directory, entry.name)
+                    info = os.lstat(path)
+                    if stat.S_ISDIR(info.st_mode):
+                        if info.st_uid != uid or info.st_mode & 0o077:
+                            _fail('laya_embed_runtime_corrupt')
+                        pending.append(path)
+                    elif (rel := path[prefix_length:]) != MANIFEST:
+                        _check_generation_file(path, info, expected.pop(rel, None), cache, uid)
+        finally:
+            os.close(fd)
+
+def _check_generation_file(path, info, row, cache, uid):
+    if (row is None or not stat.S_ISREG(info.st_mode) or
+            info.st_uid != uid or info.st_nlink != 1 or info.st_mode & 0o077 or
+            bool(info.st_mode & 0o100) != row[3] or info.st_size != row[2] or
+            digest(path, _hash, cache, 'sha256-size', info=info)[0] != row[1]):
+        _fail('laya_embed_runtime_corrupt')
+
 def _verify_generation(generation):
     """Every file of one sealed generation against runtime.json; returns its manifest.
     Unchanged files reuse their digests (``runtime_digests``)."""
@@ -213,7 +243,6 @@ def _verify_generation(generation):
     verified = current()
     if verified is not None and generation in verified:
         return verified[generation]
-    from memvane.provider.runtime_digests import cache_for, digest
     cache = cache_for(generation)
     _owner_dir(generation)
     manifest, raw = _read_json(generation / MANIFEST, 16 * 1024 * 1024)
@@ -222,32 +251,9 @@ def _verify_generation(generation):
             raw != _canonical(manifest)):
         _fail('laya_embed_runtime_corrupt')
     expected = {row[0]: row for row in manifest['files']}
-    found = set()
-    def cannot_list(exc):
-        # An incomplete enumeration cannot establish that sealed files are missing.
-        raise exc
-    for directory, dirs, files in os.walk(generation, onerror=cannot_list, followlinks=False):
-        here = Path(directory)
-        for name in dirs:
-            info = (here / name).lstat()
-            if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or
-                    stat.S_IMODE(info.st_mode) & 0o077):
-                _fail('laya_embed_runtime_corrupt')
-        for name in files:
-            path = here / name
-            rel = path.relative_to(generation).as_posix()
-            if rel == MANIFEST:
-                continue
-            row = expected.get(rel)
-            info = path.lstat()
-            if (row is None or not stat.S_ISREG(info.st_mode) or
-                    info.st_uid != os.getuid() or info.st_nlink != 1 or
-                    stat.S_IMODE(info.st_mode) & 0o077 or
-                    bool(stat.S_IMODE(info.st_mode) & 0o100) != row[3] or
-                    info.st_size != row[2] or digest(path, _hash, cache, 'sha256-size')[0] != row[1]):
-                _fail('laya_embed_runtime_corrupt')
-            found.add(rel)
-    if found != set(expected):
+    # Listing or stat errors propagate before the inventory can be accepted.
+    _verify_files(os.fspath(generation), expected, cache)
+    if expected:
         _fail('laya_embed_runtime_corrupt')
     cache.flush()
     if verified is not None:

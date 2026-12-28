@@ -416,16 +416,24 @@ def _install_fixture_runtime(case):
 
 
 def _stage_unsettled_renewal(case, boundary):
+    mixed, boundary = boundary.startswith('mixed-'), boundary.rsplit('-', 1)[-1]
+    if mixed:  # The batch the boundary leaves open holds B's fresh case, then A's.
+        case.assertEqual(case.cycle(force_check=True)['status'], 'applied')
+        case.add_second_project()
+        case.capture_b()
+        case.assertEqual(case.run_project(Path(case.proj_b.root).resolve())['teacher']['outcomes'], ['gold'])
+        case.add_gold()
     with case.assertRaises(Interrupted):
         case.cycle(force_check=True, fault=case._stop_at(boundary))
     case.select(host='claude', version=_ahead(case, 2), marker='pending-renewal-target')
     _interrupt_renewal(case, 'publish', 'after:intent')
     case.version = _ahead(case, 1)
     case.select(host='claude', version=case.version, marker='pending-renewal-owner')
-    case.add_second_project()
-    case.capture_b()
+    if not mixed:
+        case.add_second_project()
+        case.capture_b()
+        case.assertEqual(case.run_project(Path(case.proj_b.root).resolve())['teacher']['outcomes'], ['gold'])
     other = Path(case.proj_b.root).resolve()
-    case.assertEqual(case.run_project(other)['teacher']['outcomes'], ['gold'])
     return {'version': case.version, 'other_project': str(other), 'boundary': boundary}
 
 

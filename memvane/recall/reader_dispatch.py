@@ -225,10 +225,13 @@ def auxiliary_wiki_row(path: str, body: str, wiki_roots) -> bool:
     return path.startswith(name + '/') and is_wiki_meta_page(path[len(name) + 1:])
 
 
+_DEADLINE_REASONS = ('reader_snapshot_deadline', 'vector_deadline_exceeded', 'fts_deadline_exceeded')
+
+
 def _card_source_evidence(store, pin, rows, name, status, deadline):
     from memvane.store.types import BlobStoreError
     remaining = deadline - time.monotonic()
-    if remaining <= 0 and status == 'deferred_deadline':
+    if remaining <= 0 and status.startswith('deferred_'):
         return {}, {}
     if remaining <= 0:
         raise ValueError('reader_snapshot_deadline')
@@ -237,8 +240,7 @@ def _card_source_evidence(store, pin, rows, name, status, deadline):
                                     deadline_seconds=min(30, remaining), include_revisions=True)
     except (BlobStoreError, ValueError) as exc:
         reason = getattr(exc, 'reason', str(exc))
-        if (status != 'deferred_deadline' or time.monotonic() < deadline or
-                reason not in ('reader_snapshot_deadline', 'vector_deadline_exceeded', 'fts_deadline_exceeded')):
+        if not status.startswith('deferred_') or time.monotonic() < deadline or reason not in _DEADLINE_REASONS:
             raise
         return {}, {}
 
@@ -332,7 +334,10 @@ def _lexical_signals(timings, queries, lexical):
 
 
 def _atom_fallback(store, pin, queries, lexical, shaped, excluded, query_vector, timings, deadline):
-    """The lexical lists, or single-term lists when a cold provider left the conjunctive query empty.
+    """Retry empty conjunctive lists when the caller permits a lexical retry by passing no query vector.
+
+    ``query_vector`` is None without a query vector (a cold provider), and for
+    the retry of ``_unsearched_fallback``.
 
     A query the session exclusions emptied is not widened: its answer is the
     cards the session already holds, and a card matching one term only is not
@@ -352,6 +357,30 @@ def _atom_fallback(store, pin, queries, lexical, shaped, excluded, query_vector,
         return [shaped(store.search(pin, atom, HYBRID_LIST_LIMIT, deadline_seconds=_reader_remaining(deadline),
                                     excluded_cards=excluded)) for atom in atoms]
     return lexical
+
+
+def _unsearched_fallback(store, pin, queries, lexical, shaped, excluded, query_vector, status, timings, deadline):
+    """``_atom_fallback`` for a query vector whose semantic search did not run or was deferred.
+
+    ``status`` is ``lexical_only`` or a ``deferred_*`` status; a completed or
+    partial search or an invalid embedding set keeps the lexical lists. A spent deadline skips the retry,
+    and a retry that hits a search deadline keeps the empty lists. If the
+    hook deadline expires, the caller serves an empty result for
+    any ``deferred_*`` status and refuses ``lexical_only`` with ``reader_snapshot_deadline``.
+    """
+    from memvane.store.types import BlobStoreError
+    if (query_vector is None or not status.startswith(('lexical_only', 'deferred_'))
+            or time.monotonic() >= deadline):
+        return lexical
+    try:
+        return _atom_fallback(store, pin, queries, lexical, shaped, excluded, None, timings, deadline)
+    except (BlobStoreError, ValueError) as exc:
+        reason = getattr(exc, 'reason', str(exc))
+        if reason not in _DEADLINE_REASONS:
+            raise
+        if timings is not None:
+            timings['lexicalRetryDeadline'] = reason
+        return lexical
 
 
 def _excluded_hits(store, pin, queries, excluded, status, timings, deadline):
@@ -664,8 +693,8 @@ def _query_persisted_schema3(endpoint, *, checkout, prompt, query_vector, deadli
             lexical = lexical_after
             status, nearest = _run_exact_semantic(
                 store, pin, qv, vector, partial, lexical, name, excluded, shaped, timings, eff_deadline)
-            if status == 'lexical_only' and qv is not None:
-                lexical = _atom_fallback(store, pin, queries, lexical, shaped, excluded, None, timings, eff_deadline)
+            lexical = _unsearched_fallback(
+                store, pin, queries, lexical, shaped, excluded, qv, status, timings, eff_deadline)
             rows = _fused_sources(lexical, nearest, timings,
                                   emptied=(store, pin, queries, excluded, status, eff_deadline), stages=stages)
             started = time.monotonic()
@@ -674,7 +703,7 @@ def _query_persisted_schema3(endpoint, *, checkout, prompt, query_vector, deadli
             finally:
                 if timings is not None:
                     timings['locationsMs'] = round((time.monotonic() - started) * 1000, 3)
-            if time.monotonic() >= eff_deadline and status != 'deferred_deadline':
+            if time.monotonic() >= eff_deadline and not status.startswith('deferred_'):
                 raise ValueError('reader_snapshot_deadline')
             if nearest is not None and _vector_proof(authority, None, decision, provider, eff_deadline) != proof:
                 raise ValueError('reader_vector_caller_unproved')
@@ -690,4 +719,6 @@ def _query_persisted_schema3(endpoint, *, checkout, prompt, query_vector, deadli
     except BlobStoreError as exc:
         if exc.reason != 'view_head_changed':
             raise
+    if timings is not None:
+        timings.pop('lexicalRetryDeadline', None)
     return attempt()

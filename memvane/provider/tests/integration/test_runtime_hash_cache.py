@@ -46,6 +46,7 @@ def _generation(base):
     """A sealed generation with node, module entry, one native file and a model."""
     contents = {R.NODE: (b'#!node\n', True),
                 'node_modules/node-llama-cpp/dist/index.js': (b'export {};\n', False),
+                'node_modules/node-llama-cpp/dist/雪.js': (b'export {};\n', False),
                 'node_modules/@node-llama-cpp/mac-arm64-metal/bins/llama.node': (b'native\n', False),
                 R.MODEL: (b'gguf-bytes\n' * 64, False)}
     files = sorted([name, hashlib.sha256(raw).hexdigest(), len(raw), executable]
@@ -94,13 +95,15 @@ class RuntimeHashCache(unittest.TestCase):
         return reads, mock.patch.object(R, '_hash', count)
 
     def test_one_hook_walks_once_checks_each_attestation_and_forgets_afterwards(self):
-        real_walk = os.walk
+        real_scandir = os.scandir
+        generation_node = self.generation.stat().st_ino
         walks = []
-        def counted_walk(path, *args, **kwargs):
-            if Path(path) == self.generation:
+        def counted_scan(path):
+            node = os.fstat(path) if isinstance(path, int) else os.stat(path)
+            if node.st_ino == generation_node:
                 walks.append(path)
-            return real_walk(path, *args, **kwargs)
-        with mock.patch.object(R.os, 'walk', counted_walk):
+            return real_scandir(path)
+        with mock.patch.object(R.os, 'scandir', counted_scan):
             with provider.verification_scope():
                 self.assertEqual(R.verify_attested_files(self.attested, self.digest), self.digest)
                 self.assertEqual(R.verify_attested_files(self.attested, self.digest), self.digest)
@@ -114,6 +117,39 @@ class RuntimeHashCache(unittest.TestCase):
             with provider.verification_scope(), self.assertRaises(R.RuntimeUnavailable):
                 R.verify_attested_files(self.attested, self.digest)
 
+    def test_incomplete_listing_and_directory_symlink_swap_are_refused(self):
+        empty = self.generation / 'empty'
+        empty.mkdir(mode=0o700)
+        node = empty.stat().st_ino
+        real_scandir = os.scandir
+
+        def unreadable(path):
+            info = os.fstat(path) if isinstance(path, int) else os.stat(path)
+            if info.st_ino == node:
+                raise PermissionError('unreadable directory')
+            return real_scandir(path)
+
+        with mock.patch.object(os, 'scandir', unreadable):
+            with self.assertRaisesRegex(R.RuntimeUnavailable, '^laya_embed_runtime_corrupt$') as error:
+                R.verify_attested_files(self.attested, self.digest)
+            self.assertIsInstance(error.exception.__cause__, PermissionError)
+
+        elsewhere = self.base / 'elsewhere'
+        real_lstat = os.lstat
+
+        def swap_after_stat(path, *args, **kwargs):
+            info = real_lstat(path, *args, **kwargs)
+            if os.fspath(path) == str(empty) and not elsewhere.exists():
+                empty.rename(elsewhere)
+                empty.symlink_to(elsewhere, target_is_directory=True)
+            return info
+
+        with mock.patch.object(os, 'lstat', swap_after_stat), \
+                mock.patch.object(Path, 'lstat', swap_after_stat):
+            with self.assertRaisesRegex(R.RuntimeUnavailable, '^laya_embed_runtime_corrupt$'):
+                R.verify_attested_files(self.attested, self.digest)
+        self.assertTrue(empty.is_symlink())
+
     def test_second_proof_reads_no_unchanged_file(self):
         reads, patch = self.counted()
         with patch:
@@ -122,12 +158,13 @@ class RuntimeHashCache(unittest.TestCase):
             for _ in range(3):
                 self.assertEqual(R.verify_attested_files(self.attested, self.digest), self.digest)
             self.assertEqual(len(reads), self.files, 'unchanged files are not read again')
-            # Same size, new bytes and mtime: re-read once, and the attested digest refuses.
+            # Same size and restored mtime: ctime forces a new digest within this process.
             model = self.generation / R.MODEL
             info = model.stat()
             model.write_bytes(b'GGUF-BYTES\n' * 64)
-            os.utime(model, ns=(info.st_atime_ns, info.st_mtime_ns + 1_000_000))
-            with self.assertRaises(R.RuntimeUnavailable):
+            os.utime(model, ns=(info.st_atime_ns, info.st_mtime_ns))
+            self.assertEqual(model.stat().st_mtime_ns, info.st_mtime_ns)
+            with self.assertRaisesRegex(R.RuntimeUnavailable, '^laya_embed_runtime_corrupt$'):
                 R.verify_attested_files(self.attested, self.digest)
             self.assertEqual(len(reads), self.files + 1)
 
@@ -145,7 +182,8 @@ class RuntimeHashCache(unittest.TestCase):
             self.assertEqual(len(reads), 1)
             info = os.stat(node)
             Path(node).write_bytes(b'#!NODE\n')
-            os.utime(node, ns=(info.st_atime_ns, info.st_mtime_ns + 1_000_000))
+            os.utime(node, ns=(info.st_atime_ns, info.st_mtime_ns))
+            self.assertEqual(os.stat(node).st_mtime_ns, info.st_mtime_ns)
             self.assertNotEqual(provider.runtime_file_sha256(node), first)
             self.assertEqual(len(reads), 2)
 
@@ -176,6 +214,20 @@ class PersistedHashCache(unittest.TestCase):
         self.assertEqual((oct(info.st_mode & 0o777), info.st_nlink), ('0o600', 1))
         self.assertEqual(self.second_process(), [])
         self.assertEqual(self.second_process(), [])
+
+    def test_proofs_parse_the_cache_once_until_the_file_is_replaced(self):
+        self.first_process()
+        cache = self.cache()
+        replacement = cache.with_name('replacement')
+        replacement.write_bytes(cache.read_bytes())
+        replacement.chmod(0o600)
+        persistent_identity._DIGESTS.clear()
+        with mock.patch.object(runtime_digests, 'json', wraps=json) as cache_json:
+            self.first_process()
+            self.assertEqual(cache_json.loads.call_count, 1)
+            os.replace(replacement, cache)
+            self.first_process()
+            self.assertEqual(cache_json.loads.call_count, 2)
 
     def test_a_changed_identity_is_hashed_again(self):
         self.first_process()

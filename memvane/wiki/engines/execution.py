@@ -183,8 +183,11 @@ LIMIT_CODES = frozenset({'rate_limit_error', 'rate_limit_exceeded', 'usage_limit
                          'quota_exceeded', 'insufficient_quota', 'billing_hard_limit_reached',
                          'subscription_inactive', 'billing_not_active'})
 PERMANENT_CODES = frozenset({'billing_hard_limit_reached', 'subscription_inactive', 'billing_not_active'})
+# A closed list of account-wide limits. A model limit (Opus, Sonnet) or the fast-mode limit leaves
+# other calls of the same engine open, so it must not gate the engine.
+_CLAUDE_LIMITS = r"(?:(?:usage|session|weekly|5-hour|monthly spend|org(?:'|’)s monthly (?:usage|spend)) )?"
 _USAGE_LINES = {
-    'claude': re.compile(r"^(?:Error: )?You(?:'|’)ve hit your (?:usage )?limit(?:[ .·–]|$)", re.I),
+    'claude': re.compile(r"^(?:Error: )?You(?:'|’)ve hit your " + _CLAUDE_LIMITS + r"limit(?:[ .·–]|$)", re.I),
     'codex': re.compile(r"^(?:ERROR: )?You(?:'|’)ve hit your usage limit(?:[ .·–]|$)", re.I),
 }
 
@@ -200,9 +203,40 @@ def provider_limits(root):
         return {}
 
 
-_CLAUDE_RESET = re.compile(r"\bresets\s+(?:(?P<month>[A-Za-z]{3,9})\s+(?P<day>\d{1,2}),?\s+)?"
+_CLAUDE_RESET = re.compile(r"\bresets\s+(?:(?P<weekday>mon|tue|wed|thu|fri|sat|sun)[a-z]*,?\s+(?:at\s+)?"
+                           r"|(?P<month>[A-Za-z]{3,9})\s+(?P<day>\d{1,2}),?\s+(?:(?P<year>\d{4}),?\s+)?(?:at\s+)?)?"
                            r"(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?\s*(?P<ampm>am|pm)?"
                            r"\s+\((?P<zone>[A-Za-z][A-Za-z0-9_+./-]{0,64})\)", re.I)
+_WEEKDAYS = ('mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun')
+
+
+def _clock_time(fields):
+    hour, minute = int(fields['hour']), int(fields['minute'] or 0)
+    if fields['ampm']:
+        if not 1 <= hour <= 12:
+            raise ValueError('hour')
+        hour = hour % 12 + (12 if fields['ampm'].lower() == 'pm' else 0)
+    return {'hour': hour, 'minute': minute, 'second': 0, 'microsecond': 0, 'fold': 1}
+
+
+def _dated_reset(fields, now):
+    month = datetime.strptime(fields['month'][:3].title(), '%b').month
+    year = int(fields['year'] or now.year)
+    due = now.replace(year=year, month=month, day=int(fields['day']), **_clock_time(fields))
+    if not fields['year'] and due.timestamp() <= now.timestamp() and now.month == 12 and month == 1:
+        due = due.replace(year=year + 1)
+    return due
+
+
+def _recurring_reset(fields, now):
+    """The next time of day, or the next named weekday at that time."""
+    due, period = now.replace(**_clock_time(fields)), 1
+    if fields['weekday']:
+        due += timedelta(days=(_WEEKDAYS.index(fields['weekday'].lower()) - now.weekday()) % 7)
+        period = 7
+    if due.timestamp() <= now.timestamp():
+        due += timedelta(days=period)
+    return due
 
 
 def _claude_banner_reset(line):
@@ -211,22 +245,8 @@ def _claude_banner_reset(line):
         return {}
     fields = found.groupdict()
     try:
-        zone = ZoneInfo(fields['zone'])
-        now = datetime.fromtimestamp(time.time(), zone)
-        hour, minute = int(fields['hour']), int(fields['minute'] or 0)
-        if fields['ampm']:
-            if not 1 <= hour <= 12:
-                return {}
-            hour = hour % 12 + (12 if fields['ampm'].lower() == 'pm' else 0)
-        if fields['month']:
-            month = datetime.strptime(fields['month'][:3].title(), '%b').month
-            due = datetime(now.year, month, int(fields['day']), hour, minute, tzinfo=zone, fold=1)
-            if due.timestamp() <= now.timestamp() and now.month == 12 and month == 1:
-                due = due.replace(year=now.year + 1)
-        else:
-            due = now.replace(hour=hour, minute=minute, second=0, microsecond=0, fold=1)
-            if due.timestamp() <= now.timestamp():
-                due += timedelta(days=1)
+        now = datetime.fromtimestamp(time.time(), ZoneInfo(fields['zone']))
+        due = (_dated_reset if fields['month'] else _recurring_reset)(fields, now)
     except (ValueError, OverflowError, OSError, ZoneInfoNotFoundError):
         return {}
     if due.timestamp() <= now.timestamp() or due.timestamp() - now.timestamp() > 35 * 86400:

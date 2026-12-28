@@ -649,7 +649,8 @@ with patch.object(workspace, 'selected', return_value=route), patch.object(works
         original = pipeline.pipeline_summary(self.root)['recheckPlan']
         with pipeline.open_pipeline(self.root) as store:
             receipt = store.get_suppression('verify_recheck', target)
-            proposals, excluded, retry = review_queue._inventory(self.root, self.config, store, self.bound, set(), {})
+            skip = review_queue._skip_paths_of(self.root, self.config, self.bound)
+            proposals, excluded, retry = review_queue._inventory(self.root, self.config, store, skip, set(), {})
             self.assertEqual((proposals, dict(excluded), retry), ([], {'changed_or_already_handled': 1}, {}))
             self.assertFalse(store.publish_recheck_plan('subsequent-inventory', proposals, excluded))
         with patch.object(engines, 'run_extractor') as paid:
@@ -1587,7 +1588,7 @@ print(work.key)
             return None
 
         self.writer = broken
-        start = time.time()
+        start = float(int(time.time()) + 1)  # Whole seconds: the added waits compare exactly.
         source_id = None
         for index, seconds in enumerate((0, 30, 150), 1):
             with patch.object(time, 'time', return_value=start + seconds):
