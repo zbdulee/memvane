@@ -361,13 +361,13 @@ class VerifyQueueMixin:
                 record_unpaid_first(cur, row['target_path'], job_id, payload, retry, now)
             return updated
 
-    def release_verify_claim(self, claim_token: str) -> int:
-        """Return every row still claimed by ``claim_token`` (an interrupted run)."""
+    def release_verify_claim(self, claim_token: str, *, restore_attempts=False) -> int:
+        """Return the token's outstanding claims, optionally restoring pre-claim attempt counts."""
         with self._write_tx() as cur:
             return cur.execute(
-                "UPDATE verify_jobs SET state = 'queued', claim_pid = NULL, claim_token = NULL, "
+                "UPDATE verify_jobs SET state = 'queued', claim_pid = NULL, claim_token = NULL, attempt_count = attempt_count - ?, "
                 "updated_ns = ? WHERE state = 'claimed' AND claim_token = ?",
-                (time.time_ns(), claim_token)).rowcount
+                (int(restore_attempts), time.time_ns(), claim_token)).rowcount
 
     def open_verify_jobs(self) -> list[dict]:
         """Queued and claimed rows in queue order (compile reads them before extracting).

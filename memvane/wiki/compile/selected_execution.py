@@ -237,7 +237,7 @@ def _run(project: Path):
     return _quota_drained(project, bound, {'state': 'drained', 'processed': answer['processed']})
 
 
-def work_availability(project: Path, config: dict, refreshes=(), *, now=None):
+def work_availability(project: Path, config: dict, refreshes=(), *, now=None, verify_ready=True):
     """Selected worker and sync share the same provider plan for ledger backlog."""
     from memvane.wiki.compile.wiki_compile_worker import compile_provider_engines
     from memvane.wiki.pipeline import api as pipeline
@@ -246,6 +246,7 @@ def work_availability(project: Path, config: dict, refreshes=(), *, now=None):
     from memvane.wiki.engines import api as engines
 
     compile_cfg = config.get('compile') or {}
+    verify_engines = (lambda job: verify_provider_engines(compile_cfg, job)) if verify_ready else None
     try:
         engines.refresh_provider_auth(project)
         with pipeline.open_pipeline(project, readonly=True) as store:
@@ -253,7 +254,7 @@ def work_availability(project: Path, config: dict, refreshes=(), *, now=None):
             blocked = store.blocked_card_targets(project, wiki_root_of(project, config))
             pending = ({**event, 'refreshAt': parse_ts(event.get('ts'))} for event in refreshes)
             return store.work_availability(source_engines=lambda job: compile_provider_engines(compile_cfg, job),
-                                           verify_engines=lambda job: verify_provider_engines(compile_cfg, job),
+                                           verify_engines=verify_engines,
                                            refreshes=pending, now=now, blocked_targets=blocked,
                                            engine_context=lambda job: verification_environment(project, compile_cfg,
                                                                                                  job.get('engine')))
@@ -268,6 +269,7 @@ def _quota_work(project, bound, refreshes=None):
     from memvane.wiki.card import api as wiki_freshness
     from memvane.wiki.compile import refresh_settlement
     from memvane.wiki.pipeline import api as pipeline
+    from memvane.wiki.verify import api as verify
 
     try:
         with pipeline.open_pipeline(project, readonly=True) as store:
@@ -283,7 +285,8 @@ def _quota_work(project, bound, refreshes=None):
         refreshes = [item for item in unresolved if not settings.excluded_source(
             item['sourcePath'], policy, wiki_source=True)]
     config = settings.find_project_config(str(project))['config']
-    return work_availability(project, config, refresh_settlement.unsettled(project, refreshes))
+    ready = verify.review_policy_known(project, bound[0].get('recallSettings', {}).get('skipPaths'), config=config)
+    return work_availability(project, config, refresh_settlement.unsettled(project, refreshes), verify_ready=ready)
 
 
 def _quota_drained(project, bound, result):
@@ -468,6 +471,7 @@ def _startup_wiki_work(project):
 def _idle_locked(project: Path, source: Path, verify: Path, bound, *, include_lifecycle: bool = True, probe_publish=False):
     from memvane.wiki.card import api as wiki_freshness
     from memvane.wiki.pipeline import api as pipeline
+    from memvane.wiki.verify import api as wiki_verify
     from memvane.wiki.workspace import api as workspace
     try:
         # Before the 1.x cutover marker the next worker pass still has the migration to run.
@@ -504,4 +508,5 @@ def _idle_locked(project: Path, source: Path, verify: Path, bound, *, include_li
             return False
     except (OSError, ValueError, sqlite3.Error):
         return None
-    return not (_queue_busy(source) | _queue_busy(verify))
+    return not (_queue_busy(source) | (_queue_busy(verify) and wiki_verify.review_policy_known(
+        project, bound[0]['recallSettings']['skipPaths'])))

@@ -464,6 +464,8 @@ def reload_payloads(root: Path, config: dict, *, selected_route=None, blocked_ta
     resolvable = _resolvable(config)
     cli = _verify_cli()
     skips = _skip_paths_of(root, config, selected_route)
+    if isinstance(skips, dict) and skips['ignoreCase'] is None:
+        return [], {'cards': 0, 'stale': 0, 'sourcePolicyUnavailable': True}
     by_target, every = _latest_engines(root)
     project_engine = next(iter(every)) if len(every) == 1 else None
     payloads, counts = [], {'cards': 0, 'stale': 0}
@@ -548,27 +550,23 @@ def has_runnable_deferred_reviews(root, config=None):
         config, context_for = _deferred_review_environment(root, config)
         state = lambda job, publish: auto_resume_state(root, config, job, publish)
         with pipeline.open_pipeline(root, readonly=True) as store:
-            return store.has_legacy_deferred_reviews() or (_verify_enabled(config) and (
-                _runnable_recheck_plan(root, config, store)
+            pending = store.has_legacy_deferred_reviews() or (_verify_enabled(config) and (
+                store.has_recheck_plan_work()
                 or any(store.environment_review_payloads(context_for, exclude_offered=True))
                 or any(store.auto_deferred_reviews(context_for, state, exclude_offered=True))))
+            return pending and _review_policy_known_for_route(root, config)
     except (OSError, ValueError, KeyError, RuntimeError, sqlite3.Error):
         return None
 
 
-def _runnable_recheck_plan(root, config, store):
-    if not store.has_recheck_plan_work():
-        return False
-    current = json.loads(store.meta_get(VERIFY_RETRO_PLAN_KEY) or '{}')
-    if current.get('state') == 'published':
-        return True
+def _review_policy_known_for_route(root, config):
     from memvane.journal import api as journal
+    from memvane.wiki.verify.wiki_verify_worker import review_policy_known
 
     root = Path(root).resolve()
     decision = journal.select_route(str(root), action='compile', linked=False)
-    selected_route = (decision, None) if decision.get('state') == 'candidate' else None
-    skip = _skip_paths_of(root, config, selected_route)
-    return not (isinstance(skip, dict) and skip['ignoreCase'] is None)
+    selected_paths = decision['recallSettings']['skipPaths'] if decision.get('state') == 'candidate' else None
+    return review_policy_known(root, selected_paths, config=config)
 
 
 def remember_deferred_review_offer(root):
@@ -579,7 +577,7 @@ def remember_deferred_review_offer(root):
             if not store.queued_jobs('verify', states=('deferred',)):
                 return
         config, context_for = _deferred_review_environment(root, None)
-        if _verify_enabled(config):
+        if _verify_enabled(config) and _review_policy_known_for_route(root, config):
             with pipeline.open_pipeline(root) as store:
                 # Recording the offer suppresses a second sync wake. The selected pass
                 # keeps matching deferred reviews pending until verify can resume them.
@@ -587,7 +585,7 @@ def remember_deferred_review_offer(root):
                 # Rule 3: the real owner takes the offer only in its own environment.
                 store.resume_auto_reviews(context_for, lambda job, publish: auto_resume_state(
                     root, config, job, publish), offer_only=True)
-    except (OSError, ValueError, sqlite3.Error):
+    except (OSError, ValueError, KeyError, RuntimeError, sqlite3.Error):
         # Rule 3: a stored offer is only a hint to avoid asking twice.
         pass
 
@@ -605,6 +603,8 @@ def reload_unreviewed(root: Path, config: dict) -> dict | None:
         with pipeline.open_pipeline(root) as store:
             blocked = store.recover_card_intents(root, _wiki_dir(root, config))['blockedTargets']
     payloads, counts = reload_payloads(root, config, blocked_targets=blocked)
+    if counts.get('sourcePolicyUnavailable'):
+        return None
     return {**counts, **pipeline.reload_reviews(root, payloads)}
 
 
@@ -765,11 +765,11 @@ def prepare_plan(root, config, store, selected_route, blocked):
 
     root = Path(root).resolve()
     current = json.loads(store.meta_get(VERIFY_RETRO_PLAN_KEY) or '{}')
+    skip = _skip_paths_of(root, config, selected_route)
+    if isinstance(skip, dict) and skip['ignoreCase'] is None:
+        # Leave unpublished inventories and published members for a natural pass.
+        return None
     if current.get('state') != 'published':
-        skip = _skip_paths_of(root, config, selected_route)
-        if isinstance(skip, dict) and skip['ignoreCase'] is None:
-            # No runnable plan work until a later pass can observe the policy.
-            return False
         plan_id = current.get('planId') or uuid.uuid4().hex
         if current.get('state') == 'rechecking':
             proposals, excluded = current['proposals'], Counter(current['excluded'])

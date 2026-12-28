@@ -280,7 +280,9 @@ class DecisionLedgerMixin:
             self._conn.execute('BEGIN')
             queued = {kind: self.queued_jobs(kind, states=('queued', 'claimed')) for kind in ('source', 'verify')}
             limits = self.provider_limits()
-            if engine_context is not None:
+            if verify_engines is None:
+                queued['verify'] = []
+            elif engine_context is not None:
                 queued['verify'].extend({'payload': job} for job in self.environment_review_payloads(engine_context))
         transport_sources = set()
         queued_refreshes = self._duplicate_probe_refresh_ids(queued['source'], limits)

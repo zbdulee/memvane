@@ -1643,9 +1643,11 @@ def _has_resumable_publish_held(root: Path, tables: dict, *, skip_paths=None) ->
             return False
         index = verify.verify_outcome_index(root)
         targets = [t for t, row in (index.get('verdicts') or {}).items() if _is_publish_held_suppression(row)]
+        if not targets or not verify.review_policy_known(root, skip_paths, config=config):
+            return False
         rules = skip_paths if skip_paths is not None else settings.SkipPaths.for_generation(config)
         skips = settings.SkipPaths.policy(root, rules, physical=True)
-        return bool(targets) and any(_publish_held_card_resumable(root, wiki_card.allow_roots_of(config), skips, index, t) for t in targets)
+        return any(_publish_held_card_resumable(root, wiki_card.allow_roots_of(config), skips, index, t) for t in targets)
     except Exception:  # noqa: BLE001 - fail-open hint; sync completion stays unaffected
         return False
 
@@ -1668,7 +1670,6 @@ def _has_open_wiki_work(root: Path, *, skip_paths=None) -> bool:
         return True
     tables = summary.get('tables') or {}
     open_checks = (('compileJobs', ('queued', 'claimed', 'deferred')),
-                   ('verifyJobs', ('queued', 'claimed')),
                    ('refreshEvents', ('pending',)), ('dedupPairs', ('queued', 'claimed')))
     if any(any(((tables.get(t) or {}).get('byState') or {}).get(s, 0) > 0 for s in states)
            for t, states in open_checks):
@@ -1676,7 +1677,10 @@ def _has_open_wiki_work(root: Path, *, skip_paths=None) -> bool:
     # R15-C3: discard recovery wakes compile even when all job queues are empty.
     if ((tables.get('suppressions') or {}).get('byKind') or {}).get('discard_intent', 0) > 0:
         return True
-    return ((bool(((tables.get('verifyJobs') or {}).get('byState') or {}).get('deferred', 0)) or summary.get('recheckPending'))
+    reviews = (tables.get('verifyJobs') or {}).get('byState') or {}
+    if (reviews.get('queued') or reviews.get('claimed')) and verify.review_policy_known(root, skip_paths):
+        return True
+    return ((bool(reviews.get('deferred')) or summary.get('recheckPending'))
             and verify.has_runnable_deferred_reviews(root) is not False) or _has_resumable_publish_held(root, tables, skip_paths=skip_paths)
 
 
