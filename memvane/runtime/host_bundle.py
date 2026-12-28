@@ -535,7 +535,7 @@ def background_installed():
     if same and 0 < cache['until'] - now <= 3900 and (not shared or _valid_root(cache['root'])):
         return cache['root']
     row, local = host_inventory.lookup(stamp, _valid_root, _list_background) if shared else (None, True)
-    if local:
+    if local and row is None:
         row = _list_background(1 + (cache.get('failures', 0) if same else 0))
     if row is None:
         cache.update(root=None, until=0, absentSince=None)

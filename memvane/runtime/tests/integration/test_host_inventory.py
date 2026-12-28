@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import runpy
 import shutil
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -207,3 +208,34 @@ class Inventory(FixtureCase):
         self.assertIsNone(bundle.take_listing_failure())
         with patch.object(runtime_work.WakeQueue, 'connect', side_effect=AssertionError('unexpected queue')):
             host.fast_installed()
+
+    def test_only_lock_errors_defer_a_local_listing(self):
+        from memvane.runtime import host_inventory
+        locked = host_inventory._locked
+        for reason in ('database is locked', 'database table is locked: wakes', 'database is busy',
+                       'database or disk is full', 'attempt to write a readonly database',
+                       'disk I/O error', 'unable to open database file'):
+            busy = 'locked' in reason or 'busy' in reason
+            stages = ('reserve', 'store', 'report') if reason in ('database is locked', 'disk I/O error') else ('reserve',)
+            for stage in stages:
+                with self.subTest(reason=reason, stage=stage), patch('time.time', return_value=10000):
+                    self.cache.unlink(missing_ok=True)
+                    host._BACKGROUND_INVENTORY.clear()
+                    error = sqlite3.OperationalError(reason)
+                    before = self.calls()
+                    if stage == 'report':
+                        host.background_installed()
+                        with patch.object(host_inventory, '_locked', side_effect=error):
+                            self.assertIsNone(host_inventory.take_failure())
+                        self.assertEqual(host_inventory.take_failure()['reason'], 'host_listing_failed')
+                        self.assertEqual(self.calls() - before, 1)
+                        continue
+                    effects = [locked(), error] if stage == 'store' else [error]
+                    with patch.object(host_inventory, '_locked', side_effect=effects):
+                        host.background_installed()
+                    wait = busy and stage == 'reserve'
+                    self.assertEqual(self.calls() - before, 0 if wait else 1)
+                    if not wait:
+                        with patch.object(host_inventory, '_locked', side_effect=AssertionError('lost local backoff')):
+                            host.background_installed()
+                        self.assertEqual(self.calls() - before, 1)

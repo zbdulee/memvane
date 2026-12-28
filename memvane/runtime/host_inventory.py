@@ -80,11 +80,21 @@ def _reserve(key, valid_root):
         return row, True
 
 
+def _contended(error):
+    code = getattr(error, 'sqlite_errorcode', None)
+    if code is not None:
+        return (code & 0xff) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+    # Python 3.9 exposes only the message. Table/schema locks can name the object.
+    return str(error).partition(':')[0] in (
+        'database is locked', 'database is busy', 'database table is locked', 'database schema is locked')
+
+
 def lookup(key, valid_root, listing):
+    """Return the answer, if any, and whether to keep backoff in this process."""
     try:
         start, owner = _reserve(key, valid_root)
-    except sqlite3.OperationalError:
-        return None, False  # Contention is not permission for a second listing.
+    except sqlite3.OperationalError as exc:
+        return None, not _contended(exc)
     except (OSError, ValueError, sqlite3.Error):
         return None, True  # No shared storage. Keep the process-local backoff.
     if not owner:
@@ -96,7 +106,7 @@ def lookup(key, valid_root, listing):
                 rows[key] = result
                 atomic_json(path, rows)
     except (OSError, ValueError, sqlite3.Error):
-        pass  # A lost result leaves the start marker to expire.
+        return result, True  # Do not list twice. Other processes wait for the reservation to expire.
     return result, False
 
 
