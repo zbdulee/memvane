@@ -262,6 +262,7 @@ class Deadline(ArenaCase):
     def test_an_expiry_inside_cover_reaches_the_caller_and_is_not_read_as_no_arena(self):
         sets, seen = self.sets(), self.read_sets()
         stats = {'vectorLoadMs': 0.0, 'vectorScanMs': 0.0, 'vectorDotMs': 0.0, 'vectorRows': 0}
+        stats['vectorCache'] = 'ok'  # An earlier attempt used the same stats.
         with self.assertRaises(Expired):
             scan.score_sets(self.directory, sets, queries=((1.0, 0.0),), native=Native(3), deadline=1.0,
                             stats=stats, clock=lambda: 0.0, open_arena=arena.opened, **SPEC)

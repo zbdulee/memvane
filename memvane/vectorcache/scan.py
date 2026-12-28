@@ -90,7 +90,9 @@ def score_sets(directory, sets, *, profile_id, recipe_id, dimension, store_incar
         if getattr(exc, 'reason', None) == 'vector_deadline_exceeded':
             stats['vectorSource'] = 'arena'
             # A deadline in cover leaves the arena's coverage state unknown.
-            if missing is not None:
+            if missing is None:
+                stats.pop('vectorCache', None)
+            else:
                 stats['vectorCache'] = 'inconsistent' if wrong else 'building' if missing else 'ok'
             raise
         return {}, {}, list(sets), 'absent'
