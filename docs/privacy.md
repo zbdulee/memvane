@@ -28,9 +28,16 @@ wiki candidates. Depending on the configured host CLI and its account settings,
 that CLI may send the content to its provider. Review the host provider's
 privacy policy before onboarding a project that holds sensitive material.
 
-The built-in adapters run in an isolated temporary working directory with their
-tools disabled. This limits filesystem access by the nested host CLI, but it
-does not change the host provider's data policy.
+The built-in adapters run in an isolated temporary working directory with the
+nested CLI's tools turned off: Claude Code and Hermes get an empty tool list,
+and Codex gets overrides that turn off its shell, apps, plugins, browser,
+computer use, image, memory, web search and code execution tools. Codex has no
+switch for an empty tool list: some models still list agent spawning and
+`apply_patch`. A spawned agent gets the same settings. The read-only sandbox
+stops `apply_patch` from writing, but where the model can call it directly its
+error still shows whether a guessed line is in a file. These settings limit
+filesystem access by the nested host CLI and do not change the host provider's
+data policy.
 
 ## Learning labels
 

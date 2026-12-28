@@ -5,9 +5,21 @@ import sys
 from memvane.wiki.engines.extractors import lib
 from memvane.wiki.engines.types import DEFAULT_MODELS
 
+# A wiki call reads untrusted source text, and `-s read-only` still allows reading any file, so the
+# nested Codex gets no tool. `code_mode_host` matters for models that call tools from a script: without
+# it `apply_patch` still checks lines against any file. The learning teacher keeps its own list.
+_TOOL_FEATURES = ('plugins', 'apps', 'browser_use', 'in_app_browser', 'computer_use', 'shell_tool',
+                  'multi_agent', 'multi_agent_v2', 'view_image', 'image_generation', 'code_mode_host',
+                  'memories', 'goals')
+TOOL_OVERRIDES = ('approval_policy="never"', 'web_search="disabled"',
+                  *(f"features.{name}=false" for name in _TOOL_FEATURES))
+
+
 def build_command(b, p, effort=None, *, model=DEFAULT_MODELS["codex"]):
     args = [b, "exec", "-s", "read-only", "--skip-git-repo-check",
             "--ephemeral", "--ignore-user-config", "--ignore-rules", "--model", model]
+    for override in TOOL_OVERRIDES:
+        args += ["-c", override]
     if effort:
         args += ["-c", f"model_reasoning_effort={effort}"]
     return args + [p]
