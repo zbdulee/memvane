@@ -319,7 +319,7 @@ def _settle_lifecycle_result(project, bound, request, result, deadline) -> dict:
     if result.get('dedupEligible'):
         _review_existing_cards(project, bound, request or {'trigger': 'session_start'}, result, deadline)
     if request is not None:
-        # Keep the claim recoverable until the first sweep has committed its marker.
+        # Hold the claim through judging and recording any vector continuation.
         workspace.claim_lifecycle(project, **({'release': request} if incomplete else {'ack': request}))
     if incomplete:
         return _empty_lc(

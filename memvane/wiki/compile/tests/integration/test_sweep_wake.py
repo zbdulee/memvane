@@ -39,6 +39,7 @@ class SweepWake(FixtureCase):
         self.mock(workspace, 'recheck')
         self.mock(service, 'recheck')
         self.mock(workspace, 'request_sync')
+        self.real_request = workspace.request_lifecycle
         self.census = self.mock(workspace, 'request_lifecycle')
         self.child = self.mock(lifecycle, 'run_lifecycle', return_value={'dedupEligible': True})
         self.wake = self.mock(runtime, 'request', return_value={'status': 'queued'})
@@ -349,3 +350,25 @@ class SweepWake(FixtureCase):
             self.assertEqual(workspace.claim_lifecycle(self.root, state=True), 'pending')
             self.assertEqual([self.step(), self.step()], [30, 0])
         self.assertEqual(self.paid.call_count, 1)
+
+    def test_expired_claim_keeps_vector_request_before_ack(self):
+        from memvane.wiki.dedup import api as dedup
+        self.census.side_effect = self.real_request
+        self.child.side_effect = [{'dedupEligible': True, 'dedupScanPending': True}, {}]
+        now = time.time_ns()
+
+        def review(*args, **kwargs):
+            nonlocal now
+            now += 700 * 10**9
+            return 0
+
+        with patch('time.time_ns', side_effect=lambda: now), patch.object(dedup, 'review', side_effect=review):
+            self.real_request(self.bound[0], 'session_start')
+            self.assertEqual(self.step(), 30)
+            self.assertEqual(workspace.claim_lifecycle(self.root, state=True), 'none')
+            now += 60 * 10**9
+            self.assertEqual(workspace.claim_lifecycle(self.root, state=True), 'pending')
+            self.step()
+            self.assertEqual(self.child.call_count, 2)
+            self.assertEqual(workspace.claim_lifecycle(self.root, state=True), 'none')
+        self.paid.assert_not_called()

@@ -82,6 +82,10 @@ def record(root, trigger: str, *, delay=0) -> str:
     current = _stamp(req_state)
     acked = _stamp(served)
     inflight = _active_inflight(served, acked, now_ns)
+    # A delayed continuation is recorded before its predecessor's ACK. Sleep
+    # can expire the claim, but the ACK will still cover that exact revision.
+    if delay and isinstance(served.get("inFlight"), dict):
+        inflight = served["inFlight"]
     covered = max(acked, _stamp(inflight) if inflight is not None else 0)
     if current > covered:
         if not delay and _not_before(req_state) > now_ns:
