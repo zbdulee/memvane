@@ -55,10 +55,9 @@ captured input hash, reviewer ID and reference. `build-manifest` pins reviewed
 pair labels, revisions and train/calibration/validation/evaluation family splits.
 The local selection queue also requires an intact reviewed selection, every
 candidate reviewed, complete captured input text, a complete returned pool for
-v2/v3 samples, and current revision hashes. Deletion revokes dependent manifests
-and removes local labels and request-linked teacher ledger entries; aggregate
-project budget counters remain to prevent deleted calls from reopening spend.
-Deletion does not unlearn weights.
+v2/v3 samples, and current revision hashes. Dataset readers reject revoked
+manifests and tombstoned cases. Aggregate teacher budget counters continue to
+count calls for cases that have a tombstone.
 
 The teacher-facing capture stores at most 2,000 prompt characters and 600
 characters per candidate. For an eligible wiki card, those 600 characters are
