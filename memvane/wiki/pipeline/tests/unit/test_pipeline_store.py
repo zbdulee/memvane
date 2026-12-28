@@ -123,6 +123,16 @@ class DecisionLedgerTests(FixtureCase):
             self.assertEqual([p['pairKey'] for p in store.dedup_pairs()],
                              listed + [store.dedup_pair_key('a.md', 'b.md')])
 
+    def test_requeue_replaces_damaged_json_on_a_done_pair(self):
+        with pipeline.open_pipeline(self.project.root) as store:
+            self.assertTrue(store.enqueue_dedup_pair('a.md', 'b.md', 0.95))
+            key = store.dedup_pair_key('a.md', 'b.md')
+            self.assertTrue(store.set_dedup_pair_state(key, 'done'))
+            store._conn.execute("UPDATE dedup_pairs SET payload_json = '{' WHERE pair_key = ?", (key,))
+            payload = {'source': 'scan'}
+            self.assertTrue(store.enqueue_dedup_pair('b.md', 'a.md', 0.92, payload))
+            self.assertEqual(store.dedup_pairs()[0]['payload'], payload)
+
     def test_requeued_pair_keeps_the_unfinished_attempt(self):
         with pipeline.open_pipeline(self.project.root) as store:
             store.enqueue_dedup_pair('a.md', 'b.md', 0.95)
