@@ -1587,7 +1587,7 @@ print(work.key)
             return None
 
         self.writer = broken
-        start = time.time()
+        start = float(int(time.time()) + 1)  # Whole seconds: the added waits compare exactly.
         source_id = None
         for index, seconds in enumerate((0, 30, 150), 1):
             with patch.object(time, 'time', return_value=start + seconds):
