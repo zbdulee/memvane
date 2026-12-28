@@ -4,7 +4,8 @@ The owed obligations are durable: an open apply journal, an open job's ``retry_a
 queued or trained job is due at once unless it holds a revocation), a trainer-failure
 block's rearm a day after its ``updated_at``, and the scan due in ``nextCheckAtEpoch``. Open
 work is the scan's own outstanding obligation: while a journal or job is open its due wins, and
-the scan due (a hint the pass that opened the work left) counts only beside a rearm.
+the scan due (a hint the pass that opened the work left) counts only beside a rearm or open work
+that waits for a renewal (``_hides``).
 
 * The runtime wake queue holds no future due of the Selector: a wake is a run-now request. The
   periodic check (``global_selector_recovery.reconcile_wake``, each timer tick) offers one only
