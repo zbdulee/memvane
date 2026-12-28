@@ -1,6 +1,5 @@
 """Durable attempts around a fake extractor, with a real pair ledger and injected clock."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
 import json
 from pathlib import Path
 import signal
@@ -95,9 +94,8 @@ class Attempts(FixtureCase):
     def test_extraction_holds_neither_lock_nor_ledger_writer(self):
         def acquire():
             with workspace.card_write_lock(self.root, blocking=False), workspace.mutation_lock(self.root, blocking=False):
-                with closing(sqlite3.connect(pipeline.pipeline_db_path(self.root), timeout=0)) as db:
-                    db.execute('BEGIN IMMEDIATE')
-                    db.rollback()
+                with pipeline.open_pipeline(self.root, timeout_ms=0) as store, store._write_tx():
+                    pass
 
         def extract(*args):
             # The wiki mutation lock is reentrant on the calling thread.
