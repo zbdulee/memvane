@@ -5,9 +5,10 @@ from pathlib import Path
 import struct
 import tempfile
 import unittest
+from unittest import mock
 import zlib
 
-from memvane.vectorcache import arena
+from memvane.vectorcache import arena, scan
 
 SPEC = dict(profile_id='p' * 8, recipe_id='r' * 8, dimension=2, store_incarnation='i' * 32)
 NONCE = 'ab' * 16
@@ -209,3 +210,60 @@ class Reader(ArenaCase):
         self.assertIsNone(found._mapped)
         with arena.opened(None, **SPEC) as found:
             self.assertIsNone(found)
+
+
+class Expired(ValueError):
+    reason = 'vector_deadline_exceeded'
+
+
+class Native:
+    """A kernel deadline check that refuses after ``sets`` sets; it must never be asked to scan."""
+
+    def __init__(self, sets):
+        self.left = sets
+
+    def check(self, deadline):
+        if not self.left:
+            raise Expired()
+        self.left -= 1
+
+    def scores(self, *_args):
+        raise AssertionError('scanned after the deadline')
+
+
+class Deadline(ArenaCase):
+    def read_sets(self):
+        """The first rows of the sets whose arena bytes are read from here on."""
+        seen, real = [], arena.Arena.span
+
+        def span(found, first, count):
+            seen.append(first)
+            return real(found, first, count)
+        patch = mock.patch.object(arena.Arena, 'span', span)
+        patch.start()
+        self.addCleanup(patch.stop)
+        return seen
+
+    def sets(self):
+        self.build([(sha(n), sha(100 + n), rows((1, n))) for n in range(5)])
+        return {sha(n): (1, sha(100 + n)) for n in range(5)}
+
+    def test_cover_stops_reading_sets_at_the_deadline(self):
+        sets, seen = self.sets(), self.read_sets()
+        for left, expected in ((0, []), (2, [0, 1])):
+            del seen[:]
+            with self.assertRaises(Expired):
+                self.open().cover(sets, deadline=1.0, check=Native(left).check)
+            self.assertEqual(seen, expected)
+        del seen[:]
+        self.assertEqual(len(self.open().cover(sets)[0]), 5)
+        self.assertEqual(seen, [0, 1, 2, 3, 4])
+
+    def test_an_expiry_inside_cover_reaches_the_caller_and_is_not_read_as_no_arena(self):
+        sets, seen = self.sets(), self.read_sets()
+        stats = {'vectorLoadMs': 0.0, 'vectorScanMs': 0.0, 'vectorDotMs': 0.0, 'vectorRows': 0}
+        with self.assertRaises(Expired):
+            scan.score_sets(self.directory, sets, queries=((1.0, 0.0),), native=Native(3), deadline=1.0,
+                            stats=stats, clock=lambda: 0.0, open_arena=arena.opened, **SPEC)
+        self.assertEqual(seen, [0, 1, 2])
+        self.assertEqual((stats['vectorSource'], stats['vectorRows']), ('arena', 0))
