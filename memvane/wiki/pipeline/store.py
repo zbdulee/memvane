@@ -29,7 +29,6 @@ from memvane.wiki.pipeline.types import (
     DB_NAME,
     PIPELINE_APP_ID,
     PIPELINE_USER_VERSION,
-    SOURCE_ENQUEUED_NS,
     SUMMARY_GROUPS,
     WORKER_BUSY_TIMEOUT_MS,
     PipelineError,
@@ -372,80 +371,6 @@ class PipelineStore(ImageHistoryMixin, SourceResultsMixin, DecisionLedgerMixin, 
                 )
             return cur.rowcount
 
-    def enqueue_compile_job(self, job_id: str, source_collection: str, source_path: str,
-                            trigger: str, engine: str, payload: dict, *,
-                            replace_queued: bool = True) -> dict:
-        now = time.time_ns()
-        encoded = _dumps({**payload, SOURCE_ENQUEUED_NS: now})
-        with self._write_tx() as cur:
-            if replace_queued:
-                cur.execute(
-                    "DELETE FROM compile_jobs WHERE state = 'queued' AND source_collection = ? AND source_path = ?",
-                    (source_collection, source_path),
-                )
-            cur.execute(
-                'INSERT INTO compile_jobs(job_id, source_collection, source_path, trigger, engine, '
-                'payload_json, state, created_ns, updated_ns) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                (job_id, source_collection, source_path, trigger, engine, encoded, 'queued', now, now),
-            )
-            row = cur.execute('SELECT * FROM compile_jobs WHERE job_id = ?', (job_id,)).fetchone()
-        return self._job_row(row)
-
-    def _job_row(self, row: sqlite3.Row) -> dict:
-        item = dict(row)
-        item['payload'] = _loads(item.pop('payload_json'), {})
-        return item
-
-    def claim_compile_jobs(self, limit: int, claim_pid: int, claim_token: str) -> list[dict]:
-        if limit <= 0:
-            return []
-        now = time.time_ns()
-        with self._write_tx() as cur:
-            rows = cur.execute(
-                "SELECT * FROM compile_jobs WHERE state = 'queued' ORDER BY created_ns, job_id LIMIT ?",
-                (int(limit),),
-            ).fetchall()
-            if not rows:
-                return []
-            ids = [row['job_id'] for row in rows]
-            marks = ','.join('?' for _ in ids)
-            cur.execute(
-                f"UPDATE compile_jobs SET state = 'claimed', claim_pid = ?, claim_token = ?, "
-                f'attempt_count = attempt_count + 1, updated_ns = ? WHERE job_id IN ({marks})',
-                (int(claim_pid), claim_token, now, *ids),
-            )
-            claimed = cur.execute(
-                f'SELECT * FROM compile_jobs WHERE job_id IN ({marks}) ORDER BY created_ns, job_id',
-                ids,
-            ).fetchall()
-        return [self._job_row(row) for row in claimed]
-
-    def complete_compile_job(self, job_id: str, claim_token: str, *, state: str = 'done') -> bool:
-        now = time.time_ns()
-        with self._write_tx() as cur:
-            cur.execute(
-                "UPDATE compile_jobs SET state = ?, claim_pid = NULL, claim_token = NULL, updated_ns = ? "
-                "WHERE job_id = ? AND state = 'claimed' AND claim_token = ?",
-                (state, now, job_id, claim_token),
-            )
-            return cur.rowcount > 0
-
-    def requeue_compile_jobs(self, job_ids: list[str] | tuple[str, ...], claim_token: str) -> int:
-        if not job_ids:
-            return 0
-        now = time.time_ns()
-        marks = ','.join('?' for _ in job_ids)
-        with self._write_tx() as cur:
-            cur.execute(
-                f"UPDATE compile_jobs SET state = 'queued', claim_pid = NULL, claim_token = NULL, "
-                f"updated_ns = ? WHERE job_id IN ({marks}) AND state = 'claimed' AND claim_token = ?",
-                (now, *job_ids, claim_token),
-            )
-            return cur.rowcount
-
-    def recover_dead_compile_claims(self, *, max_attempts: int = 3) -> dict:
-        return self._recover_dead_claims('compile_jobs', max_attempts=max_attempts)
-
     def _recover_dead_claims(self, table: str, *, max_attempts: int) -> dict:
         now = time.time_ns()
         requeued, deferred = 0, 0
@@ -467,9 +392,6 @@ class PipelineStore(ImageHistoryMixin, SourceResultsMixin, DecisionLedgerMixin, 
                 else:
                     requeued += 1
         return {'requeued': requeued, 'deferred': deferred}
-
-    def count_compile_jobs(self, *, state: str | None = None) -> int:
-        return self._count_jobs('compile_jobs', state=state)
 
     def _count_jobs(self, table: str, *, state: str | None) -> int:
         if state is None:
