@@ -446,9 +446,13 @@ cleanup/recovery. The general rules (sections 2–7) apply to every scenario.
 - **Owner:** install. **Hosts:** Claude Code, Codex.
 - **Preconditions:**
   - The candidate commit is frozen and the candidate checkout is clean.
-  - The host installs from a candidate source pinned to that commit: a pushed
-    pre-release ref, or a local marketplace clone checked out at the commit,
-    where the host supports one.
+  - The host installs from a candidate source pinned to that commit. Claude
+    Code: a pushed pre-release ref, or a local marketplace clone checked out at
+    the commit. Codex: the installed code is the tree that the `ref` of the
+    marketplace entry names, not the checked-out commit, and the install fails
+    while that ref does not exist. Use a QA copy of the marketplace, outside
+    the candidate checkout, whose entry's `ref` names a pushed pre-release ref
+    on the candidate commit.
 - **Steps:**
   1. Compute the candidate identity (section 5).
   2. Install or update through the host's marketplace flow.
@@ -1305,7 +1309,8 @@ Scenarios respect domain ownership. Two rules apply:
 | Documentation only (`docs/**`, `README.md`; not `skills/**` or `agents/**`) | Core smoke only |
 | Any path not listed | **All** scenarios |
 
-- **Deployed identity.** The marketplace entry is not pinned to a revision. After
+- **Deployed identity.** The Codex marketplace entry is pinned to the release
+  tag. The Claude marketplace entry is not pinned to a revision. After
   publishing, install from the **public** marketplace in a clean QA account.
   Run RQA-ID-00 and the core smoke. The deployed `artifactManifestSha256` must
   equal the QA'd hash. On a mismatch, the release is not announced. Retract or
