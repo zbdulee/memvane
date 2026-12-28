@@ -138,10 +138,12 @@ key가 같다는 것은 설치 기록 파일이 그대로라는 뜻이다. 아�
 - `_review_existing_cards`는 `dedupScanPending`일 때만 `request_lifecycle`을 부른다. 벡터 순회는 수명 주기 자식 안에서 돌기 때문이다.
 - 그 밖의 지연(어휘 순회 남음, 판정 대기, 재시도)은 `runtime.api.request('laya-compile', root, start=False, delay=min(delay, 10,800))`만 부른다. wake 종류는 그대로다.
 - `_run_service_lifecycle`은 요청이 없고 상태가 `none`일 때 `_has_pending_dedup` 또는 순회 표시가 있으면 검토만 돌린다. 이 회차는 표시가 켜져 있을 때만 `local_duplicate_pairs`를 넘긴다. 꺼져 있으면 `local_pairs=None`으로 대기 쌍의 판정만 한다. 표시는 기존 파일만 여는 `mode=rw`와 `PRAGMA query_only=ON`으로 읽는다. SQLite는 중단된 쓰기의 journal을 먼저 복구할 수 있다. 파일이 없거나 안전하지 않거나 읽지 못하면 거짓이다.
-- sync 게시가 다른 위키 작업을 찾지 못하면 `wiki/dedup` 공개 API가 같은 표시를 확인한다. sync(8)와 compile(9)이 하위 dedup(6)의 캐시 상태 접근을 공유한다. 평소 디렉터리와 고정된 파일 4개를 검사하고 기존 DB를 한 번 열어 state 기본 키 한 건을 조회한다. lock 대기는 없고 카드·FTS 순회는 없다. 중단 직후 SQLite 복구 비용은 journal 크기에 달렸다. 원장을 읽을 수 있고 표시가 있을 때만 검토 설정·선택 경로와 위키 디렉터리를 확인한다. 진행할 수 없으면 표시만으로 깨우지 않는다. 이 확인 자체는 sync를 예약하지 않는다.
-- 벡터 조사가 남으면 판정까지 마친 뒤 다음 요청을 먼저 기록하고 이전 요청을 ACK한다. 지연 요청을 기록할 때 처리 중인 revision은 600초를 넘어도 ACK 대상이다. 새 revision이 이미 있으면 그대로 둔다. ACK부터 하면 다음 기록 전 중단 때 마지막 요청을 잃는다.
+- sync 게시가 다른 위키 작업을 찾지 못하면 `wiki/dedup` 공개 API가 같은 표시를 확인한다. sync(8)와 compile(9)이 하위 dedup(6)의 캐시 상태 접근을 공유한다. 평소 디렉터리와 고정된 파일 4개를 검사하고 기존 DB를 한 번 열어 state 기본 키 한 건을 조회한다. lock 대기는 없고 카드·FTS 순회는 없다. 중단 직후 SQLite 복구 비용은 journal 크기에 달렸다. 원장을 읽을 수 있고 표시가 있을 때만 검토 설정·선택 경로와 위키 디렉터리를 확인한다. 검토가 꺼져 있거나 선택 경로가 없으면 표시만으로 깨우지 않는다. 읽기 전용 캐시(파일 0400 또는 디렉터리 0500)는 표시가 보이면 외부 sync마다 compile 한 번을 깨울 수 있다. 쓰기 실패만으로 다음 sync를 예약하지 않는다. 이 확인 자체는 sync를 예약하지 않는다.
+- 벡터 조사가 남으면 판정까지 마친 뒤 다음 요청을 먼저 기록하고 이전 요청을 ACK한다. 처리 중인 revision은 600초를 넘어도 ACK 대상이므로 일반 요청과 지연 요청 모두 그보다 높은 revision을 쓴다. 새 revision이 이미 있으면 그대로 둔다. ACK부터 하면 다음 기록 전 중단 때 마지막 요청을 잃는다.
 
 - `pair_missing`으로 쌍을 닫기 전에 양쪽의 `swept` 완료·해당 상대 기록을 무효화한다. 다른 상대의 기록은 유지한다. 캐시 변경을 먼저 커밋하므로 중단되어도 원장에 쌍이 남는다. 닫는 동작 자체는 순회를 시작하지 않는다.
+- 자동 검토의 부재 쌍은 원장에서 닫힌 뒤에만 sync를 요청한다. 일반 sync의 compile 제안은 예약된 지연을 당길 수 있다. 닫기 전에 잠금이나 원장 오류로 멈추면 이 쌍은 sync를 보내지 않는다. 실제 병합과 폐기 복구는 변경을 게시한 뒤 sync를 보낸다. 닫은 직후 sync 전 중단이나 제안 실패 때는 다음 자연 sync까지 색인 반영이 늦어진다.
+- 어휘 순회와 부재 쌍 무효화가 같은 회차에 실패해도 영구 캐시 오류는 한 번만 기록한다. 안전 검사나 스키마 검사에 걸린 캐시는 조회에 쓸 수 없지만 기존 행이 물리적으로 사라지지는 않는다. 안전하지 않은 파일을 수정하거나 삭제하지 않는다. 권한·링크·스키마만 복구하고 같은 내용으로 돌아오면 기존 완료 행이 비교를 막을 수 있다. 파생 캐시를 재생성하면 다음 어휘 순회가 모든 카드를 다시 확인한다. 벡터 전용 후보는 별도 순회 기록을 따른다.
 
 ### 순회가 다시 시작하는 때
 
@@ -240,11 +242,18 @@ key가 같다는 것은 설치 기록 파일이 그대로라는 뜻이다. 아�
 | 둘 다 끝, 변경 없음 | 할 일 없음 | 없음 | 0 |
 | 새 요청이 순회 도중 도착 | 새 조사 C회차, 순회는 되돌지 않음 | 요청의 wake | 0 |
 | 순회 도중 카드 변경·추가 | 그 카드만 다시 봄 | 이어지는 30초 wake | 새 증거의 J회 |
-| 대기 중 한 카드 부재, 같은 바이트로 복귀 | 두 경로를 다시 확인하고 대기·억제 증거가 없으면 쌍을 넣음 | 다음 순회 | 부재 중 0, 복귀 후 1, 같은 증거로 추가 0 |
+| 어휘 쌍 대기 중 한 카드 부재, 정상 캐시에서 같은 바이트로 복귀 | 두 경로를 다시 확인하고 대기·억제 증거가 없으면 쌍을 넣음 | 다음 순회 | 부재 중 0, 복귀 후 1, 같은 증거로 추가 0 |
+| 영구 사용 불가 캐시와 부재 쌍 | 회차당 로그 1건, 쌍 닫음 | 부재 쌍 1개면 compile 1, sync 1로 종료 | 0 |
+| 캐시 BUSY·LOCKED와 부재 쌍 | 대기 유지, sync 0 | 30초 이상 뒤 compile 1회 | 0 |
+| 부재 쌍 닫기 실패 | 대기 유지, 이 쌍의 sync 0 | 30초 이상 뒤 compile | 0 |
+| 부재 쌍 닫기 뒤 sync 전 중단 | 닫힌 채 유지 | 다음 자연 sync | 0 |
+| 읽기 전용 캐시에 순회 표시만 남음 | 진행 0 | 외부 sync마다 compile 최대 1, 자체 sync 0 | 0 |
 | 부재 쌍 무효화 전·후, 원장 닫기 전 중단 | 대기 쌍 유지, 무효화 재실행 가능 | 다음 compile | 부재 중 0 |
 | 캐시 갱신 중 SIGKILL, hot journal | SQLite가 직전 커밋까지 복구, 시작 표시 유지 | 다음 compile 또는 sync | 복구 0 |
 | 캐시 없음·심볼릭 링크·외부 파일 | 새 파일 생성·대상 변경 없음 | 표시로 깨우지 않음 | 0 |
 | 검토 꺼짐·선택 불가·위키 없음·원장 읽기 불가 | 표시 유지 | 표시로 깨우지 않음 | 0 |
+| 600초 초과, ACK 전에 세션·편집 요청 | 한 단계 높은 요청을 남기고 후속 요청은 합침 | 새 요청으로 조사 1회 | 추가 판정 0 |
+| 죽은 worker의 요청, 새 요청 없음 | 같은 revision을 다시 claim | ACK 뒤 종료 | 저장 판정 추가 0 |
 | 600초 초과, 벡터 재요청 기록 전 중단 | 기존 요청 미승인 | 다시 잡음 | 저장 판정 추가 0 |
 | 벡터 재요청 기록 뒤 ACK 전·후 중단 | 더 높은 revision 유지 | 지연 만료 후 조사 | 저장 판정 추가 0 |
 | 순회 도중 카드 삭제 | 행을 지움. 원장의 쌍은 `pair_missing`으로 닫힘 | 같음 | 0 |
@@ -315,6 +324,7 @@ key가 같다는 것은 설치 기록 파일이 그대로라는 뜻이다. 아�
 | `_run_service_lifecycle` | `_pre_worker_lifecycle`, `_run`, `_service_lifecycle` |
 | `sweep_state`의 `opened_directory`, `check_overlay`, `init_overlay_state`, `reset_overlay_state`, `overlay_value`, `set_overlay_value` | 공개 API를 거쳐 `overlay`, `refresh`, `matches`, `local_duplicate_pairs`. 표시 조회는 `sweep_pending`이 사용 |
 | `revisit_missing_pair` | `_review_existing_cards` → `dedup.review` → `run` → `drain_pairs` → `_finish_pair`에서 원장 닫기 전 호출. `recover_published_merges`는 게시 복구만 하므로 무효화 콜백 없이 닫음 |
+| `review_pair` → `resolve_entry` | 자동 부재 판정은 `_finish_pair`가 닫은 뒤 sync. 수동 해소와 병합은 잠금을 풀고 sync |
 | `review_context` | `run`, `recover_published_merges`, sync의 `runnable_sweep`(디렉터리 생성 안 함) |
 | `sweep_pending` | `_run_service_lifecycle`, sync의 `_after_sync` → `_wake_capacity_jobs` → `_has_open_wiki_work` → dedup API |
 | `record` | `lifecycle_requests.request` ← `workspace.request_lifecycle`. 지연 요청은 `_review_existing_cards`에서만 보냄 |
@@ -380,6 +390,9 @@ v1.1.18의 `runtime_work.WakeQueue.offer`, `wiki_compile_retrieval.local_duplica
 | `test_listing_timeout_is_reported_once_and_no_hook_reads_the_cache` | 120초 제한, 시간 초과 알림 1회, 빠른 조회의 큐 접근 0회 |
 | `test_one_event_records_a_failed_listing` | 공개 API가 실패 1건을 넘기는 wake 3개에서 `runtime.bundle` 1줄, 이유와 `failures`. 실제 파일에서 한 번만 가져오는 검사는 runtime 시험이 맡는다 |
 | `test_missing_pair_returns_with_identical_bytes` | 부재 시 판정 0, 같은 내용으로 복귀한 뒤 세 세션 합계 1 |
+| `test_unusable_overlay_closes_missing_pairs_once`, `test_locked_cache_or_failed_close_never_wakes_sync_before_retry` | 영구 오류 로그 1건, 경합·원장 닫기 실패 시 sync 0과 30초 재시도 |
+| `test_overlay_rebuild_after_missing_pair_revisits_identical_bytes` | 권한 복구만으로 판정 0, 재생성 뒤 1 |
+| `test_expired_claim_keeps_plain_request_once` | 조사·검토 중 700초 뒤 새 요청, wake 1, 추가 조사 1 |
 | `test_sigkill_during_refresh_recovers_hot_journal` | 자식 SIGKILL 뒤 실제 journal 복구, 200장 완료, 파일 부재·링크·외부 파일은 보존 |
 | `test_sync_recovers_a_lost_sweep_wake_only_while_runnable` | 잠금 실패 뒤 sync에서 제안 1, 선택 불가·원장 읽기 불가·완료 시 0 |
 | `test_expired_claim_keeps_vector_request_before_ack` | 700초 경과 후 지연 요청으로 두 번째 조사 실행 |
