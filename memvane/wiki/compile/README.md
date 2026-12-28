@@ -64,7 +64,7 @@
 
 백필 cohort와 `backfill_checkpoints`의 기록 형식을 유지한다. 1.1.4~1.1.6 워커가 남긴 답은 같은 writer 검사와 정산 경로로 처리하고, 구버전은 기존의 `settled`·`skipped`를 읽는다.
 
-중복 순회가 남았는지는 기존 `cards.sqlite`의 `dedup_cursor` 한 건으로 확인한다. 프로세스가 쓰는 중에 종료되면 SQLite가 첫 조회에서 journal을 복구할 수 있도록 `mode=rw`로 열고 `query_only`를 켠다. 경로와 파일 권한을 검사하고 없는 캐시는 만들지 않는다.
+중복 순회가 남았는지는 기존 `cards.sqlite`의 `dedup_cursor` 한 건으로 확인한다. 프로세스가 쓰는 중에 종료되면 SQLite가 첫 조회에서 journal을 복구할 수 있도록 `mode=rw`로 열고 `query_only`를 켠다. 경로와 파일 권한을 검사하고 없는 캐시는 만들지 않는다. 표시를 읽을 수 있지만 쓰지 못하면 외부 sync마다 compile을 한 번 깨울 수 있다. 순회와 부재 쌍 무효화는 영구 캐시 오류를 회차당 한 번 기록한다. 부재 쌍을 처리하다 잠금 경합이 생기면 sync를 보내지 않고 30초 이상 뒤 compile을 요청한다.
 
 ## 시험
 

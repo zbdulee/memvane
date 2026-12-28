@@ -212,9 +212,14 @@ def _finish_pair(root: Path, entry, result, bound, revisit=None) -> bool:
     if revisit and result['action'] == 'skipped' and not result.get('recorded'):
         revisit(root, bound, entry['pageA'], entry['pageB'])
     try:
-        return bool(pipeline.finish_dedup_pair(root, entry['pairKey']))
-    except (OSError, sqlite3.Error):
+        closed = pipeline.finish_dedup_pair(root, entry['pairKey'])
+    except (OSError, ValueError, sqlite3.Error):
         return False
+    # A plain sync offer can pull a delayed compile forward. Only a durable
+    # close may wake sync for a missing card that has not itself changed.
+    if closed and result.get('_syncAfterMutation'):
+        workspace.request_sync(root, bound)
+    return bool(closed)
 
 
 def drain_pairs(root, wiki, folder, bound, compile_cfg, rows, available, deadline, revisit):
@@ -391,7 +396,8 @@ def review_pair(root, wiki, folder, bound, compile_cfg, entry, available, deadli
     checkpoint = entry.get('_review') if isinstance(entry.get('_review'), dict) else None
     recovered_txns = _recover_keeper_publish_if_needed(root, wiki, checkpoint)
     if resolver.pair_missing(wiki, entry):
-        return 0, 0, resolver.resolve_entry(root, wiki, folder, entry, 'skip', None, laya_bound=bound)
+        return 0, 0, resolver.resolve_entry(root, wiki, folder, entry, 'skip', None, laya_bound=bound,
+                                            defer_sync=True)
     pair = (entry['pageA'], entry['pageB'])
     if _pair_has_prepared_discard(root, wiki, pair):
         scan.log('SKIP: duplicate pair deferred while discard_intent prepared')

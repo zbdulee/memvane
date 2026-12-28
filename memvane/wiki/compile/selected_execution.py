@@ -1,6 +1,7 @@
 """Selected wiki compile and retrieval execution."""
 from __future__ import annotations
 
+from functools import partial
 import json
 import os
 import sqlite3
@@ -383,15 +384,44 @@ def _service_lifecycle(project, bound):
     return state['ran'], state['unreviewed']
 
 
+def _overlay_contended(exc):
+    code = getattr(exc, 'sqlite_errorcode', None)
+    if code is not None:
+        return (code & 0xff) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+    # Python 3.9 exposes only SQLite's message, sometimes with a table name.
+    return isinstance(exc, sqlite3.OperationalError) and str(exc).partition(':')[0] in (
+        'database is locked', 'database table is locked', 'database schema is locked', 'database is busy')
+
+
 def _review_existing_cards(project, bound, request, result, deadline, *, scan=True):
     from memvane.wiki.dedup import api as dedup
     from memvane.wiki.compile.api import local_duplicate_pairs
     from memvane.wiki.compile.wiki_compile_retrieval import revisit_missing_pair
     from memvane.wiki.workspace import api as workspace
 
+    logged = False
+
+    def use_overlay(operation, *args):
+        nonlocal logged
+        try:
+            return operation(*args)
+        except (OSError, ValueError, TypeError, LookupError, OverflowError, RecursionError, sqlite3.Error) as exc:
+            if _overlay_contended(exc):
+                raise
+            recheck(bound)  # A changed selection is not a disposable cache failure.
+            if not logged:
+                dedup.log(f'SKIP: duplicate overlay ({type(exc).__name__})')
+                logged = True
+            return False
+
     try:
-        delay = dedup.review(str(project), deadline=deadline, local_pairs=local_duplicate_pairs if scan else None,
-                             revisit=revisit_missing_pair)
+        delay = dedup.review(str(project), deadline=deadline,
+                             local_pairs=partial(use_overlay, local_duplicate_pairs) if scan else None,
+                             revisit=partial(use_overlay, revisit_missing_pair))
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        dedup.log(f'DEFER: existing card review ({type(exc).__name__})')
+        delay = 30 if _has_pending_dedup(project) else 0
+    try:
         if result.get('dedupScanPending'):
             workspace.request_lifecycle(bound[0], request.get('trigger') or 'session_start', delay=max(delay, 30))
         elif delay:

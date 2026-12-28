@@ -441,3 +441,78 @@ with patch.object(workspace, 'recheck'), patch.object(overlay, 'refresh', spill)
             self.assertEqual(self.child.call_count, 2)
             self.assertEqual(workspace.claim_lifecycle(self.root, state=True), 'none')
         self.paid.assert_not_called()
+
+    def test_unusable_overlay_closes_missing_pairs_once(self):
+        from memvane.wiki.dedup import api as dedup
+        for failure in ('mode', 'link', 'directory', 'schema', 'scan'):
+            with self.subTest(failure=failure), patch.object(dedup, 'log') as log:
+                self.queue(2)
+                self.step_setup_cache()
+                (self.wiki / '0000.md').unlink()
+                backup = self.home / 'copy'
+                if failure == 'link':
+                    os.link(self.cache, backup)
+                elif failure == 'directory':
+                    self.cache.parent.chmod(0o755)
+                elif failure == 'schema':
+                    with closing(sqlite3.connect(self.cache)) as db:
+                        db.execute('PRAGMA user_version=2')
+                else:
+                    self.cache.chmod(0o644)
+                workspace.request_sync.reset_mock()
+                try:
+                    self.assertEqual(self.step(start=failure == 'scan'), 0)
+                    self.assertEqual(pipeline.dedup_queue(self.root), [])
+                    self.assertEqual(workspace.request_sync.call_count, 2)
+                    log.assert_called_once()
+                    self.paid.assert_not_called()
+                finally:
+                    self.cache.parent.chmod(0o700)
+                    backup.unlink(missing_ok=True)
+                    self.cache.unlink()
+                    for pair in pipeline.dedup_queue(self.root):
+                        pipeline.finish_dedup_pair(self.root, pair['pairKey'])
+
+    def step_setup_cache(self):
+        with overlay.overlay(self.root, self.bound):
+            pass
+
+    def test_locked_cache_or_failed_close_never_wakes_sync_before_retry(self):
+        self.queue()
+        self.step_setup_cache()
+        (self.wiki / '0001.md').unlink()
+        with closing(sqlite3.connect(self.cache)) as db:
+            db.execute('BEGIN IMMEDIATE')
+            self.assertEqual(self.step(), 30)
+            workspace.request_sync.assert_not_called()
+            db.rollback()
+        for obj, name, error in (
+                (overlay, 'revisit_missing_pair', sqlite3.OperationalError('database table is locked: swept')),
+                (overlay, 'revisit_missing_pair', sqlite3.OperationalError('database is busy')),
+                (pipeline, 'finish_dedup_pair', OSError('write failed')),
+                (pipeline, 'finish_dedup_pair', ValueError('ledger unavailable'))):
+            with self.subTest(error=error), patch.object(obj, name, side_effect=error):
+                self.assertEqual(self.step(), 30)
+                workspace.request_sync.assert_not_called()
+                self.assertEqual(len(pipeline.dedup_queue(self.root)), 1)
+        self.assertEqual(self.step(), 0)
+        workspace.request_sync.assert_called_once()
+        self.assertEqual(pipeline.dedup_queue(self.root), [])
+        self.paid.assert_not_called()
+
+    def test_overlay_rebuild_after_missing_pair_revisits_identical_bytes(self):
+        self.cards(2, BODY)
+        with patch.dict(os.environ, QMD_DEDUP_JUDGE='off'):
+            self.assertEqual([self.step(start=True), self.step()], [30, 0])
+        target = self.wiki / '0001.md'
+        target.unlink()
+        self.cache.chmod(0o644)
+        self.assertEqual(self.step(), 0)
+        self.assertEqual(pipeline.dedup_queue(self.root), [])
+        self.cache.chmod(0o600)
+        target.write_text(BODY)
+        self.assertEqual(self.step(start=True), 0)
+        self.paid.assert_not_called()
+        self.cache.unlink()
+        self.assertEqual([self.step(start=True), self.step()], [30, 0])
+        self.assertEqual(self.paid.call_count, 1)
