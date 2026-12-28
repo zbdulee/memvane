@@ -111,7 +111,7 @@ Claude·Codex의 command hook을 기준으로, 흐름마다 어느 프로세스�
 
 ## 4. 헷갈리기 쉬운 이름
 
-- **`memvane/learning/context_learning/resident.py` ≠ 상주 서비스**: 공유 상주 서비스는 `memvane/resident/resident_service.py`다. `context_learning/resident.py`의 90초 소켓 워커(`predict` → `_launch`)는 제품 호출자가 없는 레거시 경로다. 현재 추론 서비스는 `inference_service.py` `_ensure`로 공유 서비스를 확보하고 `resident_service.py`가 `serve_inference(..., hosted=True)`를 실행한다. `resident.py`에서는 wire·admission·footprint 도우미만 쓴다.
+- **Selector 추론 서비스**: `inference_service.py`의 `_ensure`가 공유 상주 서비스를 확보하고, `memvane/resident/resident_service.py`가 `serve_inference(..., hosted=True)`를 실행한다. `context_learning/resident.py`는 소켓 메시지, 추론 입장, 메모리 사용량 기록에 필요한 공용 함수를 제공한다.
 - **`memvane/wiki/pipeline/` ≠ 컴파일 실행 흐름**: `wiki/pipeline`은 `.memvane/compile/wiki-pipeline.sqlite3` SQLite 원장과 원자적 카드 교환 게시·복구 저장소(`PipelineStore`, `publish_card`)다. 실제 컴파일 흐름 오케스트레이션은 `memvane/wiki/compile/`(`selected_execution.py`, `wiki_compile_worker.py`, `wiki_compile.py`)에 있다.
 - **`memvane/learning/context_learning/shared.py`**: 공유 정책·DB 스키마·CLI(`main`)를 담는다. 역할별로 쪼개진 `shared_cases.py`·`shared_queue.py`·`shared_train.py`·`shared_run.py`·`shared_dispatch.py`의 이름도 그대로 재노출한다. 순수 학습 규칙은 `shared_train_rules.py`에 따로 있다.
 - **`claude_adapter.py`·`codex_adapter.py`가 두 곳에 존재**: `memvane/learning/context_learning/{claude,codex}_adapter.py`는 학습 Teacher CLI 호출·스트림 검사기다. `memvane/wiki/engines/extractors/{claude,codex}_adapter.py`는 위키 추출용 CLI 어댑터(`entry/run.py extractor-*`)다.
@@ -126,13 +126,13 @@ Claude·Codex의 command hook을 기준으로, 흐름마다 어느 프로세스�
 평탄한 폴더의 모든 Python 파일을 목적별로 묶었다(같은 디렉터리의 `locks/`는 macOS arm64 잠금 파일 폴더다).
 
 - **패키지·캡처·저장소·마이그레이션**: `__init__.py`, `contracts.py`, `store.py`, `learning_db.py`, `safe_source.py`, `compact_input.py`, `corpus.py`, `learning.py`, `seam.py`, `invariants.py`, `case_rotation.py`, `prompt_retirement.py`, `edit_git_migration.py`
-- **실시간 선택·추론 서비스**: `selection_port.py`, `selection_read.py`, `live_select.py`, `pairing.py`, `inference_client.py`, `inference_service.py`, `inference_score.py`, `inference_identity.py`, `inference_timing.py`, `idle_release.py`, `warm_lifecycle.py`, `adapter_binding.py`, `resident.py`(도우미·레거시 워커)
-- **공유 큐·워커 디스패치·상태 기계**: `shared.py`, `shared_cases.py`, `shared_queue.py`, `shared_run.py`, `shared_train.py`, `shared_train_rules.py`, `shared_dispatch.py`, `project_worker.py`, `worker_retry.py`, `learning_queue.py`, `evaluation_queue.py`, `learning_retry.py`, `jobs.py`, `schedule.py`, `state_model.py`
-- **Teacher·정답(Gold) 생성·격리**: `teacher.py`, `default_teacher.py`, `general_teacher.py`, `general_gold_ledger.py`, `teacher_hosts.py`, `teacher_isolation.py`, `teacher_consent.py`, `teacher_budget.py`, `teacher_model_tiers.py`, `teacher_state.py`, `teacher_stream.py`, `transport.py`, `egress_guard.py`, `capabilities.py`, `claude_adapter.py`, `codex_adapter.py`
-- **코호트·오프라인 데이터셋·검토 라벨·순차 평가**: `automatic_cohort.py`, `general_cohort.py`, `prequential.py`, `offline.py`, `dataset.py`, `raw.py`, `selection_gold.py`(로컬 검토자 선택 라벨 증명), `selection_queue.py`, `cycle_policy.py`, `pool.py`(shadow 후보 풀 확장 정책, 현재 제품 호출부 없음)
+- **실시간 선택·추론 서비스**: `selection_port.py`, `selection_read.py`, `live_select.py`, `pairing.py`, `inference_client.py`, `inference_service.py`, `inference_score.py`, `inference_identity.py`, `inference_timing.py`, `idle_release.py`, `warm_lifecycle.py`, `adapter_binding.py`, `resident.py`(추론 서비스 공용 도우미)
+- **공유 큐·워커 디스패치·상태 기계**: `shared.py`, `shared_cases.py`, `shared_queue.py`, `shared_run.py`, `shared_train.py`, `shared_train_rules.py`, `shared_dispatch.py`, `project_worker.py`, `worker_retry.py`, `learning_queue.py`, `evaluation_queue.py`, `jobs.py`, `schedule.py`, `state_model.py`
+- **Teacher·정답(Gold) 생성·격리**: `teacher.py`, `default_teacher.py`, `general_teacher.py`, `general_gold_ledger.py`, `teacher_hosts.py`, `teacher_isolation.py`, `teacher_consent.py`, `teacher_budget.py`, `teacher_model_tiers.py`, `teacher_state.py`, `teacher_stream.py`, `transport.py`, `egress_guard.py`, `claude_adapter.py`, `codex_adapter.py`
+- **코호트·오프라인 데이터셋·검토 라벨·순차 평가**: `automatic_cohort.py`, `general_cohort.py`, `prequential.py`, `offline.py`, `dataset.py`, `raw.py`, `selection_gold.py`(로컬 검토자 선택 라벨 증명), `selection_queue.py`, `cycle_policy.py`
 - **로컬 학습·스테이징·후보 적용·롤백**: `adapter.py`, `edit_segments.py`(`adapter.py segment`의 토큰 창 분할 도우미), `local_cycle.py`, `automatic_staging.py`, `training_cursor.py`, `training_source.py`, `training_watch.py`, `trainer_footprint.py`, `candidate_apply.py`, `candidate_close.py`, `candidate_rollback.py`, `manual_selection.py`
 - **전역 Selector(계정 단위)**: `global_selector.py`, `global_selector_apply.py`, `global_selector_diagnostics.py`, `global_selector_hint.py`, `global_selector_locks.py`, `global_selector_read.py`, `global_selector_recovery.py`, `global_selector_rules.py`, `global_selector_sweep.py`, `global_selector_wake.py`
-- **프로필·실행 승인·런타임·자원 보정**: `learning_profile.py`, `project_scope.py`, `runtime_authorization.py`, `runtime_installer.py`, `runtime_setup.py`, `selector_heal.py`, `host_inventory.py`, `host_self.py`, `calibration.py`, `bounded_calibration.py`
+- **프로필·실행 승인·런타임·자원 보정**: `learning_profile.py`, `project_scope.py`, `runtime_authorization.py`, `runtime_installer.py`, `runtime_setup.py`, `selector_heal.py`, `host_inventory.py`, `host_self.py`, `bounded_calibration.py`
 
 ## 6. 도메인 공통 용어집
 

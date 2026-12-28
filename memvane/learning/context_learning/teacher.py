@@ -46,8 +46,3 @@ def validate_response(raw, sample):
         raise ValueError('label_membership')
     # Provisional values only. No reviewer identity or approval is synthesized.
     return labels
-
-
-def require_tool_free_transport(*, verified_tool_catalog, context_isolated):
-    if verified_tool_catalog != [] or context_isolated is not True:
-        raise ValueError('tool_free_transport_not_verified')

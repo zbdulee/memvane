@@ -177,12 +177,6 @@ def selector_tokenizers(config: dict, project_root) -> list[tuple[str, str]]:
     return found
 
 
-def selector_tokenizer(config: dict, project_root) -> tuple[str, str] | None:
-    """The first usable selector tokenizer, or None."""
-    found = selector_tokenizers(config, project_root)
-    return found[0] if found else None
-
-
 def count_exact_detailed(texts: list[str], tokenizer: tuple[str, str] | None
                          ) -> tuple[list[int] | None, dict | None]:
     """``(counts, None)``, or ``(None, failure)`` with a fixed ``reason`` code.

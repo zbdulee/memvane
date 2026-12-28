@@ -107,29 +107,6 @@ class Checks(unittest.TestCase):
    self.assertTrue(self.c.demand())
    with self.assertRaises(ResourceDeferred):
     with self.c.training(self.policy,self.report):pass
- def test_pending_retry_backoff_drains_without_teacher_or_new_data(self):
-  import sqlite3
-  from contextlib import contextmanager
-  from unittest.mock import patch
-  from memvane.learning.context_learning.learning_queue import LearningQueue
-  from memvane.learning.context_learning.learning_retry import wait_pending
-  @contextmanager
-  def connect():
-   db=sqlite3.connect(self.root/'jobs.sqlite3')
-   try:
-    with db:yield db
-   finally:db.close()
-  q=LearningQueue(self.root,connect=connect)
-  rows=[('owner',str(i),str(i),json.dumps({'prompt':{'text':str(i)},'candidates':[{'candidate_id':'card','revision_sha256':str(i)}]}),json.dumps({'card':str(i)}),json.dumps({'selected_ids':[]}),'train','/owner','x','[]',None,0,'source') for i in range(2)]
-  job=q.plan(rows,approval='a',cohort='c',family='f',minimum=2,maximum=2)
-  q.defer(job['id'],'inference',now=100);clock=[100.0];calls=[]
-  def sleep(dt):clock[0]+=dt
-  def run():
-   calls.append('local-only');q.complete(job['id']);return {'status':'staged'}
-  with patch('memvane.learning.context_learning.learning_retry.LearningQueue',return_value=q):
-   result=wait_pending(self.root,run,clock=lambda:clock[0],wall=lambda:clock[0],sleep=sleep)
-   self.assertEqual(result['status'],'drained');self.assertEqual(calls,['local-only']);self.assertGreaterEqual(clock[0],130)
-   wait_pending(self.root,lambda:self.fail('unchanged data retrained'),clock=lambda:clock[0],wall=lambda:clock[0],sleep=sleep)
  def test_completed_output_recovers_without_trainer_call(self):
   from memvane.learning.context_learning.automatic_staging import _train_once
   request={'schema_version':1,'artifact_path':str(self.root/'candidate.artifact')}

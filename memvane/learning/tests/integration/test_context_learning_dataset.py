@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from memvane.learning.context_learning.contracts import CLASS_ORDER, digest, request
 from memvane.learning.context_learning.store import canonical, capture, database
-from memvane.learning.context_learning.offline import approve_review, build_manifest, delete_case, save_label
+from memvane.learning.context_learning.offline import approve_review, build_manifest, save_label
 from memvane.learning.context_learning.dataset import export_dataset, inspect_export, evaluate_predictions, read_private_json
 from memvane.learning.tests.support.dataset import ReviewedDataset
 
@@ -92,7 +92,11 @@ class Checks(ReviewedDataset, unittest.TestCase):
         self.assertEqual(sum(export['counts'].values()),5)
         with self.assertRaises(ValueError):export_dataset(self.state,'fixture-v1',stale)
         full=export_dataset(self.state,'fixture-v1',self.revisions);predictions=self.predictions(full)
-        delete_case(self.state,'r3')
+        # An installed bundle can already contain a revoked manifest.
+        with database(self.state) as db:
+            db.execute("INSERT INTO tombstones VALUES (?)", ('r3',))
+            db.execute("UPDATE manifests SET revoked=1 WHERE version_id=?", ('fixture-v1',))
+            db.execute("DELETE FROM manifest_cases WHERE request_id=?", ('r3',))
         for action in (lambda:inspect_export(self.state,'fixture-v1',self.revisions),
                 lambda:export_dataset(self.state,'fixture-v1',self.revisions),
                 lambda:evaluate_predictions(self.state,'fixture-v1',self.revisions,predictions)):

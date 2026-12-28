@@ -69,15 +69,6 @@ class Checks(unittest.TestCase):
    db.execute("INSERT INTO learning_evaluations VALUES ('old','deferred')")
   with self.assertRaisesRegex(ValueError,'evaluation_namespace_migration_required'):self.queue().pending()
   with self.connect() as db:self.assertEqual(db.execute('SELECT * FROM learning_evaluations').fetchall(),[('old','deferred')])
- def test_bounded_waiter_drains_quality_job_without_training_data(self):
-  from unittest.mock import patch
-  from memvane.learning.context_learning.learning_queue import LearningQueue
-  from memvane.learning.context_learning.learning_retry import wait_pending
-  q=self.queue();job=q.ensure('cycle','stage','validation');calls=[]
-  def evaluate():calls.append('quality-only');q.finish(job['id'],'completed');return {'status':'staged_evaluated'}
-  with patch('memvane.learning.context_learning.learning_retry.LearningQueue',return_value=LearningQueue(self.root,connect=self.connect)):
-   result=wait_pending(self.root,evaluate)
-  self.assertEqual(calls,['quality-only']);self.assertEqual(result['status'],'drained')
  def test_terminal_quality_job_ignores_stale_defer_and_finish(self):
   q=self.queue();job=q.ensure('cycle','stage','validation')
   with q.claim(job['id'],now=100) as fd:
@@ -103,7 +94,6 @@ class Checks(unittest.TestCase):
   self.assertEqual(reopened.get(job['id'])['status'],'waiting_quality')
  def test_queue_summary_is_read_only_scoped_and_exposes_retry_reason(self):
   from memvane.learning.context_learning.shared import _queue_summary
-  from memvane.learning.context_learning.learning_queue import LearningQueue
   own=self.queue();job=own.ensure('cycle','stage','validation');own.defer(job['id'],'memory_reserve',now=100)
   foreign=self.root/'foreign';foreign.mkdir(mode=0o700)
   other=EvaluationQueue(foreign,connect=self.connect)

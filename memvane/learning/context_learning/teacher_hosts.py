@@ -72,11 +72,6 @@ def child_environment(host, environ, *, effort=tiers.DEFAULT_EFFORT):
     return env
 
 
-def resolve_executable(host, env, project=None):
-    """The host CLI from safe PATH entries of the child env, or None."""
-    return _scan_path(host, env, project)[0]
-
-
 def _scan_path(host, env, project=None):
     """``(cli, refused)``: the first safe CLI, and whether one was refused for its folder or file."""
     root = Path(project).resolve() if project is not None else None

@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 from memvane.learning.context_learning.contracts import digest, request
 from memvane.learning.context_learning.store import capture, database, canonical
-from memvane.learning.context_learning.offline import save_provisional_batch, review_view, approve_review, delete_case, build_manifest
+from memvane.learning.context_learning.offline import save_provisional_batch, review_view, approve_review, build_manifest
 from memvane.learning.context_learning.jobs import JobLease, label_job, job_status
 from memvane.learning.context_learning.transport import run_teacher, label_request, _SERIAL
 from memvane.learning import context_learning_cli as cli
@@ -182,7 +182,7 @@ if mode=='nonzero':sys.exit(2)
         finally:_SERIAL.release()
         self.assertEqual(self.teacher(cancel=lambda:(_ for _ in ()).throw(RuntimeError(SECRET)))['reason'],'transport_internal_error')
 
-    def test_atomic_conflict_deletion_and_abstain(self):
+    def test_atomic_conflict_and_abstain(self):
         c=copy.deepcopy(self.sample['candidates'][0]);c['candidate_id']='other'
         sample=copy.deepcopy(self.sample);sample['candidates'].append(c)
         self.assertEqual(capture(sample,enabled=True,state_dir=self.state),'stored')
@@ -191,9 +191,6 @@ if mode=='nonzero':sys.exit(2)
         with database(self.state) as db:db.execute('INSERT INTO labels VALUES (?,?,?,NULL)',(sample['request_id'],'other',canonical(conflict)))
         with self.assertRaises(ValueError):save_provisional_batch(self.state,sample,labels)
         with database(self.state) as db:self.assertIsNone(db.execute('SELECT body FROM labels WHERE candidate_id=?',('synthetic',)).fetchone())
-        delete_case(self.state,sample['request_id'])
-        with self.assertRaises(ValueError):save_provisional_batch(self.state,sample,labels)
-        self.assertEqual(label_request(self.state,sample['request_id'],enabled=True,host='codex')['cli_invocations'],0)
         new=dict(self.sample,request_id='abstain')
         self.assertEqual(capture(new,enabled=True,state_dir=self.state),'stored')
         self.cli('codex','abstain')
@@ -265,32 +262,30 @@ if mode=='nonzero':sys.exit(2)
         path.unlink();os.link(target,path)
         self.assertEqual(label_job(self.state,'fixture',enabled=True,host='codex')['reason'],'unsafe_job_lock')
 
-    def test_cross_process_cancel_and_deletion(self):
+    def test_cross_process_cancel(self):
         capture(self.sample,enabled=True,state_dir=self.state)
         self.cli('codex','slow')
-        # The one process boundary: a second CLI process cancels or deletes a running job.
+        # The one process boundary: a second CLI process cancels a running job.
         args=['label-request','fixture','--host','codex','--enable-teacher','--optional-hooks-audited','--timeout','8']
         argv=[sys.executable,'-B','-m','memvane.learning.context_learning_cli','--state-dir',str(self.state),*args]
         fifo=self.root/'ready.fifo'
         os.mkfifo(fifo,0o600)
-        for deleted in (False,True):
-            ready_fd=os.open(fifo,os.O_RDONLY|os.O_NONBLOCK)
-            p=subprocess.Popen(argv,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,start_new_session=True,cwd=REPO)
-            try:
-                readable,_,_=select.select([ready_fd],[],[],8)
-                self.assertEqual(readable,[ready_fd], 'mock CLI did not receive the request')
-                self.assertEqual(os.read(ready_fd,64),b'ready')
-                self.assertEqual(job_status(self.state,'fixture')['status'],'running')
-                self.assertEqual(self.command(*args)['reason'],'job_busy')
-                if deleted:delete_case(self.state,'fixture')
-                else:self.assertEqual(self.command('cancel-job','fixture')['status'],'cancel_requested')
-                out,err=p.communicate(timeout=6)
-                self.assertNotIn(SECRET,out+err)
-                self.assertEqual(json.loads(out)['reason'],'cancelled')
-                with database(self.state) as db:self.assertEqual(db.execute('SELECT count(*) FROM labels').fetchone()[0],0)
-            finally:
-                os.close(ready_fd)
-                if p.poll() is None:
-                    os.killpg(p.pid,15);p.communicate(timeout=2)
+        ready_fd=os.open(fifo,os.O_RDONLY|os.O_NONBLOCK)
+        p=subprocess.Popen(argv,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,start_new_session=True,cwd=REPO)
+        try:
+            readable,_,_=select.select([ready_fd],[],[],8)
+            self.assertEqual(readable,[ready_fd], 'mock CLI did not receive the request')
+            self.assertEqual(os.read(ready_fd,64),b'ready')
+            self.assertEqual(job_status(self.state,'fixture')['status'],'running')
+            self.assertEqual(self.command(*args)['reason'],'job_busy')
+            self.assertEqual(self.command('cancel-job','fixture')['status'],'cancel_requested')
+            out,err=p.communicate(timeout=6)
+            self.assertNotIn(SECRET,out+err)
+            self.assertEqual(json.loads(out)['reason'],'cancelled')
+            with database(self.state) as db:self.assertEqual(db.execute('SELECT count(*) FROM labels').fetchone()[0],0)
+        finally:
+            os.close(ready_fd)
+            if p.poll() is None:
+                os.killpg(p.pid,15);p.communicate(timeout=2)
 
 if __name__=='__main__':unittest.main()

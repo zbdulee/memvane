@@ -578,11 +578,6 @@
       "layer": "adapter",
       "pinned": false
     },
-    "memvane/learning/context_learning/calibration.py": {
-      "context": "learning",
-      "layer": "adapter",
-      "pinned": false
-    },
     "memvane/learning/context_learning/candidate_apply.py": {
       "context": "learning",
       "layer": "adapter",
@@ -594,11 +589,6 @@
       "pinned": false
     },
     "memvane/learning/context_learning/manual_selection.py": {
-      "context": "learning",
-      "layer": "adapter",
-      "pinned": false
-    },
-    "memvane/learning/context_learning/capabilities.py": {
       "context": "learning",
       "layer": "adapter",
       "pinned": false
@@ -773,11 +763,6 @@
       "layer": "adapter",
       "pinned": false
     },
-    "memvane/learning/context_learning/learning_retry.py": {
-      "context": "learning",
-      "layer": "adapter",
-      "pinned": false
-    },
     "memvane/learning/context_learning/live_select.py": {
       "context": "learning",
       "layer": "adapter",
@@ -789,11 +774,6 @@
       "pinned": false
     },
     "memvane/learning/context_learning/offline.py": {
-      "context": "learning",
-      "layer": "adapter",
-      "pinned": false
-    },
-    "memvane/learning/context_learning/pool.py": {
       "context": "learning",
       "layer": "adapter",
       "pinned": false

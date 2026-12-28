@@ -669,7 +669,7 @@ generation and restores the pointer. Old generations are kept, never updated
 in place. Base-model cache reuse is read-only and requires verified hashes;
 mutable trained checkpoints belong to private per-project state. The proposed
 sources are Astral uv's managed Python distribution and `laya==0.3.20` from
-PyPI; `managed_install_plan()` records the proposed exact dependency pins.
+PyPI. The runtime lock pins the staged dependencies.
 Staging installs generations under
 `~/Library/Application Support/memvane/runtimes/laya/generations/`.
 The lock is `memvane/learning/context_learning/locks/laya-macos-arm64-py312.lock` (SHA-256

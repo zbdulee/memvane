@@ -1,5 +1,4 @@
-"""Reviewed labels, frozen manifests, family splits and deletion use synthetic state only."""
-import json
+"""Reviewed labels, frozen manifests, and family splits use synthetic state only."""
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -7,7 +6,7 @@ import unittest
 
 from memvane.learning.context_learning.contracts import request, digest, CLASS_ORDER, validate_label
 from memvane.learning.context_learning.store import capture
-from memvane.learning.context_learning.offline import save_label, build_manifest, load_manifest, delete_case
+from memvane.learning.context_learning.offline import save_label, build_manifest, load_manifest
 
 
 def _check(root):
@@ -58,24 +57,7 @@ def _check(root):
  save_label(root,l3,review=review(l3))
  a3=dict(a,r3=assignment('train','task3','doc3','family3'))
  assert build_manifest(root,'abstained',a3,dict(revisions,doc3=digest('gamma evidence')))['excluded']['abstained']==1
- assert delete_case(root,'r1')=='deleted' and delete_case(root,'r1')=='deleted'
- assert capture(s1,enabled=True,state_dir=root)=='deleted_case'
- bad(lambda:save_label(root,l1,review=review(l1)))
- bad(lambda:load_manifest(root,'v1'))
- bad(lambda:build_manifest(root,'v1',a,revisions))
- derived=build_manifest(root,'replay-v2',a,revisions,parent_id='v1')
- assert len(derived['cases'])==1 and derived['cases'][0]['case_hash']==digest(json.dumps(['r2','doc2'],ensure_ascii=False,sort_keys=True,separators=(',',':')))
- assert load_manifest(root,'replay-v2')==derived
  assert load_manifest(root,'stale')==stale
- assert delete_case(root,'r2')=='deleted'
- bad(lambda:load_manifest(root,'replay-v2'))
- assert build_manifest(root,'replay-v3',a,revisions,parent_id='replay-v2')['cases']==[]
- with sqlite3.connect(root/'learning.sqlite3') as db:
-  assert db.execute("select count(*) from samples where request_id='r1'").fetchone()[0]==0
-  assert db.execute("select count(*) from labels where request_id='r1'").fetchone()[0]==0
-  assert db.execute("select count(*) from manifest_cases where request_id='r1'").fetchone()[0]==0
-  assert db.execute("select count(*) from tombstones where request_id='r1'").fetchone()[0]==1
-  assert 'alpha evidence' not in db.execute("select body from manifests where version_id='v1'").fetchone()[0]
  # Same exact query or document content cannot cross splits under new IDs.
  for name in ('query-copy','content-copy'):
   isolated=root/name;isolated.mkdir(mode=0o700)
@@ -92,7 +74,7 @@ def _check(root):
 
 
 class OfflineDataset(unittest.TestCase):
-    def test_reviewed_labels_frozen_manifests_family_splits_and_deletion(self):
+    def test_reviewed_labels_frozen_manifests_family_splits(self):
         with tempfile.TemporaryDirectory(prefix='qmd-offline-') as name:
             _check(Path(name).resolve())
 

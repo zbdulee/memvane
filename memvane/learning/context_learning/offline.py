@@ -155,24 +155,6 @@ def load_manifest(state_dir, version_id):
         return json.loads(row[0])
 
 
-def delete_case(state_dir, request_id):
-    """Logical source deletion and manifest revocation; never claims weight unlearning."""
-    _text(request_id)
-    with database(state_dir) as db:
-        db.execute('INSERT OR IGNORE INTO tombstones VALUES (?)', (request_id,))
-        db.execute('UPDATE manifests SET revoked=1 WHERE version_id IN (SELECT version_id FROM manifest_cases WHERE request_id=?)', (request_id,))
-        db.execute('DELETE FROM manifest_cases WHERE request_id=?', (request_id,))
-        db.execute('DELETE FROM labels WHERE request_id=?', (request_id,))
-        db.execute('DELETE FROM compact_inputs WHERE request_id=?', (request_id,))
-        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='selection_gold'").fetchone():
-            db.execute('DELETE FROM selection_gold WHERE request_id=?', (request_id,))
-        for table in ('teacher_attempts', 'teacher_second_opinions', 'teacher_jobs'):
-            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
-                db.execute('DELETE FROM '+table+' WHERE request_id=?', (request_id,))
-        db.execute('DELETE FROM samples WHERE request_id=?', (request_id,))
-    return 'deleted'
-
-
 def review_view(state_dir, request_id, candidate_id):
     """Explicit private snapshot view; never fetches external/current documents."""
     with database(state_dir) as db:

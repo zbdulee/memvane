@@ -7,7 +7,6 @@ import tempfile
 from memvane.learning.context_learning.contracts import request, digest
 from memvane.learning.context_learning.store import capture, canonical
 from memvane.learning.context_learning.selection_gold import save_selection, load_selection
-from memvane.learning.context_learning.offline import delete_case
 from memvane.learning.context_learning.offline import save_label, build_manifest, review_digest, review_view
 from memvane.learning.context_learning.selection_queue import build_queue
 from memvane.learning.context_learning.compact_input import derive, MAX_COMPACT_BODY_BYTES
@@ -34,8 +33,6 @@ with tempfile.TemporaryDirectory() as tmp:
     assert save_selection(root, 'synthetic-1', ['a', 'b'], input_sha256=sha, reviewer_id='r', reference='source') == 'reviewed'
     assert load_selection(root, 'synthetic-1')['selection']['selected_ids'] == ['a', 'b']
     reject(lambda: save_selection(root, 'synthetic-1', [], input_sha256=sha, reviewer_id='r', reference='source'))
-    delete_case(root, 'synthetic-1')
-    reject(lambda: load_selection(root, 'synthetic-1'))
 
     # Frontmatter alone exceeds the legacy 600-char excerpt. The exact compact
     # body (including its end) must still be the model input.

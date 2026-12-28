@@ -15,7 +15,7 @@ from memvane.learning.context_learning.shared import _cadence, _db, _due_thresho
 from memvane.learning.context_learning.store import canonical, capture
 from memvane.learning.context_learning.seam import observe
 from memvane.learning.context_learning.safe_source import snapshot_beneath
-from memvane.learning.context_learning.offline import delete_case, save_label, review_digest
+from memvane.learning.context_learning.offline import save_label, review_digest
 from memvane.learning.context_learning.selection_gold import save_selection
 from memvane.learning.context_learning.adapter import EXPERIMENT_INPUT_VIEW
 from memvane.learning.context_learning.runtime_setup import learning_state_base
@@ -441,7 +441,8 @@ with tempfile.TemporaryDirectory(prefix="qmd-shared-", dir="/tmp") as name:
                           (completed["cycle_id"],)).fetchone()[0] == 2
     # Tombstoning that contaminated local capture removes it from later
     # observations without deleting the retained historical snapshot.
-    assert delete_case(local_a, leaked["request_id"]) == "deleted"
+    with sqlite3.connect(local_a / "learning.sqlite3") as db:
+        db.execute("INSERT INTO tombstones VALUES (?)", (leaked["request_id"],))
     with patch("memvane.learning.context_learning.shared.resource_report", return_value={"ready": True}):
         after_delete = observe_trial(root, policy, trainer_factory=lambda _: FakeTrainer())
     assert after_delete["status"] == "insufficient_independent_holdout_families"
@@ -490,7 +491,8 @@ with tempfile.TemporaryDirectory(prefix="qmd-shared-", dir="/tmp") as name:
     _reconcile_cases(root)
     assert status(root)["use_states"]["historical"] >= 1
     local_b = private / digest(str(b))
-    assert delete_case(local_b, "case-1") == "deleted"
+    with sqlite3.connect(local_b / "learning.sqlite3") as db:
+        db.execute("INSERT INTO tombstones VALUES (?)", ("case-1",))
     assert _reconcile_cases(root) >= 1
     with _db(root) as db:
         assert db.execute("SELECT use_state FROM cases WHERE request_id='case-1'").fetchone()[0] == "historical"

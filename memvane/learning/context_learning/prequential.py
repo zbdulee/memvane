@@ -153,10 +153,6 @@ def split(rows, job):
     return [row for row in rows if (row[1], row[2]) not in members and row[11] > limit]
 
 
-def evaluation_rows(db, project, grant, job):
-    return split(training_rows(db, project, grant), job)
-
-
 def _has(db, table):
     return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
                       (table,)).fetchone() is not None

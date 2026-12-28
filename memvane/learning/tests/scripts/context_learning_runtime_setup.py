@@ -6,7 +6,7 @@ import tempfile
 
 from memvane.learning.context_learning.runtime_setup import (CHECKS, LAYA_PIN,
     MANAGED_DEPENDENCIES, PYTHON_PIN, choose_runtime,
-    managed_install_plan, probe_runtime, verify_compatibility)
+    probe_runtime, verify_compatibility)
 
 
 def fake_runtime(path, *, python=PYTHON_PIN, laya=LAYA_PIN, direct=None):
@@ -30,11 +30,7 @@ with tempfile.TemporaryDirectory(prefix='qmd-runtime-check-') as tmp:
     managed=root/'managed'
     assert choose_runtime(managed_root=managed)=={'status':'managed_runtime_not_prepared',
         'mode':'managed','managed_root':str(managed)}
-    assert not managed.exists()  # Discovery and plan must not install anything.
-    plan=managed_install_plan(managed)
-    assert plan['status']=='plan_only_no_install' and plan['changes_now']==[]
-    assert not managed.exists()
-
+    assert not managed.exists()  # Discovery must not install anything.
     reused=root/'external'/'bin'/'python'
     runner=fake_runtime(reused)
     metadata=probe_runtime(reused, runner=runner)
