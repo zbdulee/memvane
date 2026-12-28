@@ -659,7 +659,6 @@ def _check_expected(described, expect):
         _fail('laya_embed_runtime_source_changed')
 
 
-
 # ------------------------------------------------- new-machine provisioning
 
 # Node majors the plugin supports (package.json ``engines``). A candidate is
