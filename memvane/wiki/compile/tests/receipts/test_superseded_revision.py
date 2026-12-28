@@ -611,6 +611,63 @@ class SupersededRevision(FixtureCase):
         self.assertEqual(self.process()[1], ['already_compiled_revision'])
         self.assertEqual((self.calls('extract'), self.calls('verify')), (1, 1))
 
+    def test_git_policy_hold_does_not_wake_supersession_waiting_for_review(self):
+        from memvane.kernel.paths import GitUnavailable
+        from memvane.sync import product_sync_worker as sync
+        from memvane.wiki.compile import selected_execution as execution
+
+        self.legacy_state()
+        self.process([card('Beta')])
+        self.assertEqual((self.open_rows(), self.record()), ([('replace', 'beta')], 'pending'))
+        self.decision['recallSettings']['skipPaths'] = ['unrelated/']
+        self.config['skipPaths'] = ['unrelated/']
+        self.project.write_settings(skip_paths=['unrelated/'])
+        source_queue = self.root / worker.DEFAULT_SOURCE_QUEUE
+        verify_queue = source_queue.with_name('verify-queue.jsonl')
+        marker = self.root / '.git'
+        marker.write_text('broken gitdir\n', encoding='utf-8')
+        baseline_sync = workspace.request_sync.call_count
+        with mock.patch('memvane.kernel.paths.run_git', side_effect=GitUnavailable('git_call_failed')) as git:
+            for trial in range(5):
+                with self.subTest(trial=trial):
+                    with pipeline.open_pipeline(self.root) as store:
+                        if trial == 1:
+                            store.note_provider_limit('claude', {'code': 'usage_limit_reached'})
+                        self.assertEqual(store.has_waiting_work(), trial > 0)
+                    self.assertTrue(execution._idle_locked(self.root, source_queue, verify_queue, self.bound))
+                    self.assertEqual(execution._backlog(self.root, source_queue, self.bound), 0)
+                    sync._wake_capacity_jobs(self.decision, self.bound[1], None)
+                    self.assertEqual(worker._run_verify_pass(self.root, self.config, self.config['compile'])['remaining'], 0)
+                    self.assertEqual((self.open_rows(), self.record()), ([('replace', 'beta')], 'pending'))
+            self.assertEqual((workspace.request_compile.call_count, workspace.request_sync.call_count - baseline_sync), (0, 0))
+            self.assertEqual((self.calls('verify'), self.archived()), (0, []))
+
+            independent = self.project.write_note('docs/independent.md', REV1)
+            revision = self.project.revision(independent)
+            alpha = self.path('alpha').relative_to(self.root).as_posix()
+            supersession._record(self.root, revision, 'pending', worker.candidate_log(self.root), self.job(),
+                                 written=[alpha], wouldRetire=1)
+            independent.write_text(REV2, encoding='utf-8')
+            self.assertFalse(execution._idle_locked(self.root, source_queue, verify_queue, self.bound))
+            self.assertEqual(execution._backlog(self.root, source_queue, self.bound), 1)
+            worker._run_verify_pass(self.root, self.config, self.config['compile'])
+            with pipeline.open_pipeline(self.root) as store:
+                outcome = store.get_suppression('supersession', revision['path'])['payload']['outcome']
+                self.assertEqual(outcome, 'source_changed')
+                store.clear_provider_limit('claude', started_ns=time.time_ns(), shared=False)
+
+            marker.unlink()
+            marker.mkdir()
+            git.side_effect = None
+            git.return_value = subprocess.CompletedProcess([], 0, stdout=b'false\n', stderr=b'')
+            sync._wake_capacity_jobs(self.decision, self.bound[1], None)
+            self.assertEqual(workspace.request_compile.call_count, 1)
+            self.assertFalse(execution._idle_locked(self.root, source_queue, verify_queue, self.bound))
+            self.run_verify()
+            self.run_verify()
+        self.assertEqual((self.calls('verify'), self.open_rows(), self.record()), (1, [], 'retired'))
+        self.assertEqual(self.archived(), [('gamma', 'superseded_by_revision')])
+
     def test_rejected_sibling_cannot_prove_that_an_old_card_should_retire(self):
         self.legacy_state()
         rejected = card('Rejected', summary='Contains sk-' + 'synthetic' * 3)

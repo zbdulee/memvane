@@ -415,6 +415,11 @@ def _event(target, kind, started, *, outcome, reason=None, result=None, extra=No
         result = result if isinstance(result, dict) else {}
         common = {'state_root': state_root, 'install': target.get('installId'),
                   'host': 'worker', 'session': None}
+        from memvane.runtime.api import background_bundle
+        failure = background_bundle().take_listing_failure()
+        if failure:
+            # At most once: a failed log append cannot affect dispatch or another project's log.
+            event_log.emit('runtime.bundle', outcome='unavailable', **failure, **common)
         event_log.emit('wake.' + kind.removeprefix('laya-'), outcome=outcome, reason=reason,
                        ms=event_log.elapsed_ms(started),
                        generation=result.get('generation'),

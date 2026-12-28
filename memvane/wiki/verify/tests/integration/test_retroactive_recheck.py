@@ -349,6 +349,20 @@ print(json.dumps({{'source': worker.__file__, 'row': result, 'boundaryCalls': bo
         self.assertNotEqual(transition['firstJobId'], old_id)
         self.assertEqual(verify.verify_transition_counts(self.root)['retroactive'], {'fail→verified': 1})
 
+    def test_retroactive_inventory_counts_skipped_source_as_ineligible(self):
+        self._publish_released_inconclusive([{'sourcePath': SOURCE_REL, 'quote': 'Durable claim'}])
+        config = {**self.config(), 'settingsModel': 'minimal', 'skipPaths': [SOURCE_REL]}
+        original_rows = self.rows()
+        with mock.patch('memvane.runtime.api.provider_run') as paid:
+            self.run_verify(config=config)
+            plan = pipeline.pipeline_summary(self.root)['recheckPlan']
+            self.assertEqual(plan['excluded'], {'card_ineligible': 1})
+            self.assertEqual((plan['eligible'], plan['regularMax'], plan['retryMax']), (0, 0, 0))
+            self.run_verify(config=config)
+            paid.assert_not_called()
+        self.assertEqual(self.rows(), original_rows)
+        self.assert_status('generated')
+
     def test_retroactive_inventory_rechecks_quote_io_once_before_publication(self):
         from memvane.wiki.verify import verification_stamp
 
@@ -378,6 +392,226 @@ print(json.dumps({{'source': worker.__file__, 'row': result, 'boundaryCalls': bo
                 self.assertEqual(len(counts), int(recovery))
                 self.assertEqual(self._transitions(), [])
                 self.assert_status('verified' if recovery else 'generated')
+
+    def test_a_published_plan_reuses_the_pass_policy_check(self):
+        self._publish_released_inconclusive([{'sourcePath': SOURCE_REL, 'quote': 'Durable claim'}])
+        config = {**self.config(), 'settingsModel': 'minimal', 'skipPaths': ['unrelated/']}
+        (self.root / '.git').mkdir()
+        with mock.patch('memvane.wiki.workspace.api.selected', return_value=None), \
+                mock.patch('memvane.runtime.api.provider_run', side_effect=self._review_provider(iter((PASS,)), [])), \
+                mock.patch('memvane.kernel.paths.run_git',
+                           return_value=SimpleNamespace(returncode=0, stdout=b'false\n', stderr=b'')) as git:
+            self.run_verify(config=config)
+            self.assertEqual(pipeline.pipeline_summary(self.root)['recheckPlan']['state'], 'published')
+            git.reset_mock()
+            self.assertTrue(verify.review_policy_known(self.root, config=config))
+            one_check = git.call_count
+            self.assertGreater(one_check, 0)
+            git.reset_mock()
+            self.run_verify(config=config)
+            self.assertEqual(git.call_count, one_check)
+
+    def test_pending_regeneration_checks_policy_before_enqueuing_extraction(self):
+        from memvane.kernel.paths import GitUnavailable
+        from memvane.wiki.verify import review_queue
+
+        self._publish_released_inconclusive([])
+        config = {**self.config(), 'settingsModel': 'minimal', 'skipPaths': ['unrelated/']}
+        (self.root / '.git').mkdir()
+        publish = review_queue._publish_current_plan
+        check = worker.review_policy_known
+
+        def interrupt(*args, **kwargs):
+            self.assertTrue(publish(*args, **kwargs))
+            raise OSError('published before source enqueue')
+
+        with mock.patch('memvane.wiki.workspace.api.selected', return_value=None), \
+                mock.patch('memvane.runtime.api.provider_run') as paid, \
+                mock.patch('memvane.kernel.paths.run_git',
+                           return_value=SimpleNamespace(returncode=0, stdout=b'false\n', stderr=b'')) as git:
+            with mock.patch.object(review_queue, '_publish_current_plan', side_effect=interrupt):
+                with self.assertRaisesRegex(OSError, 'published before source enqueue'):
+                    self.run_verify(config=config)
+
+            def fail_after_pass_check(*args, **kwargs):
+                ready = check(*args, **kwargs)
+                git.side_effect = GitUnavailable('git_call_failed')
+                return ready
+
+            with mock.patch.object(worker, 'review_policy_known', side_effect=fail_after_pass_check):
+                self.assertEqual(self.run_verify(config=config)['remaining'], 0)
+            with pipeline.open_pipeline(self.root, readonly=True) as store:
+                self.assertEqual(store.queued_jobs('source'), [])
+            self.assertEqual(pipeline.pipeline_summary(self.root)['recheckPlan']['states'], {'plan_regenerate': 1})
+            git.side_effect = None
+            self.run_verify(config=config)
+            self.run_verify(config=config)
+            with pipeline.open_pipeline(self.root, readonly=True) as store:
+                self.assertEqual(len(store.queued_jobs('source')), 1)
+            paid.assert_not_called()
+
+    def test_unreadable_git_policy_leaves_the_retroactive_plan_for_a_natural_pass(self):
+        from memvane.kernel.paths import GitUnavailable
+        from memvane.wiki.pipeline.types import VERIFY_RETRO_PLAN_KEY
+        from memvane.wiki.verify import verification_stamp
+
+        self._publish_released_inconclusive([{'sourcePath': SOURCE_REL, 'quote': 'Durable claim'}])
+        config = {**self.config(), 'settingsModel': 'minimal', 'skipPaths': ['unrelated/']}
+        (self.root / '.git').mkdir()
+        original_rows = self.rows()
+        counts = []
+        provider = self._review_provider(iter((PASS,)), counts)
+
+        with mock.patch('memvane.wiki.workspace.api.selected', return_value=None), \
+                mock.patch('memvane.runtime.api.provider_run', side_effect=provider), \
+                mock.patch('memvane.kernel.paths.run_git') as git:
+            git.side_effect = GitUnavailable('git_call_failed')
+            for _ in range(2):
+                self.assertEqual(self.run_verify(config=config)['remaining'], 0)
+                with pipeline.open_pipeline(self.root, readonly=True) as store:
+                    self.assertIsNone(store.meta_get(VERIFY_RETRO_PLAN_KEY))
+                self.assertFalse(verify.has_runnable_deferred_reviews(self.root, config))
+            self.assertEqual((self.rows(), counts), (original_rows, []))
+
+            git.side_effect = None
+            git.return_value = SimpleNamespace(returncode=0, stdout=b'false\n', stderr=b'')
+            self.assertTrue(verify.has_runnable_deferred_reviews(self.root, config))
+            with mock.patch.object(verification_stamp, '_snapshots', return_value=({}, 'source_io')):
+                self.assertEqual(self.run_verify(config=config)['remaining'], 1)
+            with pipeline.open_pipeline(self.root, readonly=True) as store:
+                prepared = store.meta_get(VERIFY_RETRO_PLAN_KEY)
+            self.assertTrue(json.loads(prepared)['retry'])
+
+            git.side_effect = GitUnavailable('git_call_failed')
+            self.assertEqual(self.run_verify(config=config)['remaining'], 0)
+            self.assertFalse(verify.has_runnable_deferred_reviews(self.root, config))
+            with pipeline.open_pipeline(self.root, readonly=True) as store:
+                self.assertEqual(store.meta_get(VERIFY_RETRO_PLAN_KEY), prepared)
+            self.assertEqual((self.rows(), counts), (original_rows, []))
+
+            git.side_effect = None
+            self.run_verify(config=config)
+            plan = pipeline.pipeline_summary(self.root)['recheckPlan']
+            git.side_effect = GitUnavailable('git_call_failed')
+            self.run_verify(config=config)
+            self.assertEqual(pipeline.pipeline_summary(self.root)['recheckPlan'], plan)
+        self.assertEqual((plan['planId'], plan['eligible'], counts), (json.loads(prepared)['planId'], 1, ['pass']))
+        self.assertEqual(sum(row.get('event') == 'wiki.verify.retroactive.plan'
+                             for row in pipeline.log_rows(self.root, 'verify_log')), 1)
+        self.assert_status('verified')
+
+    def test_published_member_survives_git_failure_without_repeated_wakes(self):
+        from memvane.kernel.paths import GitUnavailable
+        from memvane.sync import product_sync_worker as sync
+        from memvane.wiki.compile import selected_execution as compile_execution
+        from memvane.wiki.compile.ledger_upgrade import upgrade_needed
+        from memvane.wiki.verify import review_queue
+
+        self._publish_released_inconclusive([{'sourcePath': SOURCE_REL, 'quote': 'Durable claim'}])
+        with pipeline.open_pipeline(self.root) as store:
+            store_type = type(store)
+            for _ in range(4):
+                if store.convert_image_history('.memvane/wiki'):
+                    break
+        self.assertFalse(upgrade_needed(self.root))
+        config = {**self.config(), 'settingsModel': 'minimal', 'skipPaths': ['unrelated/']}
+        decision = {'state': 'candidate', 'projectRoot': str(self.root),
+                    'recallSettings': {'skipPaths': config['skipPaths']}}
+        bound = decision, {}
+        (self.root / '.git').mkdir()
+        counts, compile_pending = [], []
+        source_queue = self.compile_dir / 'source-queue.jsonl'
+        real_prepare = review_queue.prepare_plan
+
+        with mock.patch('memvane.wiki.workspace.api.selected', return_value=bound), \
+                mock.patch('memvane.wiki.workspace.api.recheck'), \
+                mock.patch('memvane.wiki.workspace.api.request_sync') as request_sync, \
+                mock.patch('memvane.wiki.workspace.api.request_compile') as request_compile, \
+                mock.patch('memvane.journal.api.select_route', return_value=decision), \
+                mock.patch('memvane.settings.api.find_project_config',
+                           return_value={'config': config, 'projectRoot': str(self.root)}), \
+                mock.patch('memvane.runtime.api.provider_run', side_effect=self._review_provider(iter((PASS,)), counts)), \
+                mock.patch('memvane.kernel.paths.run_git',
+                           return_value=SimpleNamespace(returncode=0, stdout=b'false\n', stderr=b'')) as git:
+            with mock.patch.object(store_type, 'consume_recheck_plan_entry', return_value=False):
+                self.run_verify(config=config)
+            plan = pipeline.pipeline_summary(self.root)['recheckPlan']
+            self.assertEqual(plan['states'], {'plan_review': 1})
+            git.side_effect = GitUnavailable('git_call_failed')
+            self.assertFalse(verify.has_runnable_deferred_reviews(self.root, config))
+            self.assertEqual(self.run_verify(config=config)['remaining'], 0)
+            self.assertEqual(pipeline.pipeline_summary(self.root)['recheckPlan'], plan)
+            git.side_effect = None
+
+            def cut_after_plan(*args):
+                report = real_prepare(*args)
+                git.side_effect = GitUnavailable('git_call_failed')
+                return report
+
+            with mock.patch.object(review_queue, 'prepare_plan', side_effect=cut_after_plan):
+                self.assertEqual(self.run_verify(config=config)['remaining'], 0)
+            original = self.rows()[-1]
+            self.assertEqual((original['state'], original['reason'], original['attempt_count']), ('queued', None, 0))
+            for _ in range(6):
+                sync._wake_capacity_jobs(decision, {}, None)
+                idle = compile_execution._idle_locked(self.root, source_queue, self.queue, bound)
+                compile_pending.append(not idle)
+                self.assertEqual(self.run_verify(config=config)['remaining'], 0)
+            self.assertEqual((request_compile.call_count, request_sync.call_count, sum(compile_pending)), (0, 0, 0))
+            self.assertEqual((self.rows()[-1], counts), (original, []))
+            git.side_effect = None
+            self.run_verify(config=config)
+            self.run_verify(config=config)
+        self.assertEqual((self.rows()[-1]['job_id'], counts), (original['job_id'], ['pass']))
+        self.assert_status('verified')
+
+    def test_unreadable_git_does_not_mark_the_one_time_review_reload_done(self):
+        from memvane.kernel.paths import GitUnavailable
+
+        self._publish_real_card(review=False)
+        config = {**self.config(), 'settingsModel': 'minimal', 'skipPaths': ['unrelated/']}
+        (self.root / '.git').mkdir()
+        with mock.patch('memvane.kernel.paths.run_git', side_effect=GitUnavailable('git_call_failed')):
+            verify.reload_unreviewed(self.root, config)
+        self.assertFalse(pipeline.review_reload_marked(self.root))
+        self.assertEqual(self.rows(), [])
+        with mock.patch('memvane.kernel.paths.run_git',
+                        return_value=SimpleNamespace(returncode=0, stdout=b'false\n', stderr=b'')):
+            self.assertEqual(verify.reload_unreviewed(self.root, config)['queued'], 1)
+        self.assertTrue(pipeline.review_reload_marked(self.root))
+
+    def test_first_review_reuses_its_paid_verdict_after_git_fails_at_publication(self):
+        from memvane.kernel.paths import GitUnavailable
+
+        self._publish_real_card()
+        config = {**self.config(), 'settingsModel': 'minimal', 'skipPaths': ['unrelated/']}
+        bound = ({'recallSettings': {'skipPaths': config['skipPaths']}}, {})
+        (self.root / '.git').mkdir()
+        counts = []
+        provider = self._review_provider(iter((PASS,)), counts)
+
+        with mock.patch('memvane.wiki.workspace.api.selected', return_value=bound), \
+                mock.patch('memvane.wiki.workspace.api.recheck'), \
+                mock.patch('memvane.wiki.workspace.api.request_sync'), \
+                mock.patch('memvane.settings.api.find_project_config',
+                           return_value={'config': config, 'projectRoot': str(self.root)}), \
+                mock.patch('memvane.kernel.paths.run_git',
+                           return_value=SimpleNamespace(returncode=0, stdout=b'false\n', stderr=b'')) as git:
+            def pay_then_cut(*args, **kwargs):
+                answer = provider(*args, **kwargs)
+                git.side_effect = GitUnavailable('git_call_failed')
+                return answer
+
+            with mock.patch('memvane.runtime.api.provider_run', side_effect=pay_then_cut) as paid:
+                self.run_verify(config=config)
+                parked, = self.rows()
+                self.assertEqual((parked['state'], counts), ('queued', ['pass']))
+                self.assert_status('generated')
+                git.side_effect = None
+                self.run_verify(config=config)
+                self.run_verify(config=config)
+                self.assertEqual(paid.call_count, 1)
+        self.assert_status('verified')
 
     def test_retroactive_quote_io_recheck_interrupted_mid_pass_is_not_reopened(self):
         from memvane.wiki.verify import verification_stamp

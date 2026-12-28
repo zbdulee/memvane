@@ -328,8 +328,8 @@ const PERSISTED = [
     /_dir_identity\([^)]*\) == worktree\[|root == self\.worktree\[/],
   ['memvane/store/view/pin_receipt.py', /persistent_identity_equal\(\s*saved\.pop\('database', None\), node, device_index=0\)/,
     /'seal': seal, 'database': node\}\s*return/],
-  ['memvane/wiki/compile/wiki_compile_retrieval.py', /_stored_equal\(previous\[0\], identity, IDENTITY_DEVICE_INDEX\)/,
-    /previous\[0\] != identity|stored\.get\(rel\) != stamp/],
+  ['memvane/wiki/compile/wiki_compile_retrieval.py', /_stored_equal\(previous, identity, IDENTITY_DEVICE_INDEX\)/,
+    /previous(\[0\])? != identity|stored\.get\(rel\) != stamp/],
 ];
 const WHOLE = ['store/view/view_rows.py', 'view_store.py', 'view_reader.py'];
 

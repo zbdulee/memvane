@@ -9,6 +9,7 @@ from unittest.mock import patch
 from memvane.learning.tests.integration.global_admission_fixture import GlobalWakeFixture, Interrupted
 from memvane.learning.tests.integration.test_global_selector import _RecordingTrainer
 from memvane.learning.context_learning import global_selector as selector
+from memvane.learning.context_learning import global_selector_handoff as selector_handoff
 from memvane.learning.context_learning import global_selector_apply as apply
 from memvane.learning.context_learning import global_selector_read as read
 from memvane.learning.context_learning import global_selector_recovery as recovery
@@ -64,7 +65,7 @@ class GlobalBlockedRecovery(GlobalWakeFixture):
         self.assertEqual(self.offer(), 'queued')
         self.assertEqual(self.dispatch(load_verifier=self.verifier(fail_prepare='prepare_failed'))['runs'], 1)
         self.assertEqual(self._schedule(), (False, None))
-        self.assertEqual(selector.schedule_if_needed(now=self.now, queue=self.queue)['status'], 'no_new_gold')
+        self.assertEqual(selector_handoff.schedule_if_needed(now=self.now, queue=self.queue)['status'], 'no_new_gold')
         self.assertEqual((self._ticks(4), self.queue.pending(), len(self.train_calls)), ([(False, 0)] * 4, [], 1))
 
     def test_a_blocked_front_window_steps_to_the_next_batch(self):
@@ -84,7 +85,7 @@ class GlobalBlockedRecovery(GlobalWakeFixture):
             self.assertNotEqual(first[0]['requestId'], second[0]['requestId'])
             # The blocked case stays fresh and never re-forms its blocked batch on its own.
             self.assertEqual(self._schedule(), (False, None))
-            self.assertEqual(selector.schedule_if_needed(now=self.now, queue=self.queue)['status'], 'no_new_gold')
+            self.assertEqual(selector_handoff.schedule_if_needed(now=self.now, queue=self.queue)['status'], 'no_new_gold')
             self.assertEqual(len(self.train_calls), 2)
 
     def test_deleted_contributor_namespace_supersedes_after_one_confirmation(self):

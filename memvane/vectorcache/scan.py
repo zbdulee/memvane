@@ -34,7 +34,7 @@ def scan(arena, covered, *, dimension, queries, native, deadline, stats):
     """``(scores, unreadable)`` of the covered sets: ``{blob: best cosine}`` and the blobs to read elsewhere.
 
     ``native`` is the scan kernel (``scores(buffer, dimension, query, deadline,
-    stats)``). A span whose bytes the kernel refuses (a row of norm zero or a
+    stats)``; ``check(deadline)`` raises its deadline refusal). A span whose bytes the kernel refuses (a row of norm zero or a
     non-finite value, in a member set or in the rows between) is scanned again
     set by set; a set that is refused on its own is unreadable here and
     belongs to the caller's store read. A deadline or any other refusal is the
@@ -69,13 +69,13 @@ def score_sets(directory, sets, *, profile_id, recipe_id, dimension, store_incar
     """Score the pinned sets covered by this arena and return the sets that need a store read."""
     if os.environ.get('MEMVANE_VECTOR_ACCEL', '').lower() == 'store':
         return {}, {}, list(sets), 'disabled'
-    started, scanned, missing, wrong = clock(), 0.0, (), 0
+    started, scanned, missing, wrong = clock(), 0.0, None, 0
     try:
         with open_arena(directory, profile_id=profile_id, recipe_id=recipe_id, dimension=dimension,
                         store_incarnation=store_incarnation) as found:
             if found is None:
                 return {}, {}, list(sets), 'absent'
-            covered, missing, wrong = found.cover(sets)
+            covered, missing, wrong = found.cover(sets, deadline=deadline, check=native.check)
             mark = clock()
             scores, unreadable = scan(found, covered, dimension=dimension, queries=queries, native=native,
                                       deadline=deadline, stats=stats)
@@ -88,8 +88,12 @@ def score_sets(directory, sets, *, profile_id, recipe_id, dimension, store_incar
         return scores, covered, missing, state
     except Exception as exc:  # A derived file can fail independently of the store.
         if getattr(exc, 'reason', None) == 'vector_deadline_exceeded':
-            # The scan ran out of time on the arena's rows: that is where this search read.
-            stats.update(vectorSource='arena', vectorCache='inconsistent' if wrong else 'building' if missing else 'ok')
+            stats['vectorSource'] = 'arena'
+            # A deadline in cover leaves the arena's coverage state unknown.
+            if missing is None:
+                stats.pop('vectorCache', None)
+            else:
+                stats['vectorCache'] = 'inconsistent' if wrong else 'building' if missing else 'ok'
             raise
         return {}, {}, list(sets), 'absent'
     finally:

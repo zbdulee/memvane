@@ -24,6 +24,8 @@ def _search_trace(trace, timings):
     only = frozenset(timings.pop('semanticOnly', ()))
     # Every candidate's path and cosine: only the injected cards' cosines reach the event (``injectedCosine``).
     cosine = timings.pop('semanticCosine', {})
+    if (retry_deadline := timings.pop('lexicalRetryDeadline', None)) is not None:
+        trace.note('laya_' + retry_deadline)
     trace.fields(**timings)
     if timings.get('vectorKernelUnavailable'):
         trace.note('laya_vector_kernel_unavailable')
@@ -177,6 +179,11 @@ def serve_schema3_recall(*, endpoint, proof, decision, project, prompt, deadline
                         deadline=deadline, snapshot=None, decision=decision, provider=provider,
                         authority=endpoint, linked=linked, timings=timings,
                         vector_source=vector_source)
+                except Exception as exc:
+                    if getattr(exc, 'reason', None) == 'checkout_changed' and not attempt and time.monotonic() < deadline:
+                        timings.pop('lexicalRetryDeadline', None)
+                        continue
+                    raise
                 finally:
                     semantic_sources, semantic_only, excluded_hits = _search_trace(trace, timings)
                 break
@@ -186,8 +193,6 @@ def serve_schema3_recall(*, endpoint, proof, decision, project, prompt, deadline
                 # (The view store's error carries ``reason``; this module
                 # reaches the candidate store only through the reader adapter.)
                 reason = getattr(exc, 'reason', None)
-                if reason == 'checkout_changed' and not attempt and time.monotonic() < deadline:
-                    continue
                 if reason not in ('view_preparing', 'checkout_changed'):
                     raise
                 if reason == 'view_preparing':

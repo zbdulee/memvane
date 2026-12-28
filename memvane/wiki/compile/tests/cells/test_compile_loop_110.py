@@ -284,8 +284,8 @@ with patch.object(workspace, 'selected', return_value=route), patch.object(works
         with pipeline.open_pipeline(self.root) as store:
             for attempt in range(4):
                 # The normal claimer writes each claim. Its owner then disappears.
-                row, = store.claim_compile_jobs(1, 2**31 - 1, f'gone-{attempt}')
-                self.assertEqual(row['job_id'], job_id)
+                row, = store.claim_jobs('source', 2**31 - 1, f'gone-{attempt}')
+                self.assertEqual(row['jobId'], job_id)
                 if attempt < 3:
                     self.assertEqual(store.recover_dead_claims('source', is_alive=lambda _pid: False)['requeued'], 1)
         self.assertEqual(self.worker_pass()['remaining'], 0)
@@ -649,7 +649,8 @@ with patch.object(workspace, 'selected', return_value=route), patch.object(works
         original = pipeline.pipeline_summary(self.root)['recheckPlan']
         with pipeline.open_pipeline(self.root) as store:
             receipt = store.get_suppression('verify_recheck', target)
-            proposals, excluded, retry = review_queue._inventory(self.root, self.config, store, self.bound, set(), {})
+            skip = review_queue._skip_paths_of(self.root, self.config, self.bound)
+            proposals, excluded, retry = review_queue._inventory(self.root, self.config, store, skip, set(), {})
             self.assertEqual((proposals, dict(excluded), retry), ([], {'changed_or_already_handled': 1}, {}))
             self.assertFalse(store.publish_recheck_plan('subsequent-inventory', proposals, excluded))
         with patch.object(engines, 'run_extractor') as paid:
@@ -837,8 +838,8 @@ with patch.object(workspace, 'selected', return_value=route), patch.object(works
         event = self.edit('The source changed before the old regeneration claimed it.\n')
         token = 'fixture-stale-regeneration'
         with pipeline.open_pipeline(self.root) as store:
-            claimed, = store.claim_compile_jobs(1, 2**31 - 1, token)
-            self.assertEqual(claimed['job_id'], source_id)
+            claimed, = store.claim_jobs('source', 2**31 - 1, token)
+            self.assertEqual(claimed['jobId'], source_id)
         with patch.object(engines, 'run_extractor') as paid:
             self.assertEqual(worker._process_claimed_job(
                 self.root, self.config, self.config['compile'], claimed['payload'],
@@ -1587,7 +1588,7 @@ print(work.key)
             return None
 
         self.writer = broken
-        start = time.time()
+        start = float(int(time.time()) + 1)  # Whole seconds: the added waits compare exactly.
         source_id = None
         for index, seconds in enumerate((0, 30, 150), 1):
             with patch.object(time, 'time', return_value=start + seconds):

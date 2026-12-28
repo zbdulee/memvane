@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from memvane.kernel.resource_deferred import ResourceDeferred
 from memvane.learning.context_learning import global_selector as selector
+from memvane.learning.context_learning import global_selector_handoff as selector_handoff
 from memvane.learning.context_learning import global_selector_apply as metadata
 from memvane.learning.context_learning import global_selector_recovery as recovery
 from memvane.learning.context_learning import global_selector_rules as rules
@@ -283,7 +284,7 @@ class LedgerWakeRecovery(GlobalWakeFixture):
         current = metadata.read_schedule(self.selector)
         metadata.write_schedule(self.selector, complete_scan_seq=current['scheduleSeq'], pending=False)
         with patch.object(selector, 'eligible_projects', side_effect=ResourceDeferred('global_inventory_unverified')):
-            handoff = selector.handoff_from_project(self.root, self.project, now=self.now, queue=self.queue)
+            handoff = selector_handoff.handoff_from_project(self.root, self.project, now=self.now, queue=self.queue)
             self.assertEqual(handoff['status'], 'global_selector_scheduled')
         saved = metadata.read_schedule(self.selector)
         hold = recovery.wake.settle_pass
@@ -428,10 +429,10 @@ class LedgerWakeRecovery(GlobalWakeFixture):
                     if after:write(*args, **kwargs)
                     raise Interrupted()
                 # New gold not yet handed off; its handoff's schedule write stops before or after its rename.
-                with patch.object(selector, 'schedule_if_needed', return_value={'status': 'scheduled', 'freshGold': 1}):
+                with patch.object(selector_handoff, 'schedule_if_needed', return_value={'status': 'scheduled', 'freshGold': 1}):
                     self.add_gold()
                 with patch.object(selector, '_write_schedule', side_effect=interrupt):
-                    with self.assertRaises(Interrupted):selector.schedule_if_needed(now=self.now, queue=self.queue)
+                    with self.assertRaises(Interrupted):selector_handoff.schedule_if_needed(now=self.now, queue=self.queue)
                 self.assertTrue(self.timer_pass())
                 self.assertEqual((self.queue.pending(), self.ledger_due(), self.job()), ([], saved[4], saved))
         self.assertEqual(self.dispatch_due(), 1)

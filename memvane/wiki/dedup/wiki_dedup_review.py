@@ -1,6 +1,7 @@
 """Review queued card pairs during a bounded background lifecycle pass."""
 from __future__ import annotations
 
+from math import ceil
 from pathlib import Path
 import sqlite3
 import time
@@ -14,6 +15,12 @@ from memvane.wiki.dedup import wiki_dedup_scan as scan
 from memvane.wiki.engines import api as engines
 from memvane.wiki.pipeline import api as pipeline
 from memvane.wiki.workspace import api as workspace
+
+# A judging attempt is on the pair row before the call. Every stored verdict drops both keys.
+ATTEMPT_KEYS = ('judgeAttempts', 'judgeDue')
+MAX_ATTEMPT_SECONDS = 10800
+CLOCK_SLACK_SECONDS = 60
+MIN_JUDGE_SECONDS = 30
 
 
 def machine_owned(root, wiki, rel, snapshot):
@@ -116,13 +123,22 @@ def _queue_local_pairs(root, wiki, bound, local_pairs, deadline):
         known.add(key)
         return True
 
-    pairs, pending = local_pairs(root, wiki, bound, deadline, accept)
-    if pairs:
-        pipeline.queue_dedup_pairs(root, pairs)
-    return pending
+    def enqueue(pair):
+        # Zero means the pair is already durable. A write error must abort the overlay too.
+        pipeline.queue_dedup_pairs(root, [pair])
+
+    return local_pairs(root, wiki, bound, deadline, accept, enqueue)
 
 
-def review_context(cwd):
+def runnable_sweep(root):
+    from memvane.wiki.dedup.sweep_state import sweep_pending
+    try:
+        return sweep_pending(root) and review_context(str(root), create=False) is not None
+    except (OSError, ValueError, sqlite3.Error):
+        return False
+
+
+def review_context(cwd, *, create=True):
     found = settings.find_project_config(cwd)
     root, config = Path(found['projectRoot']).resolve(), found['config']
     compile_cfg = config.get('compile', {})
@@ -133,15 +149,21 @@ def review_context(cwd):
     bound = workspace.selected(root)
     if bound is None:
         return None
-    wiki = safe_managed_dir(root, config.get('wikiPath', settings_types.WIKI_REL))
+    rel = config.get('wikiPath', settings_types.WIKI_REL)
+    if create:
+        wiki = safe_managed_dir(root, rel)
+    else:
+        wiki = (root / rel).resolve()
+        if not wiki.is_relative_to(root) or not wiki.is_dir():
+            return None
     selected_wiki = next(item['sourceRoot'] for item in bound[0]['collections'] if item['role'] == 'wiki')
     if wiki is None or str(wiki) != selected_wiki:
         return None
-    folder = settings.compile_dir(root, create=True)
+    folder = settings.compile_dir(root, create=create)
     return (root, wiki, folder, bound, compile_cfg) if folder is not None else None
 
 
-def run(cwd: str, *, deadline=None, local_pairs=None) -> int:
+def run(cwd: str, *, deadline=None, local_pairs=None, revisit=None, more=False) -> int:
     """Return the delay in seconds for another pass, or zero when settled."""
     context = review_context(cwd)
     if context is None:
@@ -150,9 +172,8 @@ def run(cwd: str, *, deadline=None, local_pairs=None) -> int:
     _recover_discard_intents(root, wiki, bound)
     if deadline is None:
         deadline = time.monotonic() + judge.DEFAULT_TIMEOUT
-    scanning = local_pairs is not None and (
-        deadline - time.monotonic() <= 7
-        or _queue_local_pairs(root, wiki, bound, local_pairs, time.monotonic() + 6))
+    scanning = local_pairs is not None and _queue_local_pairs(
+        root, wiki, bound, local_pairs, time.monotonic() + 6)
     rows = pipeline.dedup_queue(root)
     if not rows:
         return 30 if scanning else 0
@@ -160,12 +181,19 @@ def run(cwd: str, *, deadline=None, local_pairs=None) -> int:
     candidates = ('codex', 'claude', 'hermes') if cli == 'host' else (cli,)
     available = [item for item in candidates if judge.is_available(compile_cfg, item)]
     return max(30 if scanning else 0,
-               drain_pairs(root, wiki, folder, bound, compile_cfg, rows, available, deadline))
+               drain_pairs(root, wiki, folder, bound, compile_cfg, rows, available, deadline, revisit,
+                           scanning or more))
 
 
 def _pair_entry(row: dict) -> dict:
     raw_payload = row.get('payload') if isinstance(row.get('payload'), dict) else {}
-    base_payload = {key: value for key, value in raw_payload.items() if key != '_review'}
+    base_payload = {key: value for key, value in raw_payload.items() if key not in ('_review', *ATTEMPT_KEYS)}
+    attempt = {}
+    count, due = raw_payload.get('judgeAttempts'), raw_payload.get('judgeDue')
+    if type(count) is int and count >= 0:
+        attempt['judgeAttempts'] = count
+    if type(due) in (int, float):
+        attempt['judgeDue'] = due
     return {
         **base_payload,
         'pageA': row['pageA'],
@@ -174,6 +202,7 @@ def _pair_entry(row: dict) -> dict:
         'pairKey': row['pairKey'],
         '_review': raw_payload.get('_review'),
         '_basePayload': base_payload,
+        '_attempt': attempt,
     }
 
 
@@ -190,42 +219,55 @@ def recover_published_merges(cwd):
             _, _, result = review_pair(root, wiki, folder, bound, compile_cfg, entry, [], time.monotonic() + 6)
             if result is not None and finishable(wiki, entry, result):
                 # Rule 3: the checkpoint is durable, so a lost pair close only repeats settlement.
-                _finish_pair(root, entry['pairKey'])
+                _finish_pair(root, entry, result, bound)
 
 
-def _finish_pair(root: Path, pair_key: str) -> bool:
+def _finish_pair(root: Path, entry, result, bound, revisit=None) -> bool:
+    # Only pair_missing can finish a skip without a durable suppression.
+    if revisit and result['action'] == 'skipped' and not result.get('recorded'):
+        revisit(root, bound, entry['pageA'], entry['pageB'])
     try:
-        return bool(pipeline.finish_dedup_pair(root, pair_key))
-    except (OSError, sqlite3.Error):
+        closed = pipeline.finish_dedup_pair(root, entry['pairKey'])
+    except (OSError, ValueError, sqlite3.Error):
         return False
+    # A plain sync offer can pull a delayed compile forward. Only a durable
+    # close may wake sync for a missing card that has not itself changed.
+    if closed and result.get('_syncAfterMutation'):
+        workspace.request_sync(root, bound)
+    return bool(closed)
 
 
-def drain_pairs(root, wiki, folder, bound, compile_cfg, rows, available, deadline):
+def drain_pairs(root, wiki, folder, bound, compile_cfg, rows, available, deadline, revisit, scanning=False):
     limit = judge.max_pairs_per_scan(compile_cfg)
     if limit <= 0:
         return 0
-    judged = retry = 0
-    for row in rows:
+    judged = retry = waiting = 0
+    logged_short_pass = False
+    # The fewest failed attempts go first, so pairs that always fail cannot use up every pass.
+    for entry in sorted(map(_pair_entry, rows), key=lambda entry: entry['_attempt'].get('judgeAttempts', 0)):
         if judged >= limit or deadline - time.monotonic() <= 2:
             return max(retry, 30)
-        entry = _pair_entry(row)
         called, delay, result = review_pair(root, wiki, folder, bound, compile_cfg, entry, available, deadline)
         judged += called
-        if delay:
-            retry = max(retry, delay)
-        if result is None:
-            if delay or not available:
-                break  # the CLI failed or is unavailable, so defer the rest of this batch too
+        if result is None and available and not called:
+            if delay is None and not logged_short_pass:
+                scan.log('DEFER: duplicate review (insufficient time)')
+                logged_short_pass = True
+            delay = delay or 30
+            waiting = min(waiting or delay, delay)  # This pair alone waits; the others keep their pace.
             continue
+        retry = max(retry, delay)
+        if result is None:
+            break  # the CLI failed or is unavailable, so defer the rest of this batch too
         if finishable(wiki, entry, result):
-            if not _finish_pair(root, row['pairKey']):
+            if not _finish_pair(root, entry, result, bound, revisit):
                 retry = max(retry, 30)
         else:
             scan.log(f"DEFER: duplicate resolution ({result.get('reason', 'write_failed')})")
             retry = max(retry, 60)
             if delay:
                 break
-    return retry
+    return retry or (0 if scanning else waiting)
 
 
 def finishable(wiki, entry, result):
@@ -374,7 +416,8 @@ def review_pair(root, wiki, folder, bound, compile_cfg, entry, available, deadli
     checkpoint = entry.get('_review') if isinstance(entry.get('_review'), dict) else None
     recovered_txns = _recover_keeper_publish_if_needed(root, wiki, checkpoint)
     if resolver.pair_missing(wiki, entry):
-        return 0, 0, resolver.resolve_entry(root, wiki, folder, entry, 'skip', None, laya_bound=bound)
+        return 0, 0, resolver.resolve_entry(root, wiki, folder, entry, 'skip', None, laya_bound=bound,
+                                            defer_sync=True)
     pair = (entry['pageA'], entry['pageB'])
     if _pair_has_prepared_discard(root, wiki, pair):
         scan.log('SKIP: duplicate pair deferred while discard_intent prepared')
@@ -414,6 +457,28 @@ def _hold_unpersisted_verdict(root: Path, options: dict, result: dict, *, paid: 
     return seconds
 
 
+def _reserve_attempt(root, bound, entry, pair_key, seconds, deadline) -> bool | None:
+    """Store that a judgement starts, under the locks its verdict will need. None: too little time is left."""
+    if deadline - time.monotonic() < MIN_JUDGE_SECONDS:
+        return None
+    count = entry['_attempt'].get('judgeAttempts', 0)
+    wait = min(seconds << min(count, 9), MAX_ATTEMPT_SECONDS)
+    with workspace.card_write_lock(root), workspace.mutation_lock(root):
+        workspace.recheck(bound)
+        if deadline - time.monotonic() < MIN_JUDGE_SECONDS:
+            return None  # Checked here because the wait for the locks has no limit.
+        # Rule 1: without this row a lost verdict would be paid for again on every wake.
+        return scan.save_review_checkpoint(root, pair_key, {
+            **entry['_basePayload'], 'judgeAttempts': count + 1, 'judgeDue': time.time() + wait}, None)
+
+
+def _made_no_call(info) -> bool:
+    reason = info.get('reason')
+    return not info.get('mayHaveRun') and (
+        info.get('outcome') == judge.OUTCOME_UNAVAILABLE or reason in ('cooldown', 'engines_cooling')
+        or getattr(reason, 'evidence', None) == 'admission')
+
+
 def _judge_and_resolve(root, wiki, folder, bound, compile_cfg, entry, pair, snapshots,
                        evidence, pair_key, base_payload, available, deadline):
     options = judge.judge_cfg_of(compile_cfg)
@@ -426,11 +491,25 @@ def _judge_and_resolve(root, wiki, folder, bound, compile_cfg, entry, pair, snap
         if not available:
             scan.log('DEFER: duplicate review CLI unavailable')
             return 0, 0, None
+        delay = max(30, _positive_int(options.get('cooldownSeconds'), judge.DEFAULT_COOLDOWN_SECONDS))
+        wait = entry['_attempt'].get('judgeDue', 0) - time.time()
+        if 0 < wait <= MAX_ATTEMPT_SECONDS + CLOCK_SLACK_SECONDS:  # A longer wait means the clock went back.
+            return 0, max(30, min(ceil(wait), delay)), None
+        if judge.cooldown_active(root):
+            return 1, delay, None
+        stored = _reserve_attempt(root, bound, entry, pair_key, delay, deadline)
+        if stored is None:
+            return 0, None, None  # The pass logs the time shortage once and continues free work.
+        if not stored:
+            scan.log('DEFER: duplicate review (attempt not stored)')
+            return 1, delay, None
         verdict, info = judge_with_cli(root, compile_cfg, pages, available, deadline)
         if info.get('outcome') != judge.OUTCOME_OK:
             scan.log(f"DEFER: duplicate review ({info.get('reason', 'judge_unavailable')})")
-            delay = _positive_int(options.get('cooldownSeconds'), judge.DEFAULT_COOLDOWN_SECONDS)
-            return 1, max(30, delay) if info.get('outcome') == judge.OUTCOME_TRANSIENT else 0, None
+            if _made_no_call(info):
+                # Rule 3: a lost rollback only delays this pair.
+                scan.save_review_checkpoint(root, pair_key, {**base_payload, **entry['_attempt']}, None)
+            return 1, delay if info.get('outcome') == judge.OUTCOME_TRANSIENT else 0, None
         if verdict == 'duplicate':
             owned = [rel for rel in pair if evidence[rel]['machineOwned']]
             loser = owned[-1] if owned else None
@@ -447,20 +526,22 @@ def _judge_and_resolve(root, wiki, folder, bound, compile_cfg, entry, pair, snap
 
 
 def judge_with_cli(root, compile_cfg, pages, available, deadline):
-    # An absent or cooling binary made no model call, so try the next candidate.
-    # A paid failure keeps the pair queued instead of paying a second CLI in this pass.
-    saw_cooling = False
+    # Keep trying after 127, retaining the reservation if any candidate may have run.
+    saw_cooling = ran = False
     while available:
         remaining = int(deadline - time.monotonic()) - 2
         if remaining <= 0:
             break
         verdict, info = judge.judge_pair(root, review_config(compile_cfg, remaining), *pages, available[0])
         reason = info.get('reason')
+        ran = ran or info.get('mayHaveRun', False)
         if reason not in ('cli_absent', 'engines_cooling'):
-            return verdict, info
+            return verdict, {**info, 'mayHaveRun': ran}
         if reason == 'engines_cooling':
             saw_cooling = True
         available.pop(0)
+    if ran:
+        return None, {"outcome": judge.OUTCOME_TRANSIENT, "reason": "unconfirmed_extractor_exit", "mayHaveRun": True}
     if saw_cooling:
         return None, {"outcome": judge.OUTCOME_TRANSIENT, "reason": "engines_cooling"}
     return None, {"outcome": judge.OUTCOME_UNAVAILABLE, "reason": "cli_absent"}

@@ -1,6 +1,7 @@
 """Selected wiki compile and retrieval execution."""
 from __future__ import annotations
 
+from functools import partial
 import json
 import os
 import sqlite3
@@ -237,7 +238,7 @@ def _run(project: Path):
     return _quota_drained(project, bound, {'state': 'drained', 'processed': answer['processed']})
 
 
-def work_availability(project: Path, config: dict, refreshes=(), *, now=None):
+def work_availability(project: Path, config: dict, refreshes=(), *, now=None, verify_ready=True):
     """Selected worker and sync share the same provider plan for ledger backlog."""
     from memvane.wiki.compile.wiki_compile_worker import compile_provider_engines
     from memvane.wiki.pipeline import api as pipeline
@@ -246,6 +247,7 @@ def work_availability(project: Path, config: dict, refreshes=(), *, now=None):
     from memvane.wiki.engines import api as engines
 
     compile_cfg = config.get('compile') or {}
+    verify_engines = (lambda job: verify_provider_engines(compile_cfg, job)) if verify_ready else None
     try:
         engines.refresh_provider_auth(project)
         with pipeline.open_pipeline(project, readonly=True) as store:
@@ -253,7 +255,7 @@ def work_availability(project: Path, config: dict, refreshes=(), *, now=None):
             blocked = store.blocked_card_targets(project, wiki_root_of(project, config))
             pending = ({**event, 'refreshAt': parse_ts(event.get('ts'))} for event in refreshes)
             return store.work_availability(source_engines=lambda job: compile_provider_engines(compile_cfg, job),
-                                           verify_engines=lambda job: verify_provider_engines(compile_cfg, job),
+                                           verify_engines=verify_engines,
                                            refreshes=pending, now=now, blocked_targets=blocked,
                                            engine_context=lambda job: verification_environment(project, compile_cfg,
                                                                                                  job.get('engine')))
@@ -268,6 +270,7 @@ def _quota_work(project, bound, refreshes=None):
     from memvane.wiki.card import api as wiki_freshness
     from memvane.wiki.compile import refresh_settlement
     from memvane.wiki.pipeline import api as pipeline
+    from memvane.wiki.verify import api as verify
 
     try:
         with pipeline.open_pipeline(project, readonly=True) as store:
@@ -283,7 +286,10 @@ def _quota_work(project, bound, refreshes=None):
         refreshes = [item for item in unresolved if not settings.excluded_source(
             item['sourcePath'], policy, wiki_source=True)]
     config = settings.find_project_config(str(project))['config']
-    return work_availability(project, config, refresh_settlement.unsettled(project, refreshes))
+    ready = verify.review_policy_known(project, bound[0].get('recallSettings', {}).get('skipPaths'), config=config)
+    work = work_availability(project, config, refresh_settlement.unsettled(project, refreshes), verify_ready=ready)
+    work['reviewPolicyKnown'] = ready
+    return work
 
 
 def _quota_drained(project, bound, result):
@@ -316,10 +322,11 @@ def _settle_lifecycle_result(project, bound, request, result, deadline) -> dict:
                          reason=result.get('reason') or 'lifecycle_failed', remaining=1)
     unreviewed = int(result.get('unreviewedGenerated') or 0)
     incomplete = result.get('incomplete') is True
-    if request is not None:
-        workspace.claim_lifecycle(project, **({'release': request} if incomplete else {'ack': request}))
     if result.get('dedupEligible'):
         _review_existing_cards(project, bound, request or {'trigger': 'session_start'}, result, deadline)
+    if request is not None:
+        # Hold the claim through judging and recording any vector continuation.
+        workspace.claim_lifecycle(project, **({'release': request} if incomplete else {'ack': request}))
     if incomplete:
         return _empty_lc(
             ran=True, unreviewed=unreviewed, incomplete=True,
@@ -365,11 +372,13 @@ def _run_service_lifecycle(project, bound) -> dict:
             return _empty_lc(incomplete=True, reason='owner_busy', remaining=1)
         if lc_state == 'progress':
             return _execute_lifecycle(project, bound, None, deadline)
-        if not _has_pending_dedup(project):
+        from memvane.wiki.compile.wiki_compile_retrieval import sweep_pending
+        scanning = sweep_pending(project)
+        if not scanning and not _has_pending_dedup(project):
             return _empty_lc()
         # Revive staged dedup pairs even without a new lifecycle request.
         _review_existing_cards(project, bound, {'trigger': 'session_start'},
-                               {'dedupEligible': True, 'dedupScanPending': False}, deadline)
+                               {'dedupScanPending': False}, deadline, scan=scanning)
         return _empty_lc(ran=True)
     # Before the compile worker, so any source rows can compile in this pass.
     return _execute_lifecycle(project, bound, request, deadline)
@@ -380,19 +389,55 @@ def _service_lifecycle(project, bound):
     return state['ran'], state['unreviewed']
 
 
-def _review_existing_cards(project, bound, request, result, deadline):
+def _overlay_contended(exc):
+    code = getattr(exc, 'sqlite_errorcode', None)
+    if code is not None:
+        return (code & 0xff) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+    # Python 3.9 exposes only SQLite's message, sometimes with a table name.
+    return isinstance(exc, sqlite3.OperationalError) and str(exc).partition(':')[0] in (
+        'database is locked', 'database table is locked', 'database schema is locked', 'database is busy')
+
+
+def _review_existing_cards(project, bound, request, result, deadline, *, scan=True):
     from memvane.wiki.dedup import api as dedup
     from memvane.wiki.compile.api import local_duplicate_pairs
+    from memvane.wiki.compile.wiki_compile_retrieval import revisit_missing_pair
     from memvane.wiki.workspace import api as workspace
 
+    logged = contended = False
+
+    def use_overlay(operation, *args):
+        nonlocal logged, contended
+        try:
+            return operation(*args)
+        except (OSError, ValueError, TypeError, LookupError, OverflowError, RecursionError, sqlite3.Error) as exc:
+            if _overlay_contended(exc):
+                contended = True
+                raise
+            recheck(bound)  # A changed selection is not a disposable cache failure.
+            if not logged:
+                dedup.log(f'SKIP: duplicate overlay ({type(exc).__name__})')
+                logged = True
+            return False
+
     try:
-        delay = dedup.review(str(project), deadline=deadline, local_pairs=local_duplicate_pairs)
+        delay = dedup.review(str(project), deadline=deadline,
+                             local_pairs=partial(use_overlay, local_duplicate_pairs) if scan else None,
+                             revisit=partial(use_overlay, revisit_missing_pair),
+                             more=bool(result.get('dedupScanPending')))
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        dedup.log(f'DEFER: existing card review ({type(exc).__name__})')
+        owner_busy = isinstance(exc, ResourceDeferred) and str(exc) == 'owner_busy'
+        delay = (30 if contended or owner_busy else 600) if _has_pending_dedup(project) else 0
+    try:
         if result.get('dedupScanPending'):
-            delay = max(delay, 30)
-        if delay:
-            # A delayed offer updates the running wake's revision. The current
-            # pass can ACK, and the successor reclaims the lifecycle request.
-            workspace.request_lifecycle(bound[0], request.get('trigger') or 'session_start', delay=delay)
+            workspace.request_lifecycle(bound[0], request.get('trigger') or 'session_start', delay=max(delay, 30))
+        elif delay:
+            from memvane.runtime import api as runtime
+            # If the queue drops the offer, the marker and ledger survive for the next natural wake.
+            offer = runtime.request('laya-compile', str(project), start=False, delay=min(delay, 10800))
+            if offer and offer.get('status') == 'deferred_queue_capacity':
+                dedup.log('DEFER: existing card review (wake queue full)')
     except (OSError, ValueError, sqlite3.Error) as exc:
         dedup.log(f'DEFER: existing card review ({type(exc).__name__})')
 
@@ -407,6 +452,19 @@ def _pending_discard_intents(project: Path, *, schedulable=True) -> int | None:
         return 0
     except (OSError, ValueError, sqlite3.Error):
         return None
+
+
+def _policy_held_review_targets(project, bound):
+    from memvane.wiki.compile import supersession
+    from memvane.wiki.verify import api as verify
+
+    try:
+        targets = supersession._open_targets(project)
+    except FileNotFoundError:
+        return ()
+    if targets and not verify.review_policy_known(project, bound[0]['recallSettings']['skipPaths']):
+        return targets
+    return ()
 
 
 def _backlog(project: Path, source: Path, bound):
@@ -433,7 +491,10 @@ def _backlog(project: Path, source: Path, bound):
         count = len(refresh_settlement.unsettled(project, active))
         from memvane.wiki.workspace import api as workspace
         count += len(workspace.read_queue(source))
-        return count + supersession.pending_work(project) + pending_discards
+        retirements = supersession.pending_work(project)
+        if retirements and (held_targets := _policy_held_review_targets(project, bound)):
+            retirements = supersession.pending_work(project, blocked_targets=held_targets)
+        return count + retirements + pending_discards
     except Exception:
         return None
 
@@ -467,7 +528,6 @@ def _startup_wiki_work(project):
 
 def _idle_locked(project: Path, source: Path, verify: Path, bound, *, include_lifecycle: bool = True, probe_publish=False):
     from memvane.wiki.card import api as wiki_freshness
-    from memvane.wiki.pipeline import api as pipeline
     from memvane.wiki.workspace import api as workspace
     try:
         # Before the 1.x cutover marker the next worker pass still has the migration to run.
@@ -498,10 +558,14 @@ def _idle_locked(project: Path, source: Path, verify: Path, bound, *, include_li
             return False
         quota = _quota_work(project, bound, active_unresolved)
         if quota is not None:
+            blocked_targets = (quota['quotaVerifyTargets'] if quota['reviewPolicyKnown']
+                               else supersession._open_targets(project))
             return not (any(quota['runnable'].values()) or (probe_publish and quota['publishHeld'])
-                        or supersession.pending_work(project, blocked_targets=quota['quotaVerifyTargets']))
-        if supersession.pending_work(project) or refresh_settlement.unsettled(project, active_unresolved):
+                        or supersession.pending_work(project, blocked_targets=blocked_targets))
+        held_targets = _policy_held_review_targets(project, bound)
+        if (supersession.pending_work(project, blocked_targets=held_targets)
+                or refresh_settlement.unsettled(project, active_unresolved)):
             return False
     except (OSError, ValueError, sqlite3.Error):
         return None
-    return not (_queue_busy(source) | _queue_busy(verify))
+    return not (_queue_busy(source) | (_queue_busy(verify) and not held_targets))
