@@ -6,6 +6,7 @@ import shutil
 from unittest.mock import patch
 
 from memvane.learning import default_renewal, default_renewal_plan as planning, selector_maintenance
+from memvane.learning.context_learning import bundle_adapter
 from memvane.learning.context_learning import learning_profile, project_scope, selector_heal, shared
 from memvane.learning.tests.integration import global_admission_fixture
 from memvane.learning.tests.renewal_fixture import RenewalFixture
@@ -164,7 +165,7 @@ class HistoricalCacheRenewal(FixtureCase):
                       return_value=listing['codex']), \
                 patch.object(selector_heal, 'running_adapter', side_effect=lambda: roots[selected[0]] /
                              'memvane/learning/context_learning/adapter.py'), \
-                patch.object(shared, '__file__', str(roots[order[0]] / 'memvane/learning/context_learning/shared.py')), \
+                patch.object(bundle_adapter, '__file__', str(roots[order[0]] / 'memvane/learning/context_learning/bundle_adapter.py')), \
                 patch.object(selector_heal, 'official_runtime', return_value=(data['runtime_file'], data['model'])), \
                 patch.object(selector_maintenance, '_heal_and_warm', return_value=None):
             FixtureProvider().install(fixture)

@@ -541,12 +541,14 @@ from pathlib import Path
 from unittest.mock import patch
 from memvane.learning import default_renewal, default_renewal_plan as plan
 from memvane.learning.context_learning import global_selector as selector, global_selector_apply as apply
-from memvane.learning.context_learning import project_scope, selector_heal
+from memvane.learning.context_learning import bundle_adapter, project_scope, selector_heal
 from memvane.learning.tests.integration.test_global_selector import READY, _RecordingTrainer
 from memvane.runtime import api as runtime
 from tests.support.fake_provider import FixtureProvider
 Path(selector.__file__).resolve().relative_to(Path.cwd())
 data = json.loads(Path(sys.argv[1]).read_text())
+# The released writer's sitecustomize points shared.__file__ at this bundle.
+bundle_adapter.__file__ = str(Path(data['running']) / 'memvane/learning/context_learning/bundle_adapter.py')
 fixture = unittest.TestCase()
 FixtureProvider().install(fixture)
 try:
@@ -605,7 +607,7 @@ from pathlib import Path
 from unittest.mock import patch
 from memvane.journal.api import select_route
 from memvane.learning import default_renewal
-from memvane.learning.context_learning import host_inventory, shared
+from memvane.learning.context_learning import bundle_adapter, host_inventory
 from memvane.learning.tests.history.test_selector_historical_world_1118 import HistoricalApproval
 from memvane.runtime import api as runtime
 from tests.support.fake_provider import FixtureProvider
@@ -635,7 +637,7 @@ try:
         installed = json.loads(os.environ['MV121_CHILD'])
         case.running = Path(installed['running'])
         case.claude, case.codex = installed['claude'], installed['codex']
-        shared.__file__ = str(case.running / 'memvane/learning/context_learning/shared.py')
+        bundle_adapter.__file__ = str(case.running / 'memvane/learning/context_learning/bundle_adapter.py')
         with patch.object(case, 'select'):
             case.host_stand_ins()
     else:

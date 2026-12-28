@@ -27,6 +27,7 @@ import secrets
 from memvane.diagnostics.api import telemetry_emit
 from memvane.kernel.errors import _query_only_uri
 
+from .bundle_adapter import adapter_path
 from .compact_input import derive
 from .contracts import digest, validate_label, validate_request
 from .dataset import read_private_json
@@ -47,7 +48,7 @@ def inference_argv(policy, operation):
     if operation not in ('segment', 'predict'):
         raise ValueError('invalid_shared_inference_operation')
     argv = policy.get('trainerArgv') if isinstance(policy, dict) else None
-    current = Path(__file__).with_name('adapter.py')
+    current = adapter_path()
     if (not isinstance(argv, list) or len(argv) != 3
             or any(not isinstance(value, str) or not Path(value).is_absolute()
                    for value in argv)):
@@ -143,7 +144,7 @@ def _policy(root, *, capture=False):
     if type(value["maxLoadPerCpu"]) not in (int, float) or not .1 <= value["maxLoadPerCpu"] <= 4:
         raise ValueError("invalid_shared_load")
     argv = value["trainerArgv"]
-    adapter = Path(__file__).with_name("adapter.py").resolve()
+    adapter = adapter_path().resolve()
     general_grant=None
     fenced=False
     from . import project_scope

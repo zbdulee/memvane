@@ -28,6 +28,7 @@ import time
 from unittest import mock
 
 from memvane.learning import default_enrollment, project_learning_setup as setup
+from memvane.learning.context_learning import bundle_adapter
 from memvane.learning.context_learning import host_inventory, learning_profile, selector_heal, shared, teacher_state
 from memvane.learning.context_learning.store import canonical
 from memvane.learning.tests.old_bundle_121 import EnabledInstall, Interrupted, old_bundle
@@ -117,8 +118,8 @@ class LocalInstall(EnabledInstall):
     def setUp(self):
         FixtureCase.setUp(self)
         from memvane.kernel import hook_budget
-        original_shared = shared.__file__
-        self.addCleanup(setattr, shared, '__file__', original_shared)
+        original_bundle_adapter = bundle_adapter.__file__
+        self.addCleanup(setattr, bundle_adapter, '__file__', original_bundle_adapter)
         budget = mock.patch.object(hook_budget, '_deadline', None)
         budget.start()
         self.addCleanup(budget.stop)

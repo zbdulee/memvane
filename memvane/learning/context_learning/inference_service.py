@@ -9,6 +9,7 @@ from pathlib import Path
 import sys
 import time
 
+from .bundle_adapter import adapter_path
 from . import resident
 from .idle_release import release_idle as _release_idle
 from .inference_identity import IdentityCache, has_evidence
@@ -632,7 +633,7 @@ def _policy(state, pointer_name, *, deadline):
             or type(policy['timeoutSeconds']) is not int or not 1 <= policy['timeoutSeconds'] <= 30
             or type(policy['maxRssMib']) is not int or not 128 <= policy['maxRssMib'] <= 8192):
         raise ServiceFailure('request_rejected')
-    adapter = Path(__file__).with_name('adapter.py').resolve()
+    adapter = adapter_path().resolve()
     normalized = {**policy, 'trainerArgv': inference_argv(
         policy['trainerArgv'], adapter, deadline=deadline,
         attested_adapter_sha256=attested_adapter(state))}

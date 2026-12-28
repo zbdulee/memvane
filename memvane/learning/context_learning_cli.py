@@ -4,6 +4,7 @@ import argparse
 import json
 import sys
 
+from memvane.learning.context_learning.bundle_adapter import adapter_path
 from memvane.learning.context_learning.contracts import digest
 from memvane.learning.context_learning.jobs import cancel_job, job_status, label_job
 from memvane.learning.context_learning.offline import approve_review, review_view, build_manifest, load_manifest
@@ -85,7 +86,7 @@ def execute(args):
     if args.command in ('run-local-cycle','run-due-cycle'):
         argv=read_private_json(args.trainer_argv_json)
         from pathlib import Path
-        adapter=Path(__file__).with_name('context_learning')/'adapter.py'
+        adapter=adapter_path()
         trainer_type=(VerifiedLayaTrainer if isinstance(argv,list) and len(argv)==3 and
             Path(argv[1]).resolve()==adapter.resolve() else LocalTrainer)
         trainer=trainer_type(argv,max_seconds=args.max_seconds,

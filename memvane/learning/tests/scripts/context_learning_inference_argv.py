@@ -6,6 +6,7 @@ import sys
 import tempfile
 from unittest.mock import patch
 
+from memvane.learning.context_learning import bundle_adapter
 from memvane.learning.context_learning import shared
 from memvane.learning.context_learning.adapter import EDIT_INPUT_VIEW
 from memvane.learning.tests.support import REPO
@@ -50,7 +51,7 @@ with tempfile.TemporaryDirectory(prefix='qmd-inference-argv-') as name:
                                   'end': len(text), 'text': text, 'sha256': sha}]}, {}
 
     with patch.object(Path, 'home', return_value=root), \
-            patch.object(shared, '__file__', str(installed / 'shared.py')), \
+            patch.object(bundle_adapter, '__file__', str(installed / 'bundle_adapter.py')), \
             patch('memvane.learning.context_learning.local_cycle.LocalTrainer', SegmentTrainer), \
             patch('memvane.kernel.hook_budget.remaining', return_value=8):
         old = root / 'retired' / 'adapter.py'

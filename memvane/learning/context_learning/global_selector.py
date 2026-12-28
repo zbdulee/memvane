@@ -27,6 +27,7 @@ from . import global_selector_diagnostics as diagnostics
 from . import global_selector_read as read_mod
 from . import global_selector_rules as rules
 from . import global_selector_wake as wake
+from .bundle_adapter import adapter_path
 from . import resident
 from .contracts import digest
 from .dataset import read_private_json
@@ -173,7 +174,7 @@ def _make_trainer(groot: Path, policy: dict, trainer_factory, *, control=None, f
     if trainer_factory is not None:
         trainer = trainer_factory(policy)
     else:
-        if Path(policy['trainerArgv'][1]).resolve() != Path(__file__).with_name('adapter.py').resolve():
+        if Path(policy['trainerArgv'][1]).resolve() != adapter_path().resolve():
             raise ValueError('invalid_global_trainer')
         from . import shared
         trainer = VerifiedLayaTrainer(

@@ -26,6 +26,7 @@ from unittest import mock
 from memvane.kernel.memvane_version import version_key
 from memvane.learning import default_renewal_plan as planning, project_learning_setup as setup
 from memvane.learning import selector_maintenance
+from memvane.learning.context_learning import bundle_adapter
 from memvane.learning.context_learning import (adapter, adapter_binding, inference_identity,
                                                learning_profile, live_select, project_scope,
                                                selector_heal, shared)
@@ -200,9 +201,9 @@ class AdapterUpdate(RenewalFixture):
     # Client paths.
     @contextmanager
     def from_running(self):
-        """``live_select`` resolves the adapter next to itself: the running bundle's."""
-        with mock.patch.object(live_select, '__file__',
-                               str(self.running / 'memvane/learning/context_learning/live_select.py')):
+        """Make the adapter path come from the simulated running bundle."""
+        with mock.patch.object(bundle_adapter, '__file__',
+                               str(self.running / 'memvane/learning/context_learning/bundle_adapter.py')):
             yield
 
     def choose(self):
@@ -344,7 +345,7 @@ class AdapterUpdate(RenewalFixture):
         settled = self.targets()
         # Codex 1.0.18: its recall serves the hybrid rank without asking the selector.
         self.running, self.plugin = codex_previous, PREVIOUS
-        shared.__file__ = str(codex_previous / 'memvane/learning/context_learning/shared.py')
+        bundle_adapter.__file__ = str(codex_previous / 'memvane/learning/context_learning/bundle_adapter.py')
         with mock.patch('memvane.learning.api.select_published', side_effect=AssertionError('selector asked')):
             (chosen, reason, fallback), events, _err = self.recall()
         self.assertEqual((chosen, reason, fallback), (POOL, 'ranked', 'laya_selector_older_plugin_version'))
@@ -356,7 +357,7 @@ class AdapterUpdate(RenewalFixture):
         self.assertEqual(settled, self.targets())
         # Claude 1.0.19 again: nothing to renew, nothing to prepare, nothing rewritten.
         self.running, self.plugin = claude_running, RUNNING
-        shared.__file__ = str(claude_running / 'memvane/learning/context_learning/shared.py')
+        bundle_adapter.__file__ = str(claude_running / 'memvane/learning/context_learning/bundle_adapter.py')
         with self.updating() as log:
             self.maintenance()
         self.assertEqual((log.runs, log.renewals, log.heals, log.steps),

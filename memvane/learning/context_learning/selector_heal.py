@@ -31,6 +31,8 @@ import stat
 import subprocess
 import time
 
+from .bundle_adapter import adapter_path
+
 POLICY = 'live-selector.json'
 PREPARE_SECONDS = 120
 
@@ -40,7 +42,7 @@ class HealRefused(RuntimeError):
 
 
 def running_adapter():
-    return Path(__file__).with_name('adapter.py').resolve()
+    return adapter_path().resolve()
 
 
 def namespace(project, home=None):

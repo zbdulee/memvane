@@ -562,7 +562,7 @@ def violation(policy,sample,rows,baseline_swap,*,calibration_policy=None,report=
         if sample['available_percent']<policy.min_available_percent:return 'relative_available'
     else:
         if sample['pressure']=='critical':return 'os_memory_pressure'
-        from context_learning.bounded_calibration import verdict
+        from memvane.runtime.api import calibration_verdict as verdict
         scoped=verdict(report,calibration_policy)
         if not scoped['ready']:return scoped['reason']
     if sample['swap_bytes']-baseline_swap>sample['total_bytes']*policy.max_swap_growth_fraction:return 'swap_growth'
@@ -842,8 +842,8 @@ def _run_job(args,root,result,released):
     with Lease(root,shared=shared_test(args),errors=released) as lease:
         calibration=None;calibration_policy=None
         if getattr(args,'calibration_envelope',None):
-            from context_learning.bounded_calibration import load
             if args.kind not in ('test','model-test') or args.max_seconds>30:raise GuardError('calibration_requires_short_test')
+            from memvane.runtime.api import load_calibration as load
             calibration=load(args.calibration_envelope,command)
             calibration_policy={**calibration['policy'],'calibration':calibration}
         policy=Policy()
@@ -906,11 +906,11 @@ def _run_job(args,root,result,released):
             # The run record exists from here on: a failure stops the run, never refuses it.
             save()
             if calibration is not None:
-                from context_learning.bounded_calibration import _sha
                 claims=private_dir(root/'calibrations');nonce=uuid.uuid4().hex
                 try:claim=os.open(claims/(calibration['runId']+'.json'),os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
                 except FileExistsError:raise GuardError('calibration_already_consumed') from None
                 with os.fdopen(claim,'w') as stream:
+                    from memvane.runtime.api import calibration_sha as _sha
                     json.dump({'run':str(run),'expiresMono':calibration['expiresMono'],'nonce':nonce,
                         'envelopePath':str(Path(args.calibration_envelope).resolve()),'envelopeSha256':_sha(calibration)},stream)
                     stream.flush();os.fsync(stream.fileno())

@@ -12,6 +12,7 @@ from pathlib import Path
 import sys
 
 from memvane.settings import api as qmd_config
+from memvane.learning.context_learning.bundle_adapter import adapter_path
 from memvane.learning.context_learning.contracts import digest
 from memvane.learning.context_learning.dataset import read_private_json
 from memvane.learning.context_learning.local_cycle import LocalTrainer, VerifiedLayaTrainer, _atomic_json
@@ -83,7 +84,7 @@ def run(project: Path) -> dict:
     anchor = previous.get("next_due") if isinstance(previous, dict) else "first"
     cycle_id = "auto-" + digest(canonical([policy["versionId"], anchor]))[:20]
     argv = read_private_json(policy["trainerArgvJson"])
-    adapter = Path(__file__).with_name("context_learning") / "adapter.py"
+    adapter = adapter_path()
     trainer_type = (VerifiedLayaTrainer if isinstance(argv, list) and len(argv) == 3
                     and Path(argv[1]).resolve() == adapter.resolve() else LocalTrainer)
     trainer = trainer_type(argv, max_seconds=policy["maxSeconds"],

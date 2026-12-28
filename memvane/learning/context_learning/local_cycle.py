@@ -17,6 +17,7 @@ import stat
 import subprocess
 import time
 
+from .bundle_adapter import adapter_path
 from .contracts import digest
 from .cycle_policy import promotion_decision, selection_score
 from .dataset import read_private_json
@@ -417,7 +418,7 @@ class VerifiedLayaTrainer(LocalTrainer):
         super().__init__(argv, scratch_dir=isolated_temp_dir, **kwargs)
         self.deadline = deadline
         self.isolated_temp_dir = self.scratch_dir
-        expected=Path(__file__).with_name('adapter.py').resolve()
+        expected=adapter_path().resolve()
         if len(self.argv)!=3 or Path(self.argv[1]).resolve()!=expected or not Path(self.argv[2]).is_absolute():
             raise ValueError('invalid_verified_laya_command')
         from .adapter import model_identity

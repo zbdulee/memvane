@@ -573,7 +573,7 @@
       "layer": "adapter",
       "pinned": false
     },
-    "memvane/learning/context_learning/bounded_calibration.py": {
+    "memvane/learning/context_learning/bundle_adapter.py": {
       "context": "learning",
       "layer": "adapter",
       "pinned": false
@@ -2284,6 +2284,7 @@
     "entry/run.py",
     "entry/setup.py",
     "memvane/__init__.py",
+    "memvane/learning/context_learning/adapter.py",
     "memvane/provider/adapters/local_embed_provider.py",
     "memvane/provider/adapters/laya_local_embed_worker.mjs",
     "memvane/provider/adapters/laya_qmd_chunking.mjs",

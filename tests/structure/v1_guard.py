@@ -1257,6 +1257,8 @@ def inspect(config, baseline=None, root=ROOT):
     issues = {f'G{i}': [] for i in range(1, 9)}
     stdlib = _stdlib()
     issues['G1'].extend(errors)
+    issues['G1'].extend(f'pinned_path:{path}' for path in config['pinned_paths']
+                        if not (root / path).exists())
     names = {_module_name(path): path for path in trees}
     for src, tree in trees.items():
         for lineno, dst in _import_targets(tree, src, names):

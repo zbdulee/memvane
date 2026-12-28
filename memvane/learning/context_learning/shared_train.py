@@ -9,6 +9,7 @@ import json
 import time
 from pathlib import Path
 
+from .bundle_adapter import adapter_path
 from .shared_train_rules import (
     due_threshold as _due_threshold,
     initial_input_view,
@@ -219,7 +220,7 @@ def train_due(root, policy, *, trainer_factory=None):
     if current and _shared._hash(incumbent) != current["artifact_sha256"]:
         raise ValueError("shared_incumbent_changed")
     if trainer_factory is None:
-        adapter = Path(_shared.__file__).with_name("adapter.py")
+        adapter = adapter_path()
         if Path(policy["trainerArgv"][1]).resolve() != adapter.resolve():
             raise ValueError("invalid_shared_trainer")
         trainer = _shared.VerifiedLayaTrainer(policy["trainerArgv"], max_seconds=policy["safetySeconds"],
@@ -396,7 +397,7 @@ def observe_trial(root, policy, *, trainer_factory=None):
             return report
     cases = [_shared._case(row[:6]) for row in clean]
     if trainer_factory is None:
-        adapter = Path(_shared.__file__).with_name("adapter.py")
+        adapter = adapter_path()
         klass = _shared.VerifiedLayaTrainer if Path(policy["trainerArgv"][1]).resolve() == adapter.resolve() else _shared.LocalTrainer
         trainer = klass(policy["trainerArgv"], max_seconds=policy["safetySeconds"],
                         max_rss_mib=policy["maxRssMib"],

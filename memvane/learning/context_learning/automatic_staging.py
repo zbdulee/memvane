@@ -13,6 +13,7 @@ import time
 
 from memvane.diagnostics.api import telemetry_emit
 
+from .bundle_adapter import adapter_path
 from .automatic_cohort import training_and_validation
 from .contracts import digest
 from .local_cycle import VerifiedLayaTrainer, _hash, ResourceDeferred, record_resource_defer
@@ -52,7 +53,7 @@ def _trainer(policy, factory, *, root=None, control=None, fds=(), coordination_f
         trainer=factory(policy)
         trainer.learning_control=control;trainer.inherited_fds=fds;trainer.coordination_fd=coordination_fd
         return trainer
-    adapter = Path(__file__).with_name('adapter.py').resolve()
+    adapter = adapter_path().resolve()
     if Path(policy['trainerArgv'][1]).resolve() != adapter:
         raise ValueError('invalid_shared_trainer')
     from .shared import resource_report

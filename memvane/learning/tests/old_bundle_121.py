@@ -36,7 +36,7 @@ from memvane.kernel.memvane_version import plugin_version
 from memvane.learning import default_enrollment, default_teacher_enable as enable
 from memvane.learning.context_learning import adapter, edit_git_migration, general_cohort
 from memvane.learning.context_learning import general_gold_ledger as ledger
-from memvane.learning.context_learning import shared, teacher_consent, teacher_state
+from memvane.learning.context_learning import bundle_adapter, shared, teacher_consent, teacher_state
 from memvane.learning.context_learning.contracts import digest
 from memvane.learning.context_learning.inference_identity import file_sha
 from memvane.learning.context_learning.store import canonical
@@ -54,7 +54,7 @@ PROMPT = 'what marker does the emerald heron keep?'
 # This bundle's hook children (hook-serve and the capture children) get the
 # same installed-host stand-ins as this process: synthetic bundle code
 # identity, host listings, the running adapter path and the running bundle
-# (``shared.__file__``). Old bundles only when explicitly requested (``patched=True``).
+# (``bundle_adapter.__file__``). Old bundles only when explicitly requested (``patched=True``).
 SITECUSTOMIZE = '''import json, os
 _raw = os.environ.get('MV121_CHILD')
 if _raw:
@@ -95,7 +95,12 @@ if _raw:
             for mod in (shared, general_teacher):
                 mock.patch.object(mod, 'resource_report', return_value=dict(ready)).start()
         if not config.get('whole_bundle'):
-            shared.__file__ = str(running / 'memvane/learning/context_learning/shared.py')
+            try:
+                from memvane.learning.context_learning import bundle_adapter
+            except ImportError:
+                shared.__file__ = str(running / 'memvane/learning/context_learning/shared.py')
+            else:
+                bundle_adapter.__file__ = str(running / 'memvane/learning/context_learning/bundle_adapter.py')
     _apply(json.loads(_raw))
 '''
 BUNDLE_PATHS = ('memvane', 'entry', 'hooks', 'package.json', '.claude-plugin', '.codex-plugin',
@@ -183,8 +188,8 @@ class EnabledInstall(RenewalFixture):
     def setUp(self):
         FixtureCase.setUp(self)
         from memvane.kernel import hook_budget
-        original_shared = shared.__file__
-        self.addCleanup(setattr, shared, '__file__', original_shared)
+        original_bundle_adapter = bundle_adapter.__file__
+        self.addCleanup(setattr, bundle_adapter, '__file__', original_bundle_adapter)
         budget = mock.patch.object(hook_budget, '_deadline', None)
         budget.start()
         self.addCleanup(budget.stop)

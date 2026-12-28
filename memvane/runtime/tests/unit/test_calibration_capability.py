@@ -99,7 +99,7 @@ class GuardCapability(FixtureCase):
                                      sample_seconds=2, calibration_envelope=str(self.path))
         for name in ('execution_hold', 'system_sample', 'processes', 'OwnedTree'):
             self.assertTrue(hasattr(guard, name), name)
-        with patch.dict(sys.modules, {'context_learning.bounded_calibration': self.m,
+        with patch.dict(sys.modules, {'context_learning.bounded_calibration': None,
                                       'context_learning.shared': shared}), \
                 patch.object(self.m, 'claim_root', return_value=runtime), \
                 patch.dict(vars(guard), {'execution_hold': lambda: False,

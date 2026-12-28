@@ -13,6 +13,7 @@ import time
 
 from memvane.learning.types import SELECTOR_ADMISSION_SECONDS
 
+from .bundle_adapter import adapter_path
 from .compact_input import derive_for_selection
 from .contracts import digest
 from .dataset import read_private_json
@@ -140,7 +141,7 @@ def choose(state_dir, prompt, rows, *, corpus_fingerprint, deadline=None,
                 or type(policy['maxRssMib']) is not int
                 or not 128 <= policy['maxRssMib'] <= 8192):
             return None, 'invalid_policy', {}
-        adapter = Path(__file__).with_name('adapter.py').resolve()
+        adapter = adapter_path().resolve()
         from .adapter_binding import BindingTimeout, attested_adapter, inference_argv
         argv_started = time.perf_counter()
         try:

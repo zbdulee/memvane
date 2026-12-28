@@ -1,0 +1,18 @@
+# 학습 공용 경로와 보정 API
+
+실행 중인 번들의 학습 어댑터는 `bundle_adapter.adapter_path()`에서 찾는다. 호출부는 경로를 해석하는 시점을 정한다. 이 시점은 저장된 `trainerArgv`와 결속 기록을 대조할 때 쓰는 문자열에 영향을 준다. `tests/structure/context-map.json`은 어댑터의 상대 경로를 고정하고 `v1_guard.py`는 경로가 없으면 G1 오류를 낸다.
+
+개발 가드의 명시적 보정은 `memvane.runtime.api`의 보정 창 로드, 자원 판정, 보정 해시를 사용한다. 짧은 검사 제한, 시작 전 거절, 진행 기록 이후의 중단은 기존 가드의 결과 처리 경로를 따른다.
+
+## CGC 영향
+
+CodeGraphContext의 worktree 경로 지정 호출·import 조회를 소스 검색과 대조한다. 이름이 흔한 `load`, `_sha`, `_policy`는 동명 결과가 섞인다. 직접 호출은 모듈과 함수 본문을 함께 확인한다.
+
+| 경계 | 제품 호출부 | 테스트 호출부와 대역 |
+|---|---|---|
+| 개발 가드 보정 | `development_guard.run_job → _run_job`, `_run_job → violation` | `tests/guard/development_guard_test.py`, runtime의 `test_calibration_capability.py` 및 `test_calibration_policy.py` |
+| 추론과 등록 | `inference_service._policy`, `live_select.choose`, `selector_heal.running_adapter`, `shared.inference_argv`, `shared._policy` | `test_adapter_update_119.py`, `test_host_inventory_119.py`, `test_inference_service_119.py`, `test_context_learning_inference_service.py`, `test_context_learning_selector_heal_rebind.py`, `context_learning_inference_argv.py` |
+| 학습 실행 | `local_cycle.VerifiedLayaTrainer.__init__`, `automatic_staging._trainer`, `shared_train.train_due`, `shared_train.observe_trial`, `global_selector._make_trainer`, `context_learning_auto.run`, `context_learning_cli.execute` | `test_context_learning_local_adapter_binding.py`, `test_context_learning_project_worker.py`, 공유 학습 scenario 스크립트, `renewal_fixture.py` 및 이를 사용하는 프로젝트·갱신·출시 이력 테스트 |
+| 구조 검사 | `tests/structure/v1_guard.py`의 `main → inspect` | `static.test.mjs`와 `guard-rules.test.mjs` |
+
+`project_scope`, `runtime_authorization`, `adapter_binding`, `project_learning_setup`, `default_renewal_plan`은 다른 번들의 절대 경로와 파일도 확인한다. 이 경로 판정과 영속 기록을 읽고 쓰는 경계는 기존 모듈에 있다.
