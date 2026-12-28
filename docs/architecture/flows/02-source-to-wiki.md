@@ -1,9 +1,9 @@
 # 02 원본 소스에서 위키 카드까지
 
-원본(raw) Markdown의 변경은 두 입력을 통해 위키 source queue에 들어갑니다.
+원본(raw) 텍스트 문서의 변경은 두 입력을 통해 위키 source queue에 들어갑니다.
 
-- 편집 hook 이벤트(`enqueue_payload`)
-- sync가 감지한 변경 목록(`enqueue_changed_sources`)
+- 편집 hook 이벤트(`enqueue_payload`): hook은 `.memvane/compile/edit-inbox.jsonl`에만 append하고, compile worker가 이를 source queue로 옮깁니다.
+- sync가 감지한 변경 목록(`enqueue_changed_sources`): source queue에 바로 넣습니다.
 
 두 경우 모두 메타데이터만 append하며 LLM을 호출하지 않습니다. 이후 비동기 worker `process_job`이 route identity·경로 범위·안정 snapshot·비용 가드를 통과한 job에 대해서만 extractor(모델 호출 경계)를 실행합니다. 그 결과로 위키 카드와 verify 대상이 만들어집니다.
 
@@ -13,17 +13,19 @@
 flowchart TD
   subgraph IN["입력"]
     PT["편집 hook payload run-hook 경유 엔진만"]
-    SY["sync 가 감지한 변경 md 목록"]
+    SY["sync 가 감지한 변경 원문 목록"]
   end
   subgraph ENQ["동기 enqueue 위키 소유 모듈 LLM 호출 없음"]
     GT{"event scope compile queue 경로 게이트"}
     NQ["queued 0 과 사유 반환"]
-    PR["pending refresh 기록"]
-    WK["request_compile wake 요청"]
+    PR["편집 이벤트 기록"]
+    WK["laya-compile wake 요청"]
   end
+  IB[("edit-inbox.jsonl .memvane/compile")]
   SQ[("compile source queue .memvane/compile")]
   PLG[("wiki freshness pending ledger")]
-  subgraph WRK["비동기 compile worker process_job"]
+  subgraph WRK["비동기 compile worker"]
+    AB["recover_pending_refreshes 편집 inbox 흡수"]
     RI{"selected route identity 일치"}
     KP["skipped 기록 후 job 보존"]
     SC{"source 경로 확장자 컬렉션 role 검사"}
@@ -39,11 +41,15 @@ flowchart TD
   SY --> GT
   GT -->|"거부"| NQ
   GT -->|"편집 이벤트 통과"| PR
-  PR --> PLG
-  PR --> SQ
+  PR --> IB
+  PR --> WK
   GT -->|"sync 경로 revision hash 중복 인식"| SQ
   SQ --> WK
-  WK -.->|"비동기 실행"| RI
+  WK -.->|"비동기 실행"| AB
+  IB -.-> AB
+  AB --> PLG
+  AB -->|"미해결 이벤트"| SQ
+  SQ -.->|"queue claim 후 process_job"| RI
   RI -->|"불일치 또는 route 사라짐"| KP
   KP --> CL
   RI -->|"일치"| SC
@@ -65,7 +71,8 @@ flowchart TD
 - [`wiki_compile_enqueue.enqueue_changed_sources`](../../../memvane/wiki/intake/wiki_compile_enqueue.py)의 docstring과 진입 가드: sync 경로입니다. docstring에 따르면 LLM을 호출하지 않고 메타데이터만 append합니다. `compile_gate`·`_safe_queue_path`·후보 산출 단계 중 하나에서 걸리면 사유만 반환합니다.
 - [`memvane/wiki/intake/wiki_compile_enqueue.py:169-185`](../../../memvane/wiki/intake/wiki_compile_enqueue.py#L169-L185): 수동 sync는 이번 wake 대상 행에 대해서만 revision hash를 계산합니다. 덕분에 enqueue 후 snapshot을 기록하기 전에 실패했다가 재시도하더라도 같은 revision의 행을 알아봅니다. hash가 없는 legacy 행은 억제하지 않고 유지합니다.
 - [`memvane/wiki/intake/wiki_compile_enqueue.py:186-190`](../../../memvane/wiki/intake/wiki_compile_enqueue.py#L186-L190): 기록된 행이나 대기 중인 wake가 있으면 `wiki_selected_laya.request_compile`을 호출합니다.
-- [`memvane/wiki/intake/wiki_compile_enqueue.py`](../../../memvane/wiki/intake/wiki_compile_enqueue.py)의 `enqueue_payload`: 편집 이벤트 경로입니다. 이벤트 종류, `postToolUse` 설정, compile gate, queue 경로를 차례로 검사합니다. `wiki_freshness.record_pending_refresh`가 None을 반환하면 enqueue하지 않습니다.
+- [`memvane/wiki/intake/wiki_compile_enqueue.py`](../../../memvane/wiki/intake/wiki_compile_enqueue.py)의 `enqueue_payload`: 편집 이벤트 경로입니다. 이벤트 종류, `postToolUse` 설정, compile gate, queue 경로를 차례로 검사합니다. hook은 `pending_only=True`로 호출하며, `wiki_freshness.record_pending_refresh`가 `edit-inbox.jsonl`에 이벤트를 한 줄 append합니다. source queue에는 쓰지 않습니다. 이어서 `host_response._record_edit_compile`이 `laya-compile` wake를 요청합니다.
+- [`wiki_compile_worker.recover_pending_refreshes`](../../../memvane/wiki/compile/wiki_compile_worker.py): inbox를 `wiki-pipeline.sqlite3`의 pending ledger로 흡수하고, 미해결 이벤트마다 source queue에 job을 넣습니다.
 - [`memvane/wiki/intake/wiki_compile_enqueue.py:377-380`](../../../memvane/wiki/intake/wiki_compile_enqueue.py#L377-L380): `enqueue_payload`는 host가 이미 해석하고 증명한 payload를 받으며, dict가 아닌 입력은 `invalid_payload`로 돌려줍니다.
 - [`wiki_compile_worker.process_job`](../../../memvane/wiki/compile/wiki_compile_worker.py)의 반환 계약과 selected route 검사: 반환값에 verify 대상 카드 목록이 포함됩니다. selected route identity가 바뀌었거나 route가 사라졌으면 `skipped`로 기록하고 job을 보존합니다.
 - [`wiki_compile_worker.process_job`](../../../memvane/wiki/compile/wiki_compile_worker.py)의 원문 진입 검사: 다음 경우를 `extractor_failed`로 기록합니다: 경로 탈출, 원문 텍스트 확장자(`source_text.is_source_text`: `.md`·`.markdown`·`.mdx`·`.txt`·`.rst`·`.adoc`)가 아닌 파일, 숨김 경로, 컬렉션 불일치, compile source role이 아닌 파일.

@@ -22,7 +22,7 @@ flowchart TD
     SB{"sandbox 또는 headless 감지"}
     PL["payload 임시 파일 보관"]
     RT{"classify-hook route 판정"}
-    CA["exec laya_host_response serve-stdin"]
+    CA["exec entry/run.py hook-serve"]
     BL["exit 3 request refused"]
     LG["legacy route 없음 작업 없음"]
     ON{"update-queued 이고 settings.json 있음"}
