@@ -23,9 +23,8 @@ CACHE_FILE = 'file-digests.json'
 SCHEMA = 'memvane-file-digests-v1'
 MAX_ROWS = 65536
 MAX_BYTES = 16 * 1024 * 1024
-# One wrapper per (cache file, hasher name, hasher), so the in-process cache
-# (``kernel.persistent_identity``) keys on a stable digest function.
-_WRAPPERS = {}
+# One parsed snapshot per process. Individual proofs keep their own writes.
+_LOADED = (None, {})
 
 
 def _identity(info):
@@ -51,6 +50,17 @@ def _private_dir(path):
             and not stat.S_IMODE(info.st_mode) & 0o077)
 
 
+def _read_rows(fd):
+    with os.fdopen(os.dup(fd), 'rb') as source:
+        document = json.loads(source.read(MAX_BYTES + 1).decode('utf8'))
+    rows = document.get('rows') if isinstance(document, dict) else None
+    if not isinstance(rows, dict) or document.get('schema') != SCHEMA:
+        return {}
+    return {key: row for key, row in rows.items()
+            if isinstance(row, list) and len(row) == 5
+            and all(type(item) is int for item in row[:4]) and _value(row[4]) is not None}
+
+
 class Digests:
     """The rows of one cache file, loaded once and written once by ``flush``."""
 
@@ -61,6 +71,7 @@ class Digests:
         self.changed = False
 
     def _load(self):
+        global _LOADED
         if self.rows is not None:
             return self.rows
         self.rows = {}
@@ -76,19 +87,20 @@ class Digests:
                     or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) & 0o077
                     or info.st_size > MAX_BYTES):
                 return self.rows
-            with os.fdopen(os.dup(fd), 'rb') as source:
-                document = json.loads(source.read(MAX_BYTES + 1).decode('utf8'))
+            # Check the current cache file, even when this process parsed it already.
+            # A replacement, rewrite or permission change invalidates the snapshot.
+            key = (self.path, info.st_dev, *_identity(info))
+            loaded_key, rows = _LOADED
+            if key != loaded_key:
+                rows = _read_rows(fd)
+                if _identity(os.fstat(fd)) != _identity(info):
+                    return self.rows
+                _LOADED = (key, rows)
+            self.rows.update(rows)
         except (OSError, ValueError, UnicodeError, RecursionError):
             return self.rows
         finally:
             os.close(fd)
-        rows = document.get('rows') if isinstance(document, dict) else None
-        if not isinstance(rows, dict) or document.get('schema') != SCHEMA:
-            return self.rows
-        for key, row in rows.items():
-            if (isinstance(row, list) and len(row) == 5
-                    and all(type(item) is int for item in row[:4]) and _value(row[4]) is not None):
-                self.rows[key] = row
         return self.rows
 
     def lookup(self, key, info):
@@ -136,35 +148,23 @@ def cache_for(path):
     return Digests(generation.parent.parent / CACHE_FILE)
 
 
-def digest(path, hasher, cache, name):
-    """``hasher(path)``, reused from this process or from ``cache`` while the
-    file's identity is unchanged; the caller flushes ``cache``."""
-    from memvane.kernel.persistent_identity import cached_by_identity
-    token = (str(cache.path), name, hasher)
-    holder = _WRAPPERS.get(token)
-    if holder is None:
-        if len(_WRAPPERS) >= 64:
-            _WRAPPERS.clear()
-        holder = _WRAPPERS[token] = [None, cache]
-        holder[0] = lambda target: _persisted(target, hasher, holder[1], name)
-    holder[1] = cache
-    return cached_by_identity(path, holder[0])
-
-
-def _persisted(path, hasher, cache, name):
-    key = name + '\0' + str(path)
-    try:
-        info = os.lstat(path)
-    except OSError:
+def digest(path, hasher, cache, name, *, info=None):
+    """Reuse a digest only for a live matching file identity. The caller flushes the cache."""
+    if cache.path is None:
+        from memvane.kernel.persistent_identity import cached_by_identity
+        return cached_by_identity(path, hasher)
+    if info is None:
+        try:
+            info = os.lstat(path)
+        except OSError:
+            return hasher(path)
+    if not stat.S_ISREG(info.st_mode):
         return hasher(path)
-    value = cache.lookup(key, info) if stat.S_ISREG(info.st_mode) else None
+    key = name + '\0' + str(path)
+    value = cache.lookup(key, info)
     if value is not None:
         return value
     value = hasher(path)
-    try:
-        after = os.lstat(path)
-    except OSError:
-        return value
-    if stat.S_ISREG(info.st_mode) and _identity(after) == _identity(info):
+    if _identity(os.lstat(path)) == _identity(info):
         cache.store(key, info, value)
     return value

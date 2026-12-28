@@ -124,8 +124,12 @@ class DefaultAttestation(AttestedInstall):
 
     def test_generation_directory_io_fails_before_comparing_the_inventory(self):
         real_scan = os.scandir
+        model_dir = Path(self.manifest['modelPath']).parent
+        model_dir_inode = model_dir.stat().st_ino
+
         def stalled(directory):
-            if isinstance(directory, (str, Path)) and Path(directory) == Path(self.manifest['modelPath']).parent:
+            inode = os.fstat(directory).st_ino if isinstance(directory, int) else os.stat(directory).st_ino
+            if inode == model_dir_inode:
                 raise OSError(errno.EIO, 'fixture directory enumeration')
             return real_scan(directory)
         with patch.object(os, 'scandir', side_effect=stalled):
