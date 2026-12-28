@@ -785,8 +785,7 @@ def prepare_plan(root, config, store, selected_route, blocked):
                     'planId': plan_id, 'proposals': proposals, 'excluded': excluded, 'retry': retry,
                 }))
                 return True
-        # Rule 1: recover a concurrently published inventory under the same project key.
-        _publish_current_plan(root, config, store, plan_id, proposals, excluded, blocked)
+        _publish_current_plan(root, config, store, plan_id, proposals, excluded, blocked)  # Rule 1: a lost race is read back.
         current = json.loads(store.meta_get(VERIFY_RETRO_PLAN_KEY))
         entries = store.suppression_rows(VERIFY_RECHECK_KIND)
     for target, row in entries.items():
