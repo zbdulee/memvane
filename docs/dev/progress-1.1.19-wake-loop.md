@@ -159,19 +159,22 @@ key가 같다는 것은 설치 기록 파일이 그대로라는 뜻이다. 아�
 |---|---|
 | `local_duplicate_pairs`와 `revisit_missing_pair` | 경로·권한·형식 오류(`OSError`, `ValueError`, `TypeError`, `LookupError`, `OverflowError`, `RecursionError`), SQLite 오류는 트랜잭션을 롤백한다. 두 콜백은 공통으로 경합을 검토 경계에 넘기고 나머지는 선택 경로를 재확인한 뒤 캐시 사용을 건너뛴다. 원장에 넣지 못한 쌍의 완료 표시는 커밋되지 않는다. |
 | `drain_pairs` | 스냅샷·판정·저장·복구·경로 확인 중 I/O·값·SQLite 오류는 검토 경계로 간다. 쌍 닫기 실패는 직접 30초 이상을 반환한다. 병합은 삭제가 끝난 뒤, 폐기 복구는 원장 커밋 뒤에만 sync를 보낸다. 같은 입력의 다음 회차에는 그 변경이 남아 있지 않다. 부재 쌍은 닫기 전 sync가 없다. |
-| `_review_existing_cards` | 검토 중 `OSError`, `ValueError`, `sqlite3.Error`면 읽을 수 있는 대기 쌍에 30초를 준다. 제안 자체의 오류는 기록하고 원장·표시를 다음 외부 wake에 맡긴다. |
+| `_review_existing_cards` | 검토 중 `OSError`, `ValueError`, `sqlite3.Error`면 읽을 수 있는 대기 쌍이 있을 때 검색 캐시 BUSY·LOCKED만 30초 뒤, 나머지는 600초 뒤에 다시 시도한다. 원장 닫기만 실패하면 저장된 판정으로 30초 뒤 다시 닫는다. 제안 자체의 오류는 기록하고 원장·표시를 다음 외부 wake에 맡긴다. |
 | `_run_service_lifecycle` | claim 읽기·쓰기 실패는 실패 상태를 반환한다. 소유 중이면 대기한다. 자식 실행·경로 재확인 실패는 claim을 풀고 다시 던진다. 상태·ACK 오류나 처리하지 않은 예외는 런타임 실패 재시도와 한도를 따른다. 프로세스 중단은 미승인 요청·원장으로 재개한다. 캐시 확인 자체는 sync를 보내지 않는다. |
 
 ### 유료 호출
 
-- 후보 조건, 억제 기록, 판정 함수, 회차당 판정 한도(`dedupPairsPerScan`)는 그대로다. 새 유료 호출 경로는 없다.
-- 원장에 넣은 쌍은 `_has_pending_dedup`이 이어서 판정한다. 조사 요청이 없어도 멈추지 않는다.
-- 같은 내용의 카드에서 같은 상대를 넣는 것은 한 번이다. 쌍 하나는 양쪽 카드에서 최대 두 번 들어가며, 판정이 끝난 두 번째는 억제 기록이 막는다.
-- 총 호출은 늘지 않지만 120초 대기와 불필요한 조사가 없어지므로 같은 호출이 더 짧은 시간에 몰릴 수 있다.
+자동 검토의 유료 판정은 원장 예약 뒤에만 시작한다. 새 카드 작성 시점의 판정은 아직 쌍 행이 없어 이 규칙을 적용하지 않는다. 자동 작성은 `write_sibling`이 별도로 시도 수와 시각을 기록한다.
+
+1. 카드 부재, 저장 판정, 억제 증거는 예약 대기 중에도 확인한다. CLI 후보가 없으면 그대로 둔다. 쌍의 대기 또는 전역 식힘 중에는 예약을 쓰지 않는다.
+2. `card_write_lock`과 `mutation_lock` 안에서 선택 경로를 확인한다. 남은 시간이 30초 미만이면 쓰기와 호출을 생략한다. 그 외에는 `save_review_checkpoint`로 queued 행의 `payload_json`에 `judgeAttempts`와 `judgeDue`를 기록한다. 쓰기 실패 시 호출하지 않는다.
+3. 잠금을 풀고 실행한다. 미저장 시도가 n번이면 다음 허용 시각은 예약 시각에서 `min(b × 2^n, 10800)`초 뒤다. b는 `max(30, cooldownSeconds)`로 기본 600초다. 총 횟수 제한은 없다. 벽시계 기준으로 잠든 시간도 포함한다. 남은 시간이 10,860초를 넘으면 시계 후퇴로 보고 한 번 허용하되 시도 수는 유지한다.
+4. 판정을 저장하면 두 키가 사라진다. 저장 전 예외·중단·증거 변경 때는 남는다. 실행 전 거절이나 CLI 부재가 확인되면 이전 값으로 되돌린다. 되돌리기 실패 시 그 쌍만 늦어진다. 증거 없는 75는 시도로 센다. 증거 없는 127은 다음 CLI를 시도하고 뒤 후보가 실행 전 거절돼도 예약을 유지한다. 모두 127이면 예약 한 번에 최대 세 번 실행한다.
+5. 카드 내용과 설정이 바뀌거나 쌍을 닫고 다시 등록해도 미저장 시도는 유지한다. 다시 등록할 때는 `_review`만 지운다. 보존 정리가 done 행을 지우면 다음 등록부터 새 쌍이다. 프로젝트의 동시 검토는 기존 worker 소유권에 의존한다.
 
 ### 회차 수
 
-카드 N장, 확인할 카드 U장, 어휘 순회가 새로 넣는 쌍 P개, 카드 한 장에서 넣는 쌍의 최대 수 k, 유료 판정이 필요한 쌍 J개(원장에 남아 있던 쌍과 어휘·벡터 순회가 넣은 쌍), 회차당 판정 한도 q(`dedupPairsPerScan`, 기본 8)다. 도중에 카드가 바뀌지 않고, 시간 한도에 걸리지 않고, 판정이 실패하지 않는 경우다.
+카드 N장, 확인할 카드 U장, 어휘 순회가 새로 넣는 쌍 P개, 카드 한 장에서 넣는 쌍의 최대 수 k, 유료 판정이 필요한 쌍 J개(원장에 남아 있던 쌍과 어휘·벡터 순회가 넣은 쌍), 회차당 판정 한도 q(`dedupPairsPerScan`, 기본 8)다. 도중에 카드가 바뀌지 않고, 시간 한도에 걸리지 않고, 미저장 시도 대기가 없고 판정이 실패하지 않는 경우다.
 
 - 조사: `C = ceil(N / 300)`
 - 순회: 쌍이 없으면 정확히 `S = ceil(U / 50)`. 쌍이 있으면 `S <= floor((U + P) / 50) + floor(P / 10) + k + 1`
@@ -195,13 +198,13 @@ key가 같다는 것은 설치 기록 파일이 그대로라는 뜻이다. 아�
 
 쌍이 있는 행의 S와 전체는 시제품으로 센 값이고 모두 위 범위 안에 있다.
 
-순회나 판정만 남은 회차 사이는 30초다. 9,567장의 첫 순회는 192회차이고 사이가 191번이므로 최소 약 95분이다.
+실패나 예약 대기가 없는 순회·판정 회차 사이는 30초다. 9,567장의 첫 순회는 192회차이고 사이가 191번이므로 최소 약 95분이다.
 
 ### 순회 중 판정 실패
 
-`e1162cd4`의 순서를 유지한다. 매번 순회 한 회차를 먼저 진행하고 판정한다. 다음 wake는 하나이고 지연은 `max(순회가 남으면 30초, drain_pairs가 돌려준 지연)`이다. 판정 실패가 있어도 다음 회차는 순회부터 진행한다. 순회용 30초 wake를 따로 내지 않는다. 외부 wake가 없고 CLI가 매번 실패하면 최초 호출부터 T초 동안 호출은 식힘 d초 기준 최대 `1 + floor(T/d)`회다(기본 d=600, 실행 시간 제외). 기존과 같이 별도 편집·조사 등 다른 wake가 오면 그때도 식힘과 큐 순서를 적용한다. 재시도 횟수 제한은 없다.
+어휘 순회를 한 회차 진행한 뒤 원장의 쌍을 시도 수가 적은 순으로 본다. 시도 수가 같으면 등록 순서를 따른다. 실패·예약 쓰기 실패·전역 식힘은 회차를 멈추고 b초 뒤 다시 확인한다. 판정 쓰기만 실패해도 `_hold_unpersisted_verdict`가 프로젝트 전체에 `dedup_judge` 식힘을 건다. 카드 변경으로 적용하지 못하면 60초 뒤 확인한다.
 
-비용은 남은 순회도 실패 지연만큼 느려지는 점이다. 24회차에서 첫 쌍이 계속 실패하면 회차 사이 대기는 23×600초다. 그 뒤에도 실패가 계속되면 판정만 재시도하며 뒤의 쌍은 앞 쌍을 기다릴 수 있다.
+쌍 하나의 예약 대기는 뒤의 쌍을 막지 않는다. 실패 지연이 없고 어휘 순회나 벡터 조사가 남으면 30초 뒤 진행한다. 대기만 남으면 쌍별 `max(30, min(남은 초, b))` 중 최솟값을 쓴다. 회차 한도나 시간 한도에 닿으면 최소 30초를 둔다. 외부 wake가 먼저 와도 각 행의 시각을 확인한다. 총 호출 수는 제한하지 않는다.
 
 ### 깨진 캐시
 
@@ -244,14 +247,14 @@ key가 같다는 것은 설치 기록 파일이 그대로라는 뜻이다. 아�
 | 상태 | 결과 | 다음 wake | 유료 |
 |---|---|---|---|
 | 조사 끝, 순회 남음 | 순회만 이어감 | 30초 뒤 compile, 최대 S회 | 0 |
-| 조사·순회 끝, 판정할 쌍만 남음 | 판정만 이어감. 순회와 조사 요청 없음 | 30초 뒤 compile, 최대 D회 | 회차당 최대 q, 모두 J |
+| 조사·순회 끝, 실패나 예약 대기 없이 판정할 쌍만 남음 | 판정만 이어감. 순회와 조사 요청 없음 | 30초 뒤 compile, 최대 D회 | 회차당 최대 q, 모두 J |
 | 위 상태에서 compile이 새 카드를 쓰거나 병합이 카드를 바꿈 | 대기 쌍만 판정. 그 카드는 확인 안 됨으로 남음 | 대기 쌍은 위와 같음. 그 카드는 다음 수명 주기 요청 | 그 카드 때문에 더하는 호출 0 |
 | 조사 남음, 순회 남음 | 한 회차에 둘 다 진행 | 기존 compile 재시도 | 0 |
 | 조사 남음, 순회 끝 | 조사만 진행 | 기존 compile 재시도 | 0 |
 | 둘 다 끝, 변경 없음 | 할 일 없음 | 없음 | 0 |
 | 새 요청이 순회 도중 도착 | 새 조사 C회차, 순회는 되돌지 않음 | 요청의 wake | 0 |
 | 순회 도중 카드 변경·추가 | 그 카드만 다시 봄 | 이어지는 30초 wake | 새 증거의 J회 |
-| 어휘 쌍 대기 중 한 카드 부재, 정상 캐시에서 같은 바이트로 복귀 | 두 경로를 다시 확인하고 대기·억제 증거가 없으면 쌍을 넣음 | 다음 순회 | 부재 중 0, 복귀 후 1, 같은 증거로 추가 0 |
+| 어휘 쌍 대기 중 한 카드 부재, 정상 캐시에서 같은 바이트로 복귀 | 두 경로를 다시 확인하고 대기·억제 증거가 없으면 쌍을 넣음 | 다음 순회 | 부재 중 0, 복귀 후 예약 대기가 끝나면 1, 같은 저장 증거로 추가 0 |
 | 영구 사용 불가 캐시와 부재 쌍 | 회차당 로그 1건, 쌍 닫음 | 부재 쌍 1개면 compile 1, sync 1로 종료 | 0 |
 | 캐시 BUSY·LOCKED와 부재 쌍 | 대기 유지, sync 0 | 30초 이상 뒤 compile 1회 | 0 |
 | 부재 쌍 닫기 실패 | 대기 유지, 이 쌍의 sync 0 | 30초 이상 뒤 compile | 0 |
@@ -288,15 +291,46 @@ key가 같다는 것은 설치 기록 파일이 그대로라는 뜻이다. 아�
 | 한 카드의 조회가 늘 시간 초과 | 1초 뒤 끝난 것으로 적고 로그 | 30초 뒤 다음 카드 | 0 |
 | 카드 스냅샷 불가(128 KB 초과 등) | 쌍을 닫음. 양쪽에서 최대 2번만 들어감 | 없음 | 0 |
 | 판정 CLI 없음 | 쌍은 대기 | 자연 wake | 0 |
-| CLI 계속 실패 | 순회 한 회차 뒤 앞 쌍 재시도 | d초 뒤 compile | T초에 최대 1 + floor(T/d) |
-| 판정 저장 후 쓰기 실패 | 저장된 판정 재사용 | 60초(닫기만 실패하면 30초) 뒤 compile | 추가 0 |
-| 이미 대기 중인 쌍의 prepared discard_intent가 계속 복구되지 않음 | 순회는 진행, 쌍은 보존 | 60초마다 compile | 0 |
+| CLI 계속 실패 | 예약 시각까지 같은 쌍의 실행을 보류 | 실패 직후 b초 뒤 compile | 한 쌍 timeout, 기본값으로 24시간에 12회 |
+| 판정 저장 후 게시·닫기 실패 | 저장된 판정 재사용 | 60초(닫기만 실패하면 30초) 뒤 compile | 추가 0 |
+| 이미 대기 중인 쌍의 prepared discard_intent가 계속 복구되지 않음 | 순회는 진행, 쌍은 보존 | 순회가 남으면 30초, 끝나면 60초마다 compile | 0 |
 | wake 요청 실패·용량 초과 폐기 | 표시와 대기 쌍 유지, 로그 | 다음 sync 게시 또는 compile | 추가 0 |
 | 순회 중 identity 변경 | swept를 비우고 표시 유지, 전 카드 재확인 | 다음 회차 | 증거 일치 0, 나머지 J회 |
 | 원장 손상 | 판정 중단, 원장과 캐시 보존 | 복구 뒤 자연 wake | 0 |
 | 같은 초 같은 바이트 또는 재부팅으로 장치 번호만 변경 | 같은 SHA의 완료 행 유지 | 없음 | 0 |
 | 중복 검토 꺼짐, compile 꺼짐 | 검토 0초로 끝, 표시는 남음 | 없음. 켜면 이어감 | 0 |
 | A의 명령이 끝나지 않는 호스트 | 명령을 맡은 프로세스만 최대 120초 대기 | 공유 중 30초 간격 | 0 |
+
+### B의 판정 예약
+
+칸은 「이 사건의 실행 횟수, 다음 wake」다. n은 저장된 시도 수, b는 기본 600초다. 「예약 대기」는 `judgeDue`까지 호출 0이고 `max(30, min(남은 시간, b))`마다 확인한다는 뜻이다. 다른 실패 없이 순회가 남았으면 30초마다 돈다.
+
+| 사건 | 새 행 | 실패 n번, 시각 지남 | 판정 저장됨 | 억제 기록 있음 |
+|---|---|---|---|---|
+| 성공 | 1, 닫음 | 1, 닫고 n 지움 | 0, 적용하고 닫음 | 0, 닫음 |
+| 일시적 CLI 실패 | 1, n=1, b | 1, n+1, b | 호출 없음 | 호출 없음 |
+| 첫 CLI만 증거 없는 127 | 첫 CLI 1, 다음 CLI 1, 닫음 | 같음, n 지움 | 호출 없음 | 호출 없음 |
+| 모든 CLI가 증거 없는 127 | 최대 3, n=1, b | 최대 3, n+1, b | 호출 없음 | 호출 없음 |
+| 모든 CLI 없음(증거 있음) | 0, 행 그대로, 자연 wake | 0, n 유지, 자연 wake | 0, 적용하고 닫음 | 0, 닫음 |
+| 실행 전 자원 거절 | 0, 행 그대로, b | 0, n 유지, b | 호출 없음 | 호출 없음 |
+| 전역 식힘 중 | 0, 쓰기 0, b | 0, 쓰기 0, b | 0, 적용하고 닫음 | 0, 닫음 |
+| 호출 뒤 예외 | 1, n=1, b | 1, n+1, b | 적용 중 예외: 0, b | 0, b |
+| 호출 전 중단 | 0, n=1, 예약 대기 | 0, n+1, 예약 대기 | 0, 다시 적용 | 0, 닫음 |
+| 호출 뒤 중단 | 1, n=1, 예약 대기 | 1, n+1, 예약 대기 | 0, 다시 적용 | 0, 닫음 |
+| 원장 쓰기 실패(예약부터) | 0, b | 0, n 유지, b | 닫기 실패: 0, 30초 | 닫기 실패: 0, 30초 |
+| 원장 쓰기 실패(판정 저장부터) | 1, n=1, b | 1, n+1, b | 해당 없음 | 해당 없음 |
+| 판정 쓰기만 실패(작은 쓰기는 성공) | 1, n=1, 전역 식힘, b | 1, n+1, 전역 식힘, b | 해당 없음 | 해당 없음 |
+| 다른 프로세스가 잠금 보유, 풀린 뒤 30초 이상 남음 | 기다린 뒤 1 | 같음 | 기다린 뒤 0 | 기다린 뒤 0 |
+| 다른 프로세스가 잠금 보유, 풀린 뒤 30초 미만 | 0, 30초 | 0, n 유지, 30초 | 기다린 뒤 0 | 기다린 뒤 0 |
+| 잠금을 쓸 수 없음 | 0, b | 0, n 유지, b | 0, b | 0, b |
+| 호출 중 잠금이 고장 남 | 1, n=1, b | 1, n+1, b | 해당 없음 | 해당 없음 |
+| 호출 중 내용 변경 | 1, n=1, 60초 뒤 예약 대기 | 1, n+1, 60초 뒤 예약 대기 | 해당 없음 | 해당 없음 |
+| 회차 사이 내용 변경 | 새 내용으로 1 | 새 내용으로 1, 미저장 시 n+1 | 판정을 버리고 새 행처럼 1 | 기록이 안 맞으므로 남은 n에 따름 |
+| 카드 부재 | 0, 닫고 sync 1 | 0, 닫고 sync 1, n 남음 | 0, 닫고 sync 1 | 같음 |
+| 닫혔다가 다시 등록 | 새 행 | n과 시각을 이어받음 | `{}`, 새 행처럼 1 | 기록이 맞으면 등록하지 않음 |
+| 시계 후퇴 | 영향 없음 | 남은 대기가 10,860초 이하면 기다림, 넘으면 1, n+1 | 영향 없음 | 영향 없음 |
+
+죽은 프로세스의 예약도 미저장 시도로 센다. v1.1.18의 빈 payload는 새 행으로, `_review`가 있는 행은 저장 판정으로 읽는다. `RuntimeError`처럼 검토 경계를 벗어나는 예외에는 런타임 재시도가 적용된다. 이때도 예약은 유지된다.
 
 ## 더 단순한 대안
 
@@ -337,6 +371,7 @@ key가 같다는 것은 설치 기록 파일이 그대로라는 뜻이다. 아�
 | `review_context` | `run`, `recover_published_merges`, sync의 `runnable_sweep`(디렉터리 생성 안 함) |
 | `sweep_pending` | `_run_service_lifecycle`, sync의 `_after_sync` → `_wake_capacity_jobs` → `_has_open_wiki_work` → dedup API |
 | `record` | `lifecycle_requests.request` ← `workspace.request_lifecycle`. 지연 요청은 `_review_existing_cards`에서만 보냄 |
+| `_reserve_attempt`, `_made_no_call`, `judge_with_cli` | `_judge_and_resolve`에서 호출. `judge_pair`는 이 경로와 작성 시점의 `judge_new_page_duplicate`에서 사용 |
 | `wiki_dedup_review.run`, `drain_pairs` | `wiki/dedup/api.review`, `run` |
 | `request_lifecycle`(바꾸지 않음, 호출만 줄어듦) | `host_response._request_wiki_lifecycle`, `external_edits.drain`, `_review_existing_cards` |
 | `pipeline.dedup_pairs` | `records.dedup_queue` → `wiki_ledger` CLI, `_has_pending_dedup`, `wiki_dedup_resolve.main`, `wiki_dedup_review`, `wiki_dedup_scan.run` |
@@ -348,10 +383,12 @@ key가 같다는 것은 설치 기록 파일이 그대로라는 뜻이다. 아�
 | A | `test_host_bundle_handoff.py` | 설치 경로 밖은 메모리 백오프 유지. 한도 60초 이상 단정은 그대로 |
 | A | `test_host_inventory.py`, `test_listing_event.py`, `test_runtime_dispatch.py` | 실제 프로세스, v1.1.18 wake 행 보존, 프로젝트 로그 |
 | B | `test_sync_discard_intent_wake.py`, `test_sync_publish_held_wake.py` | 표시만 남은 sync 재개, 검토 불가, 종료와 기존 보류 작업 |
-| B | `test_sweep_wake.py` | 순회, 원장 기록과 재개, 요청 소비, 판정 호출 수 |
+| B | `test_sweep_wake.py` | 순회, 원장 기록과 재개, 요청 소비, 판정 호출 수, 잠금 오류와 벡터 조사 지연 |
+| B | `test_dedup_attempts.py`, `test_dedup_verdict_recovery.py` | 예약과 중단 복구, 전역 식힘과 쌍별 허용 시각, 판정 저장 |
+| B | `test_pipeline_store.py` | 재등록 시 판정 삭제와 미저장 시도 보존 |
 | A | `test_uninstalled_110.py`, `test_learning_wake_bundle.py`, `tests/e2e/handoff_four_processes.py`, resident의 번들 시험 | 기대값 그대로. 개발 사본이 실제 상태를 쓰지 않는지 확인 |
 | B | `test_selected_execution_queue.py`의 `test_lifecycle_worker_connects_dedup_review_to_the_compile_pass` | `request_lifecycle` 1회 단정을 compile wake 1회·조사 요청 0회로 바꿈 |
-| B | `test_wiki_auto_maintenance.py`, `test_automatic_wiki_dedup.py`, `test_dedup_verdict_recovery.py`, `test_retrieval_overlay.py`, `test_lifecycle_restart_recovery.py`, `test_lifecycle_compile_pass.py`, `test_lifecycle_requests.py` | 기대값 그대로 |
+| B | `test_wiki_auto_maintenance.py`, `test_automatic_wiki_dedup.py`, `test_retrieval_overlay.py`, `test_lifecycle_restart_recovery.py`, `test_lifecycle_compile_pass.py`, `test_lifecycle_requests.py` | 기대값 그대로 |
 
 ### 영속 데이터
 
@@ -362,6 +399,7 @@ key가 같다는 것은 설치 기록 파일이 그대로라는 뜻이다. 아�
 | `cards.sqlite`의 `swept` | `_sweep`, `refresh`·`revisit_missing_pair`(삭제), `overlay`(초기화) | `_sweep`, `_local_duplicate_for` | 없음 |
 | `cards.sqlite`의 `cards`·`search`·`seen` | `overlay`, `refresh` | `refresh`, `overlay_paths`, `_sweep` | 같은 모양 |
 | `state`의 identity·메타데이터/본문 커서·검색 상태 | `overlay`, `refresh`, `matches` → `sweep_state` | `refresh` → `overlay_value`, 검색 상태는 시험에서 확인 | `wiki_compile_retrieval`에서 같은 모양으로 씀 |
+| `dedup_pairs.payload_json` | `enqueue_dedup_pair`, `save_review_checkpoint` → `update_dedup_pair_payload` | `dedup_pairs` → `dedup_queue` → `_pair_entry`, 수동 해소 | 같은 writer, 예약 키 없음 |
 | `dedup_pairs` | `queue_dedup_pairs`(어휘·벡터), `finish_dedup_pair`, 판정 체크포인트 | 위 `dedup_queue` 호출부, `product_sync_worker._has_open_wiki_work` | 같은 모양 |
 | 수명 주기 요청·처리 파일 | `lifecycle_requests.record`·`claim`·`ack`·`release` | `pending_state`, `claim` | 같은 모양. `delay`가 붙은 순회용 요청이 있을 수 있음 |
 | `runtime-wakes.sqlite3` | `WakeQueue.offer`, `drain` | `drain`, timer, monitor, UI | 같은 모양 |
@@ -375,10 +413,9 @@ v1.1.18의 `runtime_work.WakeQueue.offer`, `wiki_compile_retrieval.local_duplica
 
 ## 회귀 시험
 
-`wiki/compile/tests/integration/test_sweep_wake.py`는 같은 fixture에서 캐시와 원장을 실제로 쓰고 판정 실행기와 수명 주기 자식만 대역으로 둔다. 실패한 한 쌍을 0초부터 600초 간격으로 7회 처리하면 `e1162cd4`와 이 구현 모두 실행기 호출 7회, 다음 지연 600초 7번, 방문 301장이다. 기준 코드는 조사 요청을 매번 남기고 이 구현은 조사 요청 0회다. `test_first_request_survives_before_the_marker`는 시작 표시 전의 요청도 다시 잡는다. prepared 폐기 복구 실패, 용량 초과로 버린 wake 뒤 identity 변경, 원장 기록 오류도 같은 fixture에서 검사한다.
+`wiki/compile/tests/integration/test_sweep_wake.py`는 같은 fixture에서 캐시와 원장을 실제로 쓰고 판정 실행기와 수명 주기 자식만 대역으로 둔다. 같은 쌍에 600초 간격으로 일곱 번 기회가 오면 판정은 3회이고, 지연은 600·600·30·600·30·30·600초다. 301장 순회는 끝난다. `test_first_request_survives_before_the_marker`는 시작 표시 전의 요청도 다시 잡는다. prepared 폐기 복구 실패, 용량 초과로 버린 wake 뒤 identity 변경, 원장 기록 오류도 같은 fixture에서 검사한다.
 
-
-벽시계가 아니라 개수와 상태를 단정한다. 가짜 목록 명령의 실행 횟수는 실행마다 한 줄을 붙이는 파일로 센다.
+주입한 시계로 호출 개수와 저장 상태를 단정한다. 가짜 목록 명령의 실행 횟수는 실행마다 한 줄을 붙이는 파일로 센다.
 
 | 시험 | 세는 것 |
 |---|---|
@@ -421,7 +458,7 @@ v1.1.18의 `runtime_work.WakeQueue.offer`, `wiki_compile_retrieval.local_duplica
 | `test_a_late_review_still_starts_the_sweep` | 남은 시간 7초 이하에서 표시 켜짐 |
 | `test_a_corrupt_overlay_is_rebuilt_by_the_next_use` | 손상 뒤 첫 사용 예외 1, 다음 사용 성공 |
 | `test_tagged_1118_lifecycle_request_runs_one_census` | v1.1.18이 쓴 지연·처리 중 요청에서 조사 1번 |
-| `test_a_failing_pair_keeps_the_retry_delay_while_the_sweep_advances` | 실패 7회에 간격 600초 7번, 301장 순회 완료, 대기 1 |
+| `test_sweep_advances_while_a_failed_pair_waits_for_its_next_attempt` | 판정 3회와 대기 4회, 301장 순회 완료, 대기 1 |
 
 ## 구현 순서
 
@@ -431,6 +468,9 @@ v1.1.18의 `runtime_work.WakeQueue.offer`, `wiki_compile_retrieval.local_duplica
 새 잠금, 새 wake 종류, 새 hook action, 새 설정 키는 없다. 목록 한도는 120초다.
 
 ## 남은 한계
+
+- 예약 직전 잠금이나 저장된 병합 처리에서 계속 예외가 나면 뒤의 쌍도 기다린다. 호출 가능 시간이 부족하면 무료 회차가 30초마다 반복될 수 있다.
+- 증거 없는 75와 예외는 전역 식힘을 걸지 않는다. 외부 wake가 잦으면 여러 쌍의 첫 시도가 몰릴 수 있다. 쌍마다 최대 3시간 대기한다. 시계 후퇴 때 전역 식힘은 최대 24시간이며 CLI 부재 때는 다음 자연 wake가 필요하다.
 
 - 기존 버전 디렉터리 안의 파일을 제자리에서 바꾸면 상위 디렉터리와 설치 기록이 그대로여서 변경을 늦게 알 수 있다. 루트 검증에서 드러나지 않는 변경은 성공 답이 만료될 때 다시 확인한다(정상 시계 기준 최대 1시간).
 
