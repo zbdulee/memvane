@@ -98,6 +98,8 @@ flowchart TD
     Resident[memvane/resident/resident_service.py]
     Embed[~/.local/state/memvane/v2/embed-runtime]
     Index[(memvane-db, published generations)]
+    Inbox[(.memvane/compile/edit-inbox.jsonl)]
+    Worker[memvane/wiki/compile/wiki_compile_worker.py]
     CompileQ[(.memvane/compile/wiki-pipeline.sqlite3)]
     Wiki[.memvane/wiki]
 
@@ -108,12 +110,16 @@ flowchart TD
     Route -->|selected| Resp
     Resp -->|recall reads| Index
     Resp -->|sync wake| Wakes
-    Resp -->|compile enqueue| CompileQ
+    Resp -->|compile hook appends| Inbox
+    Resp -->|compile wake| Wakes
+    Wakes --> Worker
+    Inbox --> Worker
+    Worker <-->|source and verify rows| CompileQ
     Wakes --> Sync
     Sync --> Resident
     Resident --> Embed
     Sync --> Index
-    CompileQ --> Wiki
+    Worker -->|cards| Wiki
     Wiki --> Sync
 ```
 
@@ -442,8 +448,8 @@ truncated sources or ungrounded claims):
 Recall admits a wiki card only when it is `status: verified`, was created by
 the plugin (`createdBy: memvane`, or the earlier plugin name `qmd-auto-context`), and has non-empty compiler-owned `sourceRevisions`. Source
 freshness is the index owner's job: it compares source hashes, queues refresh
-and regeneration, and publishes each document atomically; recall reads only
-the published generation.
+and regeneration, and publishes each document atomically. Recall searches only
+the published generation and checks the cited sources of the final cards.
 
 `generated`, `tentative`, `contested`, `discarded`, and `superseded` remain
 excluded. A provenance-free legacy `verified` is `unknown` and drops. Foreign
@@ -713,7 +719,7 @@ Expected empty-output cases:
 - no selected route (`legacy`), apart from the one SessionStart notice;
 - no results after filters;
 - edit outside the project's collection paths;
-- compile disabled or source outside raw/session/source Markdown scope.
+- compile disabled or source outside the raw/session/source text document scope.
 
 A selected route whose proof fails, a blocked route, or a failed route lookup
 exits 3 instead.
