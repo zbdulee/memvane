@@ -386,10 +386,12 @@ def _service_lifecycle(project, bound):
 def _review_existing_cards(project, bound, request, result, deadline, *, scan=True):
     from memvane.wiki.dedup import api as dedup
     from memvane.wiki.compile.api import local_duplicate_pairs
+    from memvane.wiki.compile.wiki_compile_retrieval import revisit_missing_pair
     from memvane.wiki.workspace import api as workspace
 
     try:
-        delay = dedup.review(str(project), deadline=deadline, local_pairs=local_duplicate_pairs if scan else None)
+        delay = dedup.review(str(project), deadline=deadline, local_pairs=local_duplicate_pairs if scan else None,
+                             revisit=revisit_missing_pair)
         if result.get('dedupScanPending'):
             workspace.request_lifecycle(bound[0], request.get('trigger') or 'session_start', delay=max(delay, 30))
         elif delay:

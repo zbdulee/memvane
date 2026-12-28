@@ -665,6 +665,20 @@ def matches(root, wiki, text, top_k, cap_chars, bound):
         return result
 
 
+def revisit_missing_pair(root, bound, left, right):
+    # Commit before closing the ledger pair. Keep all unrelated candidate edges.
+    base = source_text.compile_dir(root, create=False)
+    if base is None:
+        raise ValueError('selected_wiki_overlay_unsafe')
+    try:
+        (base / 'wiki-retrieval' / 'cards.sqlite').lstat()
+    except FileNotFoundError:
+        return
+    with overlay(root, bound) as db:
+        db.executemany("DELETE FROM swept WHERE path=? AND other IN ('', ?)",
+                       ((left, right), (right, left)))
+
+
 def local_duplicate_pairs(root, wiki, bound, deadline, accept, enqueue):
     """Commit the start separately. A failed enqueue must leave this sweep resumable."""
     from memvane.settings.api import SkipPaths

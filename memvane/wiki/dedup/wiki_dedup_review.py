@@ -142,7 +142,7 @@ def review_context(cwd):
     return (root, wiki, folder, bound, compile_cfg) if folder is not None else None
 
 
-def run(cwd: str, *, deadline=None, local_pairs=None) -> int:
+def run(cwd: str, *, deadline=None, local_pairs=None, revisit=None) -> int:
     """Return the delay in seconds for another pass, or zero when settled."""
     context = review_context(cwd)
     if context is None:
@@ -160,7 +160,7 @@ def run(cwd: str, *, deadline=None, local_pairs=None) -> int:
     candidates = ('codex', 'claude', 'hermes') if cli == 'host' else (cli,)
     available = [item for item in candidates if judge.is_available(compile_cfg, item)]
     return max(30 if scanning else 0,
-               drain_pairs(root, wiki, folder, bound, compile_cfg, rows, available, deadline))
+               drain_pairs(root, wiki, folder, bound, compile_cfg, rows, available, deadline, revisit))
 
 
 def _pair_entry(row: dict) -> dict:
@@ -200,7 +200,7 @@ def _finish_pair(root: Path, pair_key: str) -> bool:
         return False
 
 
-def drain_pairs(root, wiki, folder, bound, compile_cfg, rows, available, deadline):
+def drain_pairs(root, wiki, folder, bound, compile_cfg, rows, available, deadline, revisit):
     limit = judge.max_pairs_per_scan(compile_cfg)
     if limit <= 0:
         return 0
@@ -218,6 +218,8 @@ def drain_pairs(root, wiki, folder, bound, compile_cfg, rows, available, deadlin
                 break  # the CLI failed or is unavailable, so defer the rest of this batch too
             continue
         if finishable(wiki, entry, result):
+            if revisit and result['action'] == 'skipped' and not result.get('recorded'):
+                revisit(root, bound, entry['pageA'], entry['pageB'])
             if not _finish_pair(root, row['pairKey']):
                 retry = max(retry, 30)
         else:

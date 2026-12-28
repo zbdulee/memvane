@@ -39,9 +39,9 @@ def log(message):
     return implementation(message)
 
 
-def review(cwd, *, deadline, local_pairs):
+def review(cwd, *, deadline, local_pairs, revisit=None):
     from memvane.wiki.dedup.wiki_dedup_review import run as implementation
-    return implementation(cwd, deadline=deadline, local_pairs=local_pairs)
+    return implementation(cwd, deadline=deadline, local_pairs=local_pairs, revisit=revisit)
 
 
 def recover_published_merges(cwd):

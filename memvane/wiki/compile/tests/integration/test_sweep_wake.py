@@ -351,6 +351,24 @@ class SweepWake(FixtureCase):
             self.assertEqual([self.step(), self.step()], [30, 0])
         self.assertEqual(self.paid.call_count, 1)
 
+    def test_missing_pair_returns_with_identical_bytes(self):
+        self.cards(2, BODY)
+        target = self.wiki / '0001.md'
+        with patch.dict(os.environ, QMD_DEDUP_JUDGE='off'):
+            self.assertEqual([self.step(start=True), self.step()], [30, 0])
+        self.assertEqual(len(pipeline.dedup_queue(self.root)), 1)
+        target.unlink()
+        self.assertEqual(self.step(), 0)
+        self.assertEqual(pipeline.dedup_queue(self.root), [])
+        self.paid.assert_not_called()
+        target.write_text(BODY)
+        for _ in range(3):
+            self.step(start=True)
+            self.step()
+        self.assertEqual(self.paid.call_count, 1)
+        self.assertFalse(self.marker())
+        self.assertEqual(pipeline.dedup_queue(self.root), [])
+
     def test_sigkill_during_refresh_recovers_hot_journal(self):
         import signal
         import sys
