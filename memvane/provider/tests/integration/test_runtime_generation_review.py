@@ -59,6 +59,7 @@ class NamedGeneration(Machine):
         for name in ('nodeSha256', 'moduleEntrySha256', 'modelSha256'):
             self.assertEqual(changed[name], self.first[name])
         self.assertNotEqual(changed[runtime.FILES_SHA], self.first[runtime.FILES_SHA])
+
     def test_operations_return_the_sealed_generation_after_a_concurrent_switch(self):
         from contextlib import contextmanager
         self.model_bytes = Path(self.first['modelPath']).read_bytes()
@@ -129,6 +130,17 @@ class NamedGeneration(Machine):
         with self.assertRaises(runtime.RuntimeUnavailable):
             runtime.select(self.home)
         self.assertEqual(runtime.select_generation(self.first['generation'], self.home), self.first)
+
+        self.assertEqual(self.provision(), self.second)
+        self.assertEqual(runtime.select(self.home), self.second)
+
+    def test_provision_removes_staging_left_by_an_interrupted_copy(self):
+        stale = Path(self.second['generation']).parent / '.staging-interrupted'
+        stale.mkdir(mode=0o700)
+        (stale / 'partial').write_bytes(b'incomplete copy')
+
+        self.assertEqual(self.provision(), self.second)
+        self.assertFalse(stale.exists())
 
     def test_review_uses_named_generation_and_rejects_invalid_targets(self):
         from memvane.install import api as install_api
