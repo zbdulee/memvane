@@ -1,4 +1,4 @@
-"""Row-format generations: per-view card intervals, one head FTS, rollback deltas.
+"""Row-format generations: per-view card intervals, one head FTS, change deltas.
 
 A publication writes only the changed card rows, the matching head FTS rows,
 one sealed generation row and its deltas, then moves the head by CAS, all in
@@ -156,7 +156,7 @@ def fts_acc(rows):
 
 
 def deferred_physical(prior_physical, gen_id):
-    """The physical value a rollback seals when it defers the FTS physical digest."""
+    """The physical value a stored rollback generation seals in place of the FTS physical digest."""
     return v.digest('memvane-row-physical-deferred-v1', dict(prior=prior_physical, gen_id=gen_id))
 
 
@@ -413,7 +413,7 @@ class RowsMixin:
 
     @staticmethod
     def _apply_card_source_delta(db, view_id, ordinal, old, new):
-        """Close and/or open one card source interval and record its rollback delta."""
+        """Close and/or open one card source interval and record its change delta."""
         row = old if old is not None else new
         for value in (old, new):
             if value is not None:
@@ -475,7 +475,7 @@ class RowsMixin:
 
     @staticmethod
     def _apply_source_delta(db, view_id, ordinal, old, new):
-        """Close and/or open one source interval and record its rollback delta."""
+        """Close and/or open one source interval and record its change delta."""
         row = old if old is not None else new
         current = db.execute('SELECT path,observation_id FROM s_sources WHERE view_id=? AND path=? AND gen_to IS NULL',
                              (view_id, row['path'])).fetchone()
@@ -943,7 +943,7 @@ class RowsMixin:
                 spec = self._attestation(row['trust_digest'], cache=checked)
                 if spec['blob_sha'] != row['blob_sha'] or spec['policy_digest'] != handle.policy_digest:
                     v.fail('card_trust_mismatch')
-        # A rollback generation defers the physical digest to the next publication.
+        # A stored rollback generation left the physical digest to the next publication.
         deferred = None
         if generation['kind'] == 'rollback':
             prior = db.execute('SELECT physical_fts_digest FROM s_generations WHERE view_id=? AND ordinal=?',
