@@ -84,25 +84,32 @@ keeps an installed bundle of the same version.
 
 User-visible changes:
 
-- The first index of a newly onboarded project runs before other projects'
-  index and wiki work, and one pass is no longer limited to 64 cards. A work
-  already running is not interrupted. The build status names what is ahead
-  in the queue.
-- When semantic search is deferred at its deadline and the keyword search
-  finds nothing, recall searches once more word by word.
+- When the first index of a newly onboarded project is due, it goes ahead of
+  the other due work. After three failed passes in a row without progress it
+  returns to the normal order. One pass is no longer limited to 64 cards,
+  and running work is not interrupted. The build status shows the kind and
+  count of the work ahead. A project that agreed to diagnostics can read
+  why a first index failed through `memvane:logs`.
+- When semantic search did not run or was deferred and the keyword search
+  finds nothing, recall searches once more word by word if time is left.
 - The duplicate check over a large wiki continues where it stopped, skips
-  cards whose content did not change and stops when it is done. A paid
-  duplicate verdict that could not be saved is asked again after 600
-  seconds, then at doubled intervals up to 3 hours. The background processes
-  share one result of the host's plugin list, so a list command that does not
-  answer is not waited for by each of them.
+  cards whose content did not change and stops when it is done. The next
+  call for a duplicate verdict that could not be saved is scheduled 600
+  seconds later by default, then at doubled intervals up to 3 hours.
+- The background processes share one result of the host's plugin list, so a
+  list command that does not answer is not waited for by each of them.
 - While the project's Git or `skipPaths` policy cannot be read, a waiting
   review stays as it is with no paid call, and continues once the policy is
   readable. A retroactive review plan leaves out cards of excluded sources.
 - A review resumed by an engine environment change has an upper limit of paid
-  calls, and a review that ends without an answer records a reason per cause.
-- Codex runs for the wiki get no tools. The weekly, session and spend limit
-  messages of Claude pause the queue until the limit resets.
+  calls. A review that ends without an answer gets one correction review or
+  closes with a reason per cause, depending on the evidence.
+- Codex runs for the wiki are read-only with the shell, web search and other
+  tools turned off by configuration. The tools that remain are listed in the
+  [wiki engines README](../memvane/wiki/engines/README.md).
+- The weekly, session and spend limit messages of Claude pause that engine's
+  queue until the reset time, or until a backed-off recheck when the message
+  has no readable reset time.
 - A wiki lint counts broken or ambiguous `related` links, duplicate
   identities and unreadable cards with no paid call, and the dashboard
   Overview shows the counts. See the
@@ -111,20 +118,22 @@ User-visible changes:
   install state, the Trash included, is kept. When the index was already
   cleaned up, the project can be onboarded again at its new path. The
   conditions are in the [install README](../memvane/install/README.md).
-- The dashboard has one light theme, a one-column Overview and a Wiki page
-  with the card list on the left and the card on the right.
-- An account-wide Selector check with nothing to train opens at most once a
-  day while only an unsettled renewal remains.
+- The dashboard has one light theme and a one-column Overview. On a wide
+  window the Wiki page shows the card list on the left and the card on the
+  right.
+- While only the same unsettled renewals remain, an account-wide Selector
+  check that trains nothing is held for 24 hours.
 - Checking the sealed embedding runtime takes less CPU time.
 
 Upgrade notes:
 
-- No index rebuild, new extraction or manual step is needed. The embedding
-  provider, the worker and the embedding identity are unchanged.
+- No index rebuild or new extraction is needed. The embedding provider, the
+  worker and the embedding identity are unchanged.
 - The Codex marketplace entry names the release tag. Update a Codex install
   with the marketplace upgrade followed by
   `codex plugin add memvane@memvane-marketplace`
-  ([Codex release tag](#codex-release-tag)).
+  ([Codex release tag](#codex-release-tag)). `plugin add` also enables an
+  install that was disabled.
 - Installations with older hooks or workers still running after the update
   are unsupported. 1.1.18 refuses a cleanup record that carries the new
   reason `project_relocated`.
@@ -139,8 +148,8 @@ Known limitations:
   right after the call. The pair is judged again after its interval.
 - When the Git policy cannot be read while a changed source of a project
   with `skipPaths` is compiled, that compile can end without writing the
-  card, and an extraction already paid for can be discarded. Editing the
-  source again or a manual recompile writes it.
+  card, and an extraction already paid for can be discarded. Once the policy
+  is readable, editing the source or a manual recompile tries again.
 - A review whose policy read fails right after an index request can wait
   until the next session.
 - A waiting review stays deferred for the rest of a bundle version when a
@@ -154,17 +163,17 @@ Known limitations:
   option can discard one paid response.
 - One card revision can take up to 4 paid review calls per engine when the
   verifier CLI environment keeps changing and calls keep failing, and up to
-  16 when transport failures are mixed in. The count starts again after a
+  16 when transport failures are mixed in. These limits hold for a review
+  history that starts under 1.1.19; a review 1.1.18 already resumed can be
+  resumed once more after the update. The count starts again after a
   manual review, after a missing card returns, and after retention removes
   the closed review jobs (`TERMINAL_RETENTION_NS`).
 - `review_no_unreturned_entry` means no unreturned entry was found in the
   remaining records, not that none happened.
-- The account-wide Selector can open more than one empty check a day when a
-  renewal becomes unsettled and settles again within each pass. A batch
-  trained for other projects waits while an apply journal of an unsettled
-  namespace is open. See the [learning README](../memvane/learning/README.md).
-- A Hermes profile `config.yaml` that is a symbolic link is refused, and
-  generation uses the Hermes default model.
+- A batch the account-wide Selector trained for other projects waits while an
+  apply journal of an unsettled namespace is open. See the [learning README](../memvane/learning/README.md).
+- When no model is configured for Hermes wiki generation and the profile
+  `config.yaml` is a symbolic link, generation uses the Hermes default model.
 - Retained card-life transition and lineage rows accumulate with no pruning.
 
 ## After the release

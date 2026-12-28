@@ -70,7 +70,7 @@ resident service가 기록하고 `install.api.project_cleanup_status`가 읽는�
 
 임베딩 정체성(모델·토크나이저·chunker·차원·pooling·정규화·최대 토큰 길이·질의 및 문서 템플릿·context 여유)이 바뀌면 재빌드가 필요하다. 실행 방식만 바뀌면 백그라운드 sync owner가 정체성을 확인하고 재봉인한다.
 
-릴리스마다 직전 버전의 worker·provider SHA 쌍과 해당 코드에서 확인한 정체성을 알려진 이전 쌍 표에 넣고, 모르는 쌍은 거절한다.
+봉인 대상인 worker나 provider adapter가 바뀐 릴리스는 직전 버전의 worker·provider SHA 쌍과 해당 코드에서 확인한 정체성을 알려진 이전 쌍 표에 넣는다. 모르는 쌍은 거절한다.
 
 릴리스마다 `memvane/learning/context_learning/teacher_model_tiers.py`의 tier 표(Claude 모델 id, Codex slug 순서와 effort)를 각 호스트의 현재 모델·가격 문서와 다시 대조하고, `RELEASE`를 그 릴리스 버전으로 맞춘다.
 
@@ -87,4 +87,4 @@ resident service가 기록하고 `install.api.project_cleanup_status`가 읽는�
 
 제품이 받는 외부 바이트는 변하지 않는 주소와 해시로 고정한다. 주소 목록과 다운로드 호출은 `tests/structure/static.test.mjs`가 단정한다.
 
-버전 변경 후 최소 `npm run test:focused -- tests/plugin-manifest.test.mjs`를 실행하고, 릴리스 전에는 `npm test`를 실행한다.
+버전 변경 후 최소 `npm run test:focused -- tests/plugin-manifest.test.mjs`를 실행한다. 릴리스 전 검사와 전체 CI의 시점은 [Release Checklist](../../release.md)를 따른다.
