@@ -63,7 +63,7 @@ class LearningAdmissionMatrix(AdmissionCells, CycleFixture):
                 verdict = {**exc.report, 'reason': exc.report.get('reason', str(exc))}
         if not entered:
             seq = (apply.read_schedule(self.groot) or {}).get('scheduleSeq', 0)
-            result = selector._defer_before_start(self.groot, cycle_id, now, verdict, seq)
+            result = selector._defer_before_start(self.groot, cycle_id, now, verdict, {'seq': seq})
             # The obligation: a pending schedule at the retry due; never a job or an attempt.
             schedule = apply.read_schedule(self.groot)
             self.assertEqual((schedule['scheduleSeq'], schedule['reconcilePending'], schedule['nextCheckAtEpoch']),

@@ -23,6 +23,7 @@ import time
 from unittest import mock
 
 from memvane.learning import api as learning_api, default_enrollment, default_teacher_enable as enable
+from memvane.learning.context_learning import global_selector_handoff as selector_handoff
 from memvane.learning.context_learning import (
     edit_git_migration,
     general_teacher,
@@ -131,15 +132,15 @@ class _TwoProjectGlobalFixture(EnabledInstall):
         self.train_calls = []
         self.verify_calls = []
         self.schedule_clock = 1796000000.
-        handoff = global_selector.handoff_from_project
+        handoff = selector_handoff.handoff_from_project
         def handoff_at_fixture_time(root, project, **options):
             options.setdefault('now', self.schedule_clock)
             return handoff(root, project, **options)
-        self.patches.enter_context(mock.patch.object(global_selector, 'handoff_from_project',
+        self.patches.enter_context(mock.patch.object(selector_handoff, 'handoff_from_project',
             side_effect=handoff_at_fixture_time))
         # Without a fixture queue the account queue is never touched: an offer counts as queued.
-        request = global_selector._offer_wake
-        self.patches.enter_context(mock.patch.object(global_selector, '_offer_wake',
+        request = global_selector.wake.offer
+        self.patches.enter_context(mock.patch.object(global_selector.wake, 'offer',
             side_effect=lambda groot, queue=None: 'queued' if queue is None else request(groot, queue=queue)))
         real_teacher = general_teacher.process_pending_default
         report = mock.Mock(side_effect=lambda *a, **k: dict(READY, observed_at_mono=time.monotonic()))
@@ -425,7 +426,7 @@ class GlobalSelectorIntegrationTests(_TwoProjectGlobalFixture):
         self.assertEqual(second['status'], 'no_new_gold')
         self.assertEqual(second['freshGold'], 0)
         self.assertEqual(len(self.train_calls), 1)
-        scheduled = global_selector.schedule_if_needed(now=t0 + 10800.0)
+        scheduled = selector_handoff.schedule_if_needed(now=t0 + 10800.0)
         self.assertEqual(scheduled['status'], 'no_new_gold')
 
     def test_concurrency_locks_and_crash_recovery_at_each_boundary(self):

@@ -7,7 +7,9 @@ from pathlib import Path
 import subprocess
 import sys
 import unittest
+from unittest.mock import MagicMock, call, patch
 
+from memvane.wiki.dedup import wiki_dedup_review as review
 from memvane.wiki.workspace import api as workspace
 from tests.support.case import FixtureCase
 from tests.support.project import make_project
@@ -19,6 +21,18 @@ BLOCKED_WINDOW = 0.5
 
 
 class LockOrder(FixtureCase):
+    def test_reservation_locks_cards_before_wiki_until_the_write(self):
+        locks = MagicMock()
+        entry = {'_attempt': {}, '_basePayload': {}}
+        with patch.object(workspace, 'card_write_lock', locks.card), patch.object(
+                workspace, 'mutation_lock', locks.wiki), patch.object(workspace, 'recheck', locks.check), patch.object(
+                review.scan, 'save_review_checkpoint', locks.write), patch('time.time', return_value=100):
+            review._reserve_attempt(self.home, {}, entry, 'key', 600, float('inf'))
+        self.assertEqual(locks.mock_calls, [
+            call.card(self.home), call.card().__enter__(), call.wiki(self.home), call.wiki().__enter__(),
+            call.check({}), call.write(self.home, 'key', {'judgeAttempts': 1, 'judgeDue': 700}, None),
+            call.wiki().__exit__(None, None, None), call.card().__exit__(None, None, None)])
+
     def test_merge_waits_for_the_shared_card_write_lock(self):
         project = make_project(self.home, git=False)
         entities = project.wiki / 'entities'

@@ -168,17 +168,16 @@ def _inventory_error_reason(ns_root, exc, strict):
     if reason in TRANSIENT_READS:
         raise ResourceDeferred('global_inventory_unverified') from exc
     if reason in RENEWAL_READS:
-        status = _renewal_status(ns_root, reason)
+        status = _renewal_status(ns_root)
         if status == 'pending':
             raise NamespaceRenewalPending('global_inventory_unverified') from exc
         return status or reason
     return reason
 
 
-def _renewal_status(ns_root, reason):
+def _renewal_status(ns_root):
     from memvane.learning import default_enrollment, selector_maintenance
     from memvane.learning import selector_renewal_observation as observation
-    from . import host_inventory, learning_profile
 
     path = ns_root / default_enrollment.BINDING
     if not os.path.lexists(path):
@@ -186,25 +185,18 @@ def _renewal_status(ns_root, reason):
     try:
         project = read_private_json(path)['projectRoot']
         decision = selector_maintenance._selected_route(project)
-        if decision is None or not default_enrollment.authorized(project, ns_root):
+        if decision is None or not default_enrollment.bound(decision, project, ns_root):
             return None
-        # After restoration, an explicit opt-out ends the obligation even if the owner has an unpublished version.
-        if (reason != 'project_scope_renewal_pending'
-                and default_enrollment._opted_out(Path(project), learning_profile.effective_settings(project)) == 'disabled'):
-            return 'project_settings_disabled'
-        seen = observation.verdict(decision)
-        if seen is not None:
-            return {observation.REAPPROVAL_PENDING: observation.REAPPROVAL,
-                    **dict.fromkeys(observation.REOPENED, 'pending')}.get(seen, seen)
-        pending = (reason == 'project_scope_renewal_pending' or selector_maintenance._unpublished_version(decision)
-                   or host_inventory.stale_project_listing('codex', project))
-        if pending:
-            from .global_selector_sweep import remember_target
+        from . import global_selector_sweep as sweep
+        state = sweep.renewal_state(decision, ns_root, project)
+        if state == sweep.PENDING:
             try:
-                remember_target(ns_root, project)
+                sweep.remember_target(ns_root, project)
+            except ResourceDeferred:
+                raise
             except (OSError, ValueError):
-                pass  # Durable schedule recovery retains this pending inventory check.
-        return 'pending' if pending else None
+                pass  # A damaged sweep file is enumerated again, which releases the hold.
+        return observation.REAPPROVAL if state == observation.REAPPROVAL_PENDING else state
     except (FileNotFoundError, NotADirectoryError):
         return None
     except (OSError, sqlite3.Error, ResourceDeferred) as exc:

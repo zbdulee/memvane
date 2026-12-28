@@ -1653,7 +1653,8 @@ def _has_resumable_publish_held(root: Path, tables: dict, *, skip_paths=None) ->
 
 
 def _has_open_wiki_work(root: Path, *, skip_paths=None) -> bool:
-    """True when 1.x migration, pending lifecycle, capacity holds, publish_held, or open ledger work awaits."""
+    """Check durable work before consulting the disposable sweep marker."""
+    from memvane.wiki.dedup import api as dedup
     from memvane.wiki.pipeline import api as pipeline
     from memvane.wiki.verify import api as verify
     from memvane.wiki.workspace import api as workspace
@@ -1680,8 +1681,9 @@ def _has_open_wiki_work(root: Path, *, skip_paths=None) -> bool:
     reviews = (tables.get('verifyJobs') or {}).get('byState') or {}
     if (reviews.get('queued') or reviews.get('claimed')) and verify.review_policy_known(root, skip_paths):
         return True
-    return ((bool(reviews.get('deferred')) or summary.get('recheckPending'))
-            and verify.has_runnable_deferred_reviews(root) is not False) or _has_resumable_publish_held(root, tables, skip_paths=skip_paths)
+    return (((reviews.get('deferred') or summary.get('recheckPending')) and verify.has_runnable_deferred_reviews(root) is not False)
+            or _has_resumable_publish_held(root, tables, skip_paths=skip_paths)
+            or (summary.get('ledger') != 'unreadable' and dedup.runnable_sweep(root)))
 
 
 def _wake_capacity_jobs(decision, proof, owner):

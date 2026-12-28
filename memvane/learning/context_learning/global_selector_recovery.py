@@ -44,7 +44,7 @@ def _reconcile_locked(groot, queue, now):
             return True  # A concurrent handoff owns the next scan.
         candidate = schedule['nextCheckAtEpoch']
     due = wake.next_due(groot, now, family=owner._target_family(groot, strict=True), scan_due=candidate,
-                        scan_input=schedule.get('inputDigest'), timeout=0)
+                        timeout=0)
     if due is None:
         if unknown_schedule:return True
         snapshot = owner._write_schedule(groot, complete_scan_seq=schedule.get('scheduleSeq', 0), pending=False)
@@ -75,8 +75,7 @@ def released_delay_not_due(row) -> bool:
         if not groot.is_dir():return True
         schedule = owner._read_schedule(groot, strict=True) or {}
         due = wake.next_due(groot, now, family=owner._target_family(groot, strict=True),
-                            scan_due=schedule.get('nextCheckAtEpoch'), scan_input=schedule.get('inputDigest'),
-                            write=False)
+                            scan_due=schedule.get('nextCheckAtEpoch'), write=False)
     except (OSError, ValueError, sqlite3.Error):
         return False  # Unknown: the pass decides.
     return due is None or due > now
@@ -171,21 +170,21 @@ def _blocked_batches(groot, family):
 
 
 def select_unblocked(groot, anchor, cases, consumed, *, held=None):
-    """The standard batch, stepping past each batch a blocked job already holds.
+    """The standard batch, stepping past each batch whose fresh cases blocked jobs already hold.
 
-    A blocked batch's cases stay fresh: they train again inside any batch that new gold
-    changes, and never re-form the blocked batch on their own. ``held`` receives the fresh
-    keys of each blocked batch the selection stepped past.
+    A blocked batch's cases stay fresh: they train again beside new gold, and never on their
+    own, whatever replay cases the batch would now carry. ``held`` receives the fresh keys the
+    selection stepped past.
     """
-    blocked = _blocked_batches(groot, anchor['family'])
+    blocked = set().union(*_blocked_batches(groot, anchor['family']).values()) - set(consumed)
     excluded = set()
     while True:
         selected = rules.select_training_batch(cases, consumed, excluded=excluded)
         if selected is None:return None
-        keys = blocked.pop(owner._batch_metadata(anchor, selected[0])[2], None)
-        if not keys:return selected
-        excluded |= keys - set(consumed)
-        if held is not None:held |= keys - set(consumed)
+        keys = {item['evidence_key'] for item in selected[0]} - set(consumed)
+        if not keys <= blocked:return selected
+        excluded |= keys
+        if held is not None:held |= keys
 
 
 def _open_roots(groot, job_id=None):
@@ -550,7 +549,10 @@ def _resume_pending_commit(groot: Path, policy: dict, load_verifier, fault, now:
 
 
 def apply_held_by_renewal(groot, home, cycle_id, pending_renewals):
-    """Whether another batch owns the single apply slot while its renewal is unresolved."""
+    """Whether another batch owns the single apply slot: its renewal is unresolved, or its switch is committed.
+
+    Only a pass that rechecks a committed switch's own contributors may finish it.
+    """
     journal = wake._open_journal(groot)
     if journal is None or journal['cycle_id'] == cycle_id:return False
     roots = _namespace_roots(journal.get('source_refs'))
@@ -562,7 +564,7 @@ def apply_held_by_renewal(groot, home, cycle_id, pending_renewals):
     # Renewal can start while the current batch trains, after the inventory scan.
     for root in sorted(roots):
         _inspect_open_contributor(parent / Path(root).name, family, None, pending_renewals)
-    return bool(roots.intersection(pending_renewals))
+    return bool(roots.intersection(pending_renewals)) or apply_mod.read_pointer(groot) == ptr
 
 
 def apply_trained(groot, home, scan, anchor, cycle_id, artifact, trained_sha, trained_at,
@@ -601,7 +603,8 @@ def _record_apply_blocked(groot: Path, cycle_id: str, result: dict, now: float):
 
 def _empty_inventory(groot, home, now, scan, completed, family):
     journal = apply_mod.read_journal(groot)
-    if journal and journal['phase'] not in ('activated', 'rejected'):
+    if (journal and journal['phase'] not in ('activated', 'rejected')
+            and not _has_pending_renewal(journal['source_refs'], scan['pending_renewals'])):
         try:
             owner.verify_contributors(journal['source_refs'], home=home, target_family=family)
         except ResourceDeferred:

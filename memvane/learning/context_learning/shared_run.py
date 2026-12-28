@@ -299,7 +299,7 @@ def _resume_selector_transactions(root, project):
 
 def _global_handoff(root, project, policy, cfg):
     from memvane.learning.default_enrollment import profile_kind
-    from . import global_selector, project_scope
+    from . import global_selector, global_selector_handoff, project_scope
     if not project_scope.present(root):
         return None
     if profile_kind(root, project, policy) != 'default-teacher':
@@ -308,7 +308,7 @@ def _global_handoff(root, project, policy, cfg):
         return None
     from memvane.runtime.types import WakeRetry
     try:
-        handed = global_selector.handoff_from_project(root, project)
+        handed = global_selector_handoff.handoff_from_project(root, project)
     except _shared.ResourceDeferred as exc:
         retry = WakeRetry.from_resource(exc)
         return {'status': 'deferred_resource', 'reason': retry.reason, 'retryInSeconds': retry.delay}
