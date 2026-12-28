@@ -10,6 +10,7 @@ import json
 from unittest.mock import patch
 
 from memvane.learning.context_learning import global_selector as selector
+from memvane.learning.context_learning import global_selector_handoff as selector_handoff
 from memvane.learning.context_learning import global_selector_apply as apply
 from memvane.learning.context_learning import global_selector_read as read
 from memvane.learning.context_learning import global_selector_recovery as recovery
@@ -35,9 +36,9 @@ assert WakeQueue(Path(queue_root)).offer('global-selector', target, now=float(no
 class GlobalResync(GlobalWakeFixture):
     def _gold_handed_off(self):
         """One new gold case through the real Teacher, then its handoff into this queue."""
-        with patch.object(selector, 'schedule_if_needed', return_value={'status': 'scheduled', 'freshGold': 1}):
+        with patch.object(selector_handoff, 'schedule_if_needed', return_value={'status': 'scheduled', 'freshGold': 1}):
             self.add_gold()
-        return selector.schedule_if_needed(now=self.now, queue=self.queue)
+        return selector_handoff.schedule_if_needed(now=self.now, queue=self.queue)
 
     def _failing(self):
         return lambda _: _RecordingTrainer(self.train_calls, fail=True)
@@ -118,7 +119,7 @@ class GlobalResync(GlobalWakeFixture):
         with patch.object(runtime_work, 'MAX_WAKES', 1):
             self.queue.offer('laya-sync', '/synthetic/filler', now=self.now, delay=3600)
             with patch.object(selector, '_read_schedule', return_value=None):
-                scheduled = selector.schedule_if_needed(now=self.now, queue=self.queue)
+                scheduled = selector_handoff.schedule_if_needed(now=self.now, queue=self.queue)
             self.assertEqual(scheduled['wake'], 'retained')
         promoted, = [row for row in self.queue.pending() if row['kind'] == rules.WAKE_KIND]
         self.assertEqual((promoted['due'], promoted['reason']), (self.now, None))
@@ -134,7 +135,7 @@ class GlobalResync(GlobalWakeFixture):
         self.assertEqual(self.dispatch_due(trainer_factory=self._failing()), 1)
         saved = self.ledger()
         for _ in range(4):
-            result = selector.schedule_if_needed(now=self.now, queue=self.queue)
+            result = selector_handoff.schedule_if_needed(now=self.now, queue=self.queue)
             self.assertEqual((result['status'], result['input']), ('scheduled', 'unchanged'))
             self.assertEqual(self.queue.pending(), [])
         self.assertEqual((self.ledger(), len(self.train_calls)), (saved, 1))

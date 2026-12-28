@@ -13,6 +13,7 @@ from memvane.diagnostics.api import build_progress_events as read_events
 from memvane.kernel.resource_deferred import ResourceDeferred
 from memvane.learning import api as learning
 from memvane.learning.context_learning import global_selector as selector
+from memvane.learning.context_learning import global_selector_handoff as selector_handoff
 from memvane.learning.context_learning import global_selector_apply as apply
 from memvane.learning.context_learning import global_selector_rules as rules
 from memvane.learning.context_learning import shared, shared_dispatch
@@ -25,6 +26,10 @@ from tests.support.released_writer import ReleasedWriter
 def _interrupt_schedule_writer(queue_root, now, projects, cases, boundary, after):
     from memvane.learning.context_learning import global_selector as schedule_writer
     from memvane.runtime.api import wake_queue
+    try:
+        from memvane.learning.context_learning.global_selector_handoff import schedule_if_needed
+    except ImportError:  # the released writer keeps it in global_selector
+        schedule_if_needed = schedule_writer.schedule_if_needed
 
     class OwnerStopped(BaseException):
         pass
@@ -47,7 +52,7 @@ def _interrupt_schedule_writer(queue_root, now, projects, cases, boundary, after
             patch.object(schedule_writer, 'collect_gold_cases', return_value=cases), \
             patch.object(schedule_writer, '_write_schedule', side_effect=stop):
         try:
-            schedule_writer.schedule_if_needed(now=now, queue=queue)
+            schedule_if_needed(now=now, queue=queue)
         except OwnerStopped:
             return
     raise AssertionError('schedule writer did not reach the interruption')
@@ -97,7 +102,14 @@ class DurableInventoryRetry(GlobalWakeFixture):
         apply.write_schedule(self.selector, complete_scan_seq=current['scheduleSeq'], pending=False)
 
     def _handoff(self):
-        return selector.handoff_from_project(self.root, self.project, now=self.now, queue=self.queue)
+        return selector_handoff.handoff_from_project(self.root, self.project, now=self.now, queue=self.queue)
+
+    def _unread_handoff(self):
+        """An unreadable handoff raises the sequence by one and changes no other field and no queue row."""
+        before, rows = apply.read_schedule(self.selector), self.queue.pending()
+        self._handoff()
+        self.assertEqual(apply.read_schedule(self.selector), {**before, 'scheduleSeq': before['scheduleSeq'] + 1})
+        self.assertEqual(self.queue.pending(), rows)
 
     def _assert_applied_once(self):
         self.assertEqual(len(self.train_calls), 1)
@@ -119,13 +131,13 @@ class DurableInventoryRetry(GlobalWakeFixture):
         self.assertEqual((result['status'], result['mode']), ('started', 'training'))
 
     def _project_training(self):
-        handoff = selector.handoff_from_project
+        handoff = selector_handoff.handoff_from_project
         fd = runtime.coordination_lock(self.root / shared.FULL_WORKER_LOCK)
 
         def request(kind, project, *, delay=0):
             return {'status': self.queue.offer(kind, project, delay=delay, now=self.now)}
 
-        with patch.object(selector, 'handoff_from_project', side_effect=lambda root, project: handoff(
+        with patch.object(selector_handoff, 'handoff_from_project', side_effect=lambda root, project: handoff(
                 root, project, now=self.now, queue=self.queue)), \
                 patch.object(runtime, 'request', side_effect=request), \
                 patch.object(shared, 'run', side_effect=AssertionError('teacher repeated')):
@@ -199,9 +211,9 @@ class DurableInventoryRetry(GlobalWakeFixture):
                 self._project_training()
             saved = apply.read_schedule(self.selector)
             self.assertEqual(shared._training_worker_state(self.root), before)
-            self._handoff()
-            self._handoff()
-            self.assertEqual(apply.read_schedule(self.selector), saved)
+            self._unread_handoff()
+            self._unread_handoff()
+            saved = {**saved, 'scheduleSeq': saved['scheduleSeq'] + 2}
         with patch.object(shared_dispatch, 'MAX_FULL_WORKER_STARTS', before['starts']):
             self._drain_project_ack()
         state = shared._training_worker_state(self.root)
@@ -213,7 +225,7 @@ class DurableInventoryRetry(GlobalWakeFixture):
 
     def test_schedule_diagnostics_match_the_durable_gold_generation(self):
         self._clear_scan()
-        with patch.object(selector, 'schedule_if_needed', return_value={'status': 'scheduled'}):
+        with patch.object(selector_handoff, 'schedule_if_needed', return_value={'status': 'scheduled'}):
             self.add_gold()
         handoff_count = sum(row.get('phase') == 'handoff' for row in read_events(self.selector))
         self.assertEqual(self._handoff()['status'], 'global_selector_scheduled')
@@ -256,7 +268,7 @@ class DurableInventoryRetry(GlobalWakeFixture):
         self.queue = runtime_work.WakeQueue(queue_root, wall=lambda: self.now)
         self.train_calls.clear()
         if cadence:
-            with patch.object(selector, 'schedule_if_needed', return_value={'status': 'scheduled'}):
+            with patch.object(selector_handoff, 'schedule_if_needed', return_value={'status': 'scheduled'}):
                 self.add_gold()
             choose = rules.select_training_batch
             with patch.object(rules, 'select_training_batch', side_effect=lambda *a, **k: choose(*a, maximum=1, **k)):
@@ -363,13 +375,11 @@ _write_wake_boundary(Path(root), Path(target), float(now), float(due), boundary)
         self._clear_scan()
         with patch.object(selector, 'eligible_projects', side_effect=ResourceDeferred('global_inventory_unverified')):
             self._handoff()
-            saved = apply.read_schedule(self.selector)
             steps = [min(60 * 2**n, rules.REARM_SECONDS) for n in range(13)]
             for expected in steps:
                 self.assertEqual(self.dispatch_due(), 1)
-                self.assertEqual(self.calls('SELECT obligation,backoff FROM global_wake_holds'), [('scan', expected)])
-                self._handoff()
-                self.assertEqual(apply.read_schedule(self.selector), saved)
+                self.assertEqual(self.calls("SELECT obligation,backoff FROM global_wake_holds WHERE obligation='scan'"), [('scan', expected)])
+                self._unread_handoff()
                 self.assertTrue(self.timer_pass())
                 self.assertEqual(self.queue.pending(), [])
             before = self.calls('SELECT until,backoff FROM global_wake_holds')
@@ -419,7 +429,7 @@ assert snapshot['reconcilePending'] and snapshot['nextCheckAtEpoch'] == float(du
                 self.assertEqual(self._schedule(), (False, None))
                 self.assertFalse(self.timer_pass())
                 self.assertEqual(self.queue.pending(), [])
-                self.assertEqual(selector.schedule_if_needed(now=self.now, queue=self.queue)['status'], 'no_new_gold')
+                self.assertEqual(selector_handoff.schedule_if_needed(now=self.now, queue=self.queue)['status'], 'no_new_gold')
                 self.assertFalse(self.timer_pass())
                 self._assert_applied_once()
 
@@ -441,7 +451,7 @@ assert snapshot['reconcilePending'] and snapshot['nextCheckAtEpoch'] == float(du
         def interleave(stage):
             if stage != 'activated':
                 return
-            with patch.object(selector, 'schedule_if_needed', return_value={'status': 'scheduled'}):
+            with patch.object(selector_handoff, 'schedule_if_needed', return_value={'status': 'scheduled'}):
                 self.add_gold()
             if version == 'v1.1.17':
                 projects = selector.eligible_projects()

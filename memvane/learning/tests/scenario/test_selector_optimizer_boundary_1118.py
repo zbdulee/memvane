@@ -285,6 +285,7 @@ assert not coord.index_check(policy, low, mode='query')['ready']
 ''', control_root)
 
     def _run_monitored_stop(self, pressure, marker):
+        from memvane.diagnostics.api import build_progress_events as events
         from memvane.learning.context_learning import local_cycle
 
         program = f'''
@@ -319,10 +320,13 @@ while True:
                 return {**calm, 'memory_pressure': {**calm['memory_pressure'], 'level': pressure}}
             return calm
 
-        run = subprocess.run
+        run, began, samples = subprocess.run, time.monotonic(), []
 
         def stats(command, *args, **kwargs):
             result = run(command, *args, **kwargs)
+            if command[0] == '/bin/ps' and not samples:
+                samples.append({'seconds': round(time.monotonic() - began, 3), 'marker': marker.is_file(),
+                                'returncode': result.returncode, 'rows': len(result.stdout.splitlines())})
             if pressure == 'rss' and command[0] == '/bin/ps' and marker.is_file():
                 pid = marker.read_text()
                 if pid:
@@ -336,7 +340,12 @@ while True:
             result = self.cycle(force_check=True, trainer_factory=lambda _: local_cycle.LocalTrainer(
                 [sys.executable, '-B', '-c', program], max_seconds=30, max_rss_mib=512,
                 pressure_probe=report, require_monitor=True))
-        self.assertEqual(admitted_index, [0])
+        self.stop_evidence = {
+            'result': result, 'elapsed': round(time.monotonic() - began, 3), 'marker': marker.is_file(),
+            'firstGroupSample': samples[0] if samples else None,
+            'trainerEvents': [{key: row.get(key) for key in ('outcome', 'reason', 'ts')}
+                              for row in events(self.selector) if row.get('phase') == 'trainer']}
+        self.assertEqual(admitted_index, [0], self.stop_evidence)
         return result
 
     def test_overcommit_credit_and_real_pressure_hard_stop(self):
@@ -351,13 +360,13 @@ while True:
                 shutil.rmtree(self.selector)
                 self.selector = selector.global_root(create=True)
                 result = self._run_monitored_stop(pressure, self.tmp / (pressure + '-child'))
-                self.assertEqual((result['status'], result['reason']), ('deferred_resource', reason), result)
+                self.assertEqual((result['status'], result['reason']), ('deferred_resource', reason), self.stop_evidence)
                 job = result['cycle_id']
                 folder = self.selector / 'cycles' / job / 'resume'
                 self.assertTrue((folder / 'group-plan.json').is_file())
                 self.assertFalse((folder / 'cursor.json').exists())
                 self.assertEqual(self.calls('SELECT reason,failures FROM global_jobs WHERE job_id=?', (job,)),
-                                 [(reason, 0)])
+                                 [(reason, 0)], self.stop_evidence)
                 started = [row for row in events(self.selector) if row.get('phase') == 'trainer'
                            and row.get('outcome') == 'started' and row.get('jobId') == job]
                 self.assertEqual(len(started), 1)

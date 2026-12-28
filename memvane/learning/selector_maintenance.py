@@ -309,16 +309,25 @@ def request(decision, *, force=False, owner=None, origin='session'):
             _request_event(decision, 'failed', 'request_failed', origin=origin, error=type(exc).__name__)
 
 
-def _unpublished_version(decision):
-    """The executing plugin is newer than the selected journal's maximum."""
+def _version_order(decision):
+    """The executing plugin against the selected journal's maximum: 1 newer, -1 older, 0 same or unknown."""
     from memvane.journal.api import inspect_journal
     from memvane.kernel.memvane_version import plugin_version, version_key
     try:
         running = version_key(plugin_version())
         highest = version_key(inspect_journal(decision['journalPath'])['maxPluginVersion'])
     except (OSError, ValueError, TypeError, KeyError):
-        return False
-    return running is not None and highest is not None and running > highest
+        return 0
+    return 0 if running is None or highest is None else (running > highest) - (running < highest)
+
+
+def _unpublished_version(decision):
+    """The executing plugin is newer than the selected journal's maximum."""
+    return _version_order(decision) > 0
+
+
+def _version_behind(decision):
+    return _version_order(decision) < 0
 
 
 def _missing_default_warm(decision):

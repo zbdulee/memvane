@@ -202,7 +202,7 @@ class GlobalWakeFixture(_TwoProjectGlobalFixture):
         """The ledger's due as the periodic check reads it."""
         schedule = apply.read_schedule(self.selector) or {}
         return wake.next_due(self.selector, self.now, family=selector._target_family(self.selector, strict=True),
-                             scan_due=schedule.get('nextCheckAtEpoch'), scan_input=schedule.get('inputDigest'))
+                             scan_due=schedule.get('nextCheckAtEpoch'))
 
     def _stop_at(self, boundary):
         def stop(stage):

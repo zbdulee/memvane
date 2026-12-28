@@ -2,6 +2,7 @@
 
 from memvane.learning.tests.integration.global_admission_fixture import GlobalWakeFixture, Interrupted
 from memvane.learning.context_learning import case_rotation, global_selector as selector
+from memvane.learning.context_learning import global_selector_handoff as selector_handoff
 from memvane.learning.context_learning import global_selector_apply as apply
 from memvane.learning.context_learning import global_selector_read as read
 from memvane.learning.context_learning import global_selector_recovery as recovery
@@ -145,18 +146,18 @@ class GlobalHandoffRecovery(GlobalWakeFixture):
 
     def test_global_metadata_contention_retries_without_losing_wake(self):
         # New gold not yet handed off: its handoff meets the held schedule lock.
-        with patch.object(selector, 'schedule_if_needed', return_value={'status': 'scheduled', 'freshGold': 1}):
+        with patch.object(selector_handoff, 'schedule_if_needed', return_value={'status': 'scheduled', 'freshGold': 1}):
             self.add_gold()
         fd = runtime.coordination_lock(self.selector/'global-schedule.lock')
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             before = apply.read_schedule(self.selector)
-            result = selector.handoff_from_project(self.root, self.project, now=self.now, queue=self.queue)
+            result = selector_handoff.handoff_from_project(self.root, self.project, now=self.now, queue=self.queue)
             self.assertEqual((result['status'], result['global']['reason']), ('deferred_resource', 'global_schedule_busy'))
             self.assertEqual((apply.read_schedule(self.selector), self.queue.pending()), (before, []))
         finally:
             os.close(fd)
-        self.assertEqual(selector.handoff_from_project(self.root, self.project,
+        self.assertEqual(selector_handoff.handoff_from_project(self.root, self.project,
                          now=self.now, queue=self.queue)['status'], 'global_selector_scheduled')
         self.assertEqual(len(self.queue.pending()), 1)
 
@@ -229,8 +230,8 @@ class GlobalHandoffRecovery(GlobalWakeFixture):
                 self.assertEqual(len(read.collect_gold_cases(read.eligible_projects(strict=True))), gold + 1)
                 self.assertEqual((self.queue.pending(), len(self.train_calls)), ([], 0))
                 requested = []
-                offer = selector._offer_wake
-                with patch.object(selector, '_offer_wake', side_effect=lambda root, **options: (
+                offer = selector.wake.offer
+                with patch.object(selector.wake, 'offer', side_effect=lambda root, **options: (
                         requested.append(root), offer(root, queue=self.queue))[1]):
                     resumed = shared.run_training_pending(self.root, self.project)
                 self.assertEqual(resumed['status'], 'global_selector_scheduled')
@@ -246,7 +247,7 @@ class GlobalHandoffRecovery(GlobalWakeFixture):
         return Path(self.proj_b.root).resolve()
 
     def _assert_remaining_project_trains(self):
-        self.assertEqual(selector.handoff_from_project(self.root, self.project, now=self.now,
+        self.assertEqual(selector_handoff.handoff_from_project(self.root, self.project, now=self.now,
                                                        queue=self.queue)['status'], 'global_selector_scheduled')
         self.assertEqual(self.dispatch_due(), 1)
         self.assertEqual((self.queue.pending(), len(self.train_calls)), ([], 1))
