@@ -23,7 +23,7 @@
 
 1. 설정·provider manifest 확인, `admit_query()`(resident 질의 admission).
 2. `approved_query_vector`: provider에 질의 벡터를 묻는다(최대 2초, 긴 프롬프트는 창 4개). **pin보다 먼저 실행된다.**
-3. `query_endpoint` 안에서 pin → lexical(AND 질의, `_lexical_signals`) → `_atom_fallback` → `_need_signals`(개수 전용 탐침, 기록만) → semantic exact(`SEMANTIC_DEADLINE_SECONDS` 2초) → RRF 융합 → `card_locations`.
+3. `query_endpoint` 안에서 pin → lexical(AND 질의, `_lexical_signals`) → `_need_signals`(개수 전용 탐침, 기록만) → `_atom_fallback`(질의 벡터가 없을 때) → semantic exact(`SEMANTIC_DEADLINE_SECONDS` 2초) → `_unsearched_fallback` → RRF 융합 → `card_locations`.
 4. `_vector_off_fallback`이 cold provider owner를 깨운다(프롬프트 recall만).
 5. `_serve_verified_rows`가 selector(프롬프트 예산 `min(queryTimeout, 3초)`)를 거쳐 답을 만든다.
 
@@ -163,7 +163,7 @@ need 행 전체(1,334건)의 단계 중앙값과 p95(ms)다.
 판정은 pin 안에서 lexical AND 질의와 `_need_signals` 직후, **질의 임베딩·provider wake·semantic 검색·selector 이전**에 둔다. 건너뛰면 그 네 단계의 비용은 0이다.
 
 1. `query_endpoint`가 완성된 질의 벡터 대신 `vector_source` 콜백을 받는다. 콜백은 `admit_query()`와 `approved_query_vector`를 호출자의 `ExitStack`에 들여 벡터를 만들고, 결과를 기억한다. `view_head_changed`로 `attempt()`가 다시 돌아도 임베딩은 한 번이다.
-2. `attempt()` 순서는 pin → lexical(AND) → `_lexical_signals` → `_need_signals` → **판정** → (검색이면) `vector_source()` → `_atom_fallback` → semantic → 융합 → `card_locations`다. `_atom_fallback`은 질의 벡터 유무로 동작이 갈리므로 벡터를 받은 뒤에 둔다.
+2. `attempt()` 순서는 pin → lexical(AND) → `_lexical_signals` → `_need_signals` → **판정** → (검색이면) `vector_source()` → `_atom_fallback` → semantic → 융합 → `card_locations`다. `_atom_fallback`은 질의 벡터 유무로 동작이 갈리므로 벡터를 받은 뒤에 둔다. 단일어 재시도는 AND 목록이 모두 비고 의미 목록이 없을 때 한 번 한다: 질의 벡터가 없으면 semantic 앞에서, 질의 벡터가 있는데 semantic이 `lexical_only`이거나 `deferred_*`면 semantic 뒤에서(`_unsearched_fallback`). `complete`·`partial`이거나 세션 제외가 질의를 비웠으면 넓히지 않는다. semantic 뒤의 재시도는 남은 마감이 없으면 건너뛰고, 도중에 마감에 걸리면 빈 목록을 그대로 둔다.
 3. `skip`이면 `ReaderResult`에 빈 행과 `semantic_status = "skipped"`를 담아 돌려준다. `serve_schema3_recall`은 `_vector_off_fallback`(provider wake)과 `_serve_verified_rows`(selector)를 부르지 않고 `trace.final("search_not_needed")`로 빈 `RecallAnswer`를 돌려준다. stderr에는 아무것도 쓰지 않는다.
 4. 판정 전에 끝나는 경로(`view_preparing`·`checkout_changed`·`selected_wiki_required`·설정 변경 거절)는 지금과 같다.
 
