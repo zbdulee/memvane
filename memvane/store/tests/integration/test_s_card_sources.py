@@ -198,7 +198,7 @@ class CardSourceChecks(publish.IncrementalPublicationChecks):
         self.assertIsNotNone(rows[0][3])
         self.assertIsNone(rows[1][3])
         before = len(self.card_source_rows(store, handle))
-        self.publish_manifest(store, handle, self.line_card(store, handle, body, [(1, 2)]))
+        self.publish_manifest(store, handle, self.line_card(store, handle, body, [(4, 6)]))
         self.assertEqual(len(self.card_source_rows(store, handle)), before)
 
     def test_04_collect_removes_card_source_intervals_older_than_the_prior(self):

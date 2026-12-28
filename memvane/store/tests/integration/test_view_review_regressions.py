@@ -149,7 +149,7 @@ class ReaderReviewChecks(unittest.TestCase):
         self.assertIn(sqlite_errors[0]['code'], (None, getattr(sqlite3, 'SQLITE_INTERRUPT', 9)))
         self.assertEqual(sqlite_errors[0]['args'], ['interrupted'])
         self.assertEqual(sqlite_errors[0]['message'], 'interrupted')
-        self.assertEqual(error.reason, 'vector_deadline_exceeded')
+        self.assertEqual(error.reason, 'fts_deadline_exceeded')
 
     def test_unrelated_actual_sqlite_error_after_deadline_is_not_interruption(self):
         case = self.compose()
