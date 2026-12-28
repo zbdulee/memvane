@@ -183,7 +183,7 @@ class OverviewTests(FixtureCase):
         rich = read_adapters.install_errors(self.id, home=self.home, details=True)
         text = '\n'.join(item['detail'] for item in rich['items'])
         self.assertIn('deferred:pending:unlabeled', text)
-        self.assertIn('기존 이벤트에 원인 코드가 없습니다.', text)
+        self.assertIn('기존 이벤트에 사유 코드가 없습니다.', text)
         self.assertIn('deferred:pending:compile_backlog_not_reduced', text)
         self.assertIn('남은 위키 원문·갱신 대기가 줄어들지 않았습니다.', text)
         self.assertIn('49.939초', text)

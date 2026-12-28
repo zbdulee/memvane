@@ -51,7 +51,6 @@ import {WikiPage} from './pages/WikiPage';
 import {isTab, isTargetId, routeHash, useRoute} from './router';
 import {alertsInScope, findGroup, findNode} from './scope';
 import {safeText} from './text';
-import {useTheme} from './theme';
 
 type Boot =
   | {state: 'booting'}
@@ -71,7 +70,6 @@ function describe(error: unknown): string {
 
 export function App() {
   const [boot, setBoot] = useState<Boot>({state: 'booting'});
-  const [theme, toggleTheme] = useTheme();
 
   useEffect(() => {
     let alive = true;
@@ -94,11 +92,11 @@ export function App() {
     };
   }, []);
 
-  if (boot.state === 'ready') return <Dashboard session={boot.session} theme={theme} onToggleTheme={toggleTheme} />;
+  if (boot.state === 'ready') return <Dashboard session={boot.session} />;
   return (
     <div class="boot-screen">
       <div class="card boot-card">
-        <div class="brand"><span class="brand-mark" aria-hidden="true">M</span><span>MemVane</span></div>
+        <div class="brand">MemVane</div>
         {boot.state === 'booting' ? <p class="card-sub">연결 중…</p> : null}
         {boot.state === 'signed_out'
           ? <p class="card-sub">세션이 없거나 만료되었습니다. MemVane UI를 다시 열어 새 링크로 접속하세요.</p>
@@ -407,7 +405,6 @@ function DashboardTabs(props: {
   rescanMode: RescanMode | null;
   reconcile: () => void;
   refresh: () => void;
-  refreshAfterWikiAction: () => void;
   session: SessionMeta;
   preferences: UiPreferences;
   idle: number | null;
@@ -422,22 +419,6 @@ function DashboardTabs(props: {
     return (
       <OverviewRoute overview={overview} selected={selected} loadError={props.loadError} rescanMode={props.rescanMode}
         readOnly={session.readOnly} onReconcile={props.reconcile} onRefresh={props.refresh} />
-    );
-  }
-  if (tab === 'wiki') {
-    return (
-      <WikiPage
-        selected={selected}
-        refreshToken={props.eventsRefreshToken}
-        readOnly={session.readOnly}
-        loadList={getWikiList}
-        loadCard={getWikiCard}
-        loadSource={getWikiSource}
-        previewRecompile={previewWikiRecompile}
-        applyRecompile={applyWikiRecompile}
-        onRecompiled={props.refreshAfterWikiAction}
-        reverify={{preview: previewWikiReverify, apply: applyWikiReverify, onQueued: props.refreshAfterWikiAction}}
-      />
     );
   }
   if (tab === 'recall') {
@@ -461,7 +442,20 @@ function DashboardTabs(props: {
   return null;
 }
 
-function Dashboard({session, theme, onToggleTheme}: {session: SessionMeta; theme: 'dark' | 'light'; onToggleTheme: () => void}) {
+function LoadProblems({error, targetMissing}: {error: string | null; targetMissing: boolean}) {
+  return (
+    <>
+      {error !== null
+        ? <div class="inline-error" role="alert">현황을 불러오지 못했습니다: {safeText(error)}</div>
+        : null}
+      {targetMissing
+        ? <div class="inline-error" role="alert">선택한 대상을 찾지 못했습니다. 전체 현황을 표시합니다.</div>
+        : null}
+    </>
+  );
+}
+
+function Dashboard({session}: {session: SessionMeta}) {
   const route = useRoute();
   const showingSettings = route.tab === 'settings';
   const {overview, loadError, rescanMode, reconcile, refresh, scheduleRefresh, rescanNotice, autoRescanFailed} =
@@ -556,7 +550,7 @@ function Dashboard({session, theme, onToggleTheme}: {session: SessionMeta; theme
       () => setDrainNotice('새 버전으로 전환 중입니다. 새로 열린 대시보드 탭을 사용하세요.'),
       () => {
         setUpgrading(false);
-        setDrainNotice(notice => notice ?? '새 탭을 확인하지 못했습니다. 새 버전 번들 디렉터리의 터미널에서 python3 -B entry/run.py ui open --no-open을 실행하세요. SSH에서는 안내된 포트를 포워딩한 뒤 수동 접속 주소를 여세요.');
+        setDrainNotice(notice => notice ?? '새 탭이 열렸는지 확인하지 못했습니다. 터미널에서 새 버전 번들 디렉터리로 이동해 python3 -B entry/run.py ui open --no-open을 실행하세요. SSH로 접속 중이라면 안내된 포트를 포워딩한 뒤 수동 접속 주소를 여세요.');
       },
     );
   }, [route.tab, selected?.targetId]);
@@ -572,8 +566,6 @@ function Dashboard({session, theme, onToggleTheme}: {session: SessionMeta; theme
       session={session}
       sse={sse}
       idleSecondsRemaining={idle}
-      theme={theme}
-      onToggleTheme={onToggleTheme}
       latestInstalledVersion={latestInstalled}
       upgrading={upgrading}
       onUpgrade={triggerUpgrade}
@@ -602,6 +594,50 @@ function Dashboard({session, theme, onToggleTheme}: {session: SessionMeta; theme
       </div>
     );
   }
+  const overviewLoading = overview === null && loadError === null;
+  const notices = (
+    <>
+      {pickBanner}
+      {drainBanner}
+      <AlertBanner
+        alerts={alerts}
+        snapshot={overview?.snapshot ?? null}
+        sse={sse}
+        onReconcile={manualRescan}
+        rescanMode={rescanMode}
+        rescanNotice={rescanNotice}
+        showStaleNotice={autoRescanFailed && rescanMode !== 'automatic'}
+      />
+      <LoadProblems error={loadError} targetMissing={route.target !== null && overview !== null && selected === null} />
+    </>
+  );
+  if (route.tab === 'wiki') {
+    return (
+      <div class="app-shell app-shell-wiki">
+        {topbar}
+        <WikiPage
+          projects={projects}
+          selected={selected}
+          overviewLoading={overviewLoading}
+          refreshToken={eventsRefreshToken}
+          readOnly={session.readOnly}
+          readOnlyReason={session.readOnlyReason ?? null}
+          onSynced={refresh}
+          onRestored={refresh}
+          loadList={getWikiList}
+          loadCard={getWikiCard}
+          loadSource={getWikiSource}
+          previewRecompile={previewWikiRecompile}
+          applyRecompile={applyWikiRecompile}
+          onRecompiled={refreshAfterWikiAction}
+          reverify={{preview: previewWikiReverify, apply: applyWikiReverify, onQueued: refreshAfterWikiAction}}
+        >
+          {notices}
+        </WikiPage>
+        {drawer}
+      </div>
+    );
+  }
   return (
     <div class="app-shell">
       {topbar}
@@ -613,27 +649,11 @@ function Dashboard({session, theme, onToggleTheme}: {session: SessionMeta; theme
         readOnlyReason={session.readOnlyReason ?? null}
         onSynced={refresh}
         onRestored={refresh}
-        loading={overview === null && loadError === null}
+        loading={overviewLoading}
       />
       <main class="main-wrap">
         <div class="main-scroll">
-          {pickBanner}
-          {drainBanner}
-          <AlertBanner
-            alerts={alerts}
-            snapshot={overview?.snapshot ?? null}
-            sse={sse}
-            onReconcile={manualRescan}
-            rescanMode={rescanMode}
-            rescanNotice={rescanNotice}
-            showStaleNotice={autoRescanFailed && rescanMode !== 'automatic'}
-          />
-          {loadError !== null
-            ? <div class="inline-error" role="alert">현황을 불러오지 못했습니다: {safeText(loadError)}</div>
-            : null}
-          {route.target !== null && overview !== null && selected === null
-            ? <div class="inline-error" role="alert">선택한 대상을 찾지 못했습니다. 전체 현황을 표시합니다.</div>
-            : null}
+          {notices}
           <DashboardTabs
             tab={route.tab}
             overview={overview}
@@ -642,7 +662,6 @@ function Dashboard({session, theme, onToggleTheme}: {session: SessionMeta; theme
             rescanMode={rescanMode}
             reconcile={manualRescan}
             refresh={refresh}
-            refreshAfterWikiAction={refreshAfterWikiAction}
             session={session}
             preferences={preferences}
             idle={idle}

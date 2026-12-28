@@ -15,7 +15,7 @@ import {
   DORMANT_TOGGLE_TITLE,
   branchText,
   dormantToggleLabel,
-  dotTone,
+  checkoutKind,
   indexCleanupDetails,
   isDormant,
   isServable,
@@ -25,11 +25,12 @@ import {
   unservableTitle,
 } from '../checkoutState';
 import {useShowDormant} from '../dormantPref';
-import {Badge, Dot} from '../components/Badge';
+import {Badge} from '../components/Badge';
 import {ErrorCodeGuide, errorCodeNote} from '../components/ErrorCodeGuide';
 import {SloStatus} from '../components/SloStatus';
 import {WikiTrashButton} from '../components/WikiTrashButton';
-import {ProjectActionsBar} from '../components/ProjectActionsBar';
+import {ProjectActionsBar, ProjectSyncHelp} from '../components/ProjectActionsBar';
+import {SectionHead} from '../components/SectionHead';
 import type {RescanMode} from '../overviewRefresh';
 import {navigate, routeHash} from '../router';
 import {nodesInScope} from '../scope';
@@ -72,11 +73,10 @@ function StateBadge({node}: {node: WorktreeNode}) {
   const loss = pathLossDetails(node);
   const cleanup = indexCleanupDetails(node);
   const note = cleanup?.label ?? loss?.retention;
-  const tone = node.viewState === 'ready' && node.kind === 'main' ? 'blue' : info.tone;
-  const label = node.viewState === 'ready' ? (node.kind === 'main' ? 'main' : 'linked') : (loss?.label ?? info.label);
+  const label = node.viewState === 'ready' ? checkoutKind(node) : (loss?.label ?? info.label);
   return (
     <>
-      <Badge tone={tone} title={stateTitle(node)}>{label}</Badge>
+      <Badge tone={info.tone} title={stateTitle(node)}>{label}</Badge>
       {note !== undefined ? <div class="cell-sub" title={cleanup?.title}>{note}</div> : null}
       {node.kind === 'worktree' && node.sharedIndex ? <div class="cell-sub">main과 색인 공유</div> : null}
       {loss?.recheckAt ? (
@@ -92,12 +92,17 @@ function StateBadge({node}: {node: WorktreeNode}) {
 function WikiLintLine({node}: {node: WorktreeNode}) {
   if (node.kind !== 'main' || node.wikiLint === undefined) return null;
   const lint = node.wikiLint;
+  const {summary, items} = wikiLintText(lint);
+  if (items.length === 0) return <div class="cell-sub">{summary}</div>;
   const at = lint?.checkedAt;
   return (
-    <div class="cell-sub">
-      {wikiLintText(lint)}
-      {at ? <> · 점검 <time dateTime={at}>{formatClock(at)}</time></> : null}
-    </div>
+    <details class="cell-sub cell-findings" onClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}>
+      <summary>{summary}</summary>
+      <ul>
+        {items.map(item => <li key={item}>{item}</li>)}
+        {at ? <li>점검 <time dateTime={at}>{formatClock(at)}</time></li> : null}
+      </ul>
+    </details>
   );
 }
 
@@ -147,8 +152,8 @@ function Kpis({scoped, overview}: {scoped: readonly WorktreeNode[]; overview: Ov
         <div class="kpi-value num">{formatCount(nodes.length)}</div>
         <div class="kpi-foot">
           <span>프로젝트 {formatCount(mains.length)}</span>
-          <span>워크트리 {formatCount(worktrees)}</span>
-          {dormant > 0 ? <span title={DORMANT_TOGGLE_TITLE}>해제·없음 {formatCount(dormant)}</span> : null}
+          <span>worktree {formatCount(worktrees)}</span>
+          {dormant > 0 ? <span title={DORMANT_TOGGLE_TITLE}>해제되었거나 없는 체크아웃 {formatCount(dormant)}</span> : null}
         </div>
       </div>
       <div class="kpi-box">
@@ -164,7 +169,7 @@ function Kpis({scoped, overview}: {scoped: readonly WorktreeNode[]; overview: Ov
         </div>
       </div>
       <div class="kpi-box">
-        <div class="kpi-label"><span>위키 카드</span><Badge tone="blue">verified</Badge></div>
+        <div class="kpi-label"><span>위키 카드</span><Badge tone="muted">verified</Badge></div>
         <div class="kpi-value num">{formatCount(cards.verified)}</div>
         <div class="kpi-foot">
           <span>generated {formatCount(cards.generated)}</span>
@@ -173,7 +178,7 @@ function Kpis({scoped, overview}: {scoped: readonly WorktreeNode[]; overview: Ov
         </div>
       </div>
       <div class="kpi-box">
-        <div class="kpi-label"><span>마지막 wake.sync</span></div>
+        <div class="kpi-label"><span>마지막 색인 게시</span></div>
         <div class="kpi-value">{formatRelative(lastSync)}</div>
         <div class="kpi-foot mono"><span>{formatClock(lastSync)}</span></div>
       </div>
@@ -185,6 +190,11 @@ function breachesFor(map: ReadonlyMap<InstallId, readonly SloBreach[]>, id: Inst
   return map.get(id) ?? [];
 }
 
+/** Three right-aligned figures of one cell; the heading uses the same columns for their names. */
+function Figures({values}: {values: readonly string[]}) {
+  return <div class="figures">{values.map((value, index) => <span key={index}>{value} </span>)}</div>;
+}
+
 function CheckoutInstallCells({node, showInstallStats, breaches}: {
   node: WorktreeNode;
   showInstallStats: boolean;
@@ -193,7 +203,7 @@ function CheckoutInstallCells({node, showInstallStats, breaches}: {
   if (!showInstallStats) {
     return (
       <>
-        <td><span class="muted" title="recall 수치는 main checkout과 같은 설치 단위로 집계됩니다">설치 공유</span></td>
+        <td><span class="muted" title="recall 수치는 main checkout과 묶어 설치 단위로 집계합니다">설치 공유</span></td>
         <td><span class="muted" title="SLO는 설치 단위로 판정됩니다">설치 공유</span></td>
       </>
     );
@@ -201,8 +211,8 @@ function CheckoutInstallCells({node, showInstallStats, breaches}: {
   const sharedSub = node.kind === 'worktree' ? <div class="cell-sub">설치 기준</div> : null;
   return (
     <>
-      <td class="mono num nowrap">
-        {formatCount(node.recalls24h)}건 · {formatMs(node.p50Ms)} / {formatMs(node.p95Ms)}
+      <td class="mono">
+        <Figures values={[`${formatCount(node.recalls24h)}건`, formatMs(node.p50Ms), formatMs(node.p95Ms)]} />
         {sharedSub}
       </td>
       <td>
@@ -222,15 +232,15 @@ function CheckoutTable({nodes, selected, tab, sloExceeded}: {
   const mainShown = new Set(nodes.filter(node => node.kind === 'main').map(node => node.installId));
   return (
     <div class="table-wrap">
-      <table>
+      <table class="checkout-table">
         <thead>
           <tr>
-            <th>프로젝트 / 워크트리</th>
+            <th>프로젝트 / worktree</th>
             <th>호스트</th>
             <th>상태</th>
-            <th>위키 카드 (verified / generated / pending)</th>
-            <th>마지막 wake.sync</th>
-            <th>24h Recall · p50 / p95</th>
+            <th>위키 카드<Figures values={['verified', 'generated', 'pending']} /></th>
+            <th>마지막 색인 게시</th>
+            <th>24h Recall<Figures values={['건수', 'p50', 'p95']} /></th>
             <th>SLO</th>
             <th><span class="sr-only">바로 가기</span></th>
           </tr>
@@ -259,7 +269,6 @@ function CheckoutTable({nodes, selected, tab, sloExceeded}: {
             >
               <td>
                 <div class="cell-name">
-                  <Dot tone={dotTone(node)} />
                   <strong>{safeText(node.name)}</strong>
                   <Badge tone="muted" mono={!isDormant(node)}>{safeText(branchText(node))}</Badge>
                 </div>
@@ -272,9 +281,8 @@ function CheckoutTable({nodes, selected, tab, sloExceeded}: {
                 </div>
               </td>
               <td><StateBadge node={node} /></td>
-              <td class="mono num">
-                {formatCount(node.cards.verified)}
-                <span class="muted"> / {formatCount(node.cards.generated)} / {formatCount(node.cards.pending)}</span>
+              <td class="mono">
+                <Figures values={[node.cards.verified, node.cards.generated, node.cards.pending].map(formatCount)} />
               </td>
               <td title={formatClock(node.lastSyncAt)}>{formatRelative(node.lastSyncAt)}</td>
               <CheckoutInstallCells
@@ -323,7 +331,7 @@ type ErrorKind = 'all' | 'refused' | 'error';
 
 const ERROR_FILTERS: readonly {id: ErrorKind; label: string; title: string}[] = [
   {id: 'all', label: '전체', title: '모든 오류·거절 이벤트'},
-  {id: 'refused', label: '거절', title: 'recall이 거절·축소된 이벤트(recall*)'},
+  {id: 'refused', label: '거절', title: 'recall이 거절되거나 축소된 이벤트(recall*)'},
   {id: 'error', label: '오류', title: 'recall 밖의 오류 이벤트(색인·위키·런타임 등)'},
 ];
 
@@ -367,7 +375,7 @@ interface ErrorListProps {
 }
 
 function errorReasonLabel(reason: string): string {
-  return reason ? reason : '원인 코드 없음';
+  return reason ? reason : '사유 코드 없음';
 }
 
 function ErrorList({errors, projectName, totals}: ErrorListProps) {
@@ -455,15 +463,16 @@ function ErrorList({errors, projectName, totals}: ErrorListProps) {
     return `표시된 최근 오류 중 같은 이벤트 ${formatCount(group.count)}건${suffix}`;
   };
 
-  if (errors.length === 0) return <div class="empty-note">최근 24시간 오류·거부 이벤트가 없습니다.</div>;
+  if (errors.length === 0) return <div class="empty-note">최근 24시간 동안 오류·거절 이벤트가 없습니다.</div>;
   return (
     <>
-      <div class="card-actions filter-row" role="group" aria-label="이벤트 종류 필터">
+      <div class="card-actions filter-row">
+      <div class="cell-filters" role="group" aria-label="이벤트 종류 필터">
         {ERROR_FILTERS.map(item => (
           <button
             key={item.id}
             type="button"
-            class={`btn btn-sm${kind === item.id ? ' active' : ''}`}
+            class={`filter-btn${kind === item.id ? ' active' : ''}`}
             aria-pressed={kind === item.id}
             title={`${item.title} · 개수는 표시된 최근 목록 기준`}
             onClick={() => setKind(item.id)}
@@ -472,9 +481,10 @@ function ErrorList({errors, projectName, totals}: ErrorListProps) {
           </button>
         ))}
       </div>
-      <div class="card-sub">
+      <span class="card-sub">
         표시된 최근 {formatCount(errors.length)}건 기준 개수입니다.
         {totalLine === '' ? null : <> 설치별 24시간 오류·거절 합계: {safeText(totalLine)}</>}
+      </span>
       </div>
       {groups.length === 0
         ? <div class="empty-note">이 종류의 이벤트가 없습니다.</div>
@@ -537,8 +547,41 @@ function ErrorList({errors, projectName, totals}: ErrorListProps) {
   );
 }
 
-export function OverviewPage({overview, selected, tab, rescanMode, readOnly = true, onReconcile, onRefresh}: Props) {
+function CheckoutControls({overview, hidden, rescanMode, onReconcile}: Pick<Props, 'rescanMode' | 'onReconcile'> & {
+  overview: OverviewResponse;
+  hidden: number;
+}) {
   const [showDormant, setShowDormant] = useShowDormant();
+  return (
+    <>
+      <span class="card-sub mono">마지막 재스캔 {formatRelative(overview.snapshot.lastReconcileAt)}</span>
+      {hidden > 0
+        ? (
+          <button
+            type="button"
+            class="btn btn-sm"
+            aria-pressed={showDormant}
+            title={DORMANT_TOGGLE_TITLE}
+            onClick={() => setShowDormant(!showDormant)}
+          >
+            {dormantToggleLabel(hidden, showDormant)}
+          </button>
+        )
+        : null}
+      {manualRescanUseful(overview)
+        ? (
+          <button type="button" class="btn btn-sm" onClick={onReconcile} disabled={rescanMode !== null}>
+            {rescanMode === 'manual' ? '재스캔 중…' : '상태 재스캔'}
+          </button>
+        )
+        : null}
+    </>
+  );
+}
+
+export function OverviewPage({overview, selected, tab, rescanMode, readOnly = true, onReconcile, onRefresh}: Props) {
+  const [showDormant] = useShowDormant();
+  const ready = selected?.viewState === 'ready';
   const scoped = nodesInScope(overview.projects, selected);
   // The sidebar's rule: active rows, the selected row, and a dormant main heading a shown worktree.
   const selectedId = selected?.targetId ?? null;
@@ -556,38 +599,18 @@ export function OverviewPage({overview, selected, tab, rescanMode, readOnly = tr
   return (
     <>
       <Kpis scoped={scoped} overview={overview} />
-      <section class="card" aria-label="프로젝트와 워크트리 현황">
-        <div class="card-header">
-          <div>
-            <div class="card-title">온보딩 프로젝트 & 연결 Git Worktree 현황</div>
-            <div class="card-sub">SLO는 최근 24시간 설치 기준입니다. 기준 초과를 펼치면 해당 지표와 기준을 볼 수 있습니다.</div>
-          </div>
-          <div class="card-actions">
-            <span class="card-sub mono">마지막 재스캔 {formatRelative(overview.snapshot.lastReconcileAt)}</span>
-            {hidden > 0
-              ? (
-                <button
-                  type="button"
-                  class="btn btn-sm"
-                  aria-pressed={showDormant}
-                  title={DORMANT_TOGGLE_TITLE}
-                  onClick={() => setShowDormant(!showDormant)}
-                >
-                  {dormantToggleLabel(hidden, showDormant)}
-                </button>
-              )
-              : null}
-            {manualRescanUseful(overview)
-              ? (
-                <button type="button" class="btn btn-sm" onClick={onReconcile} disabled={rescanMode !== null}>
-                  {rescanMode === 'manual' ? '재스캔 중…' : '상태 재스캔'}
-                </button>
-              )
-              : null}
-            <WikiTrashButton allProjects={selected === null} readOnly={readOnly} onEmptied={onRefresh} />
-          </div>
-        </div>
-        {selected?.viewState === 'ready' ? (
+      <section class="card" aria-label="프로젝트와 worktree 현황">
+        <SectionHead
+          title="온보딩된 프로젝트와 연결 worktree 현황"
+          help={<>
+            <p>SLO는 최근 24시간의 설치 단위 기록으로 판정합니다. 기준 초과를 펼치면 해당 지표와 기준을 볼 수 있습니다.</p>
+            {ready ? <ProjectSyncHelp /> : null}
+          </>}
+        >
+          <CheckoutControls overview={overview} hidden={hidden} rescanMode={rescanMode} onReconcile={onReconcile} />
+          <WikiTrashButton allProjects={selected === null} readOnly={readOnly} onEmptied={onRefresh} />
+        </SectionHead>
+        {ready ? (
           <ProjectActionsBar key={selected.targetId} selected={selected} />
         ) : null}
         {nodes.length === 0
@@ -595,12 +618,7 @@ export function OverviewPage({overview, selected, tab, rescanMode, readOnly = tr
           : <CheckoutTable nodes={nodes} selected={selected} tab={tab} sloExceeded={sloExceeded} />}
       </section>
       <section class="card" aria-label="최근 오류">
-        <div class="card-header">
-          <div>
-            <div class="card-title">최근 오류·거부 이벤트</div>
-            <div class="card-sub">기본은 요약만 보여 주고, 상세 진단은 요청할 때만 불러옵니다.</div>
-          </div>
-        </div>
+        <SectionHead title="최근 오류·거절 이벤트" help={<p>기본은 요약만 보여 주고, 상세 진단은 요청할 때만 불러옵니다.</p>} />
         <ErrorCodeGuide observed={errors.map(item => item.reason)} />
         <ErrorList errors={errors} projectName={projectName} totals={totals} />
       </section>

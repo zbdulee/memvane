@@ -1,6 +1,7 @@
 import {useEffect, useState} from 'preact/hooks';
 import {getSearchNeedSettings, setSearchNeedMode} from '../api/client';
 import type {SearchNeedGlobalMode, SearchNeedSettings} from '../api/types';
+import {SectionHead} from './SectionHead';
 
 const MODE_OPTIONS: readonly [SearchNeedGlobalMode, string][] = [
   ['on', '켜짐 (기본)'],
@@ -40,7 +41,7 @@ export function SearchNeedSettingsPanel() {
       const updated = await setSearchNeedMode(mode);
       setSettings(updated);
     } catch {
-      setErrorNotice('프롬프트 검색 게이트 설정을 저장할 수 없습니다.');
+      setErrorNotice('프롬프트 검색 게이트 설정을 저장하지 못했습니다.');
     } finally {
       setSaving(false);
     }
@@ -48,18 +49,12 @@ export function SearchNeedSettingsPanel() {
 
   return (
     <section class="card" aria-label="프롬프트 검색 게이트 설정">
-      <div class="card-header">
-        <div>
-          <div class="card-title">프롬프트 검색 게이트</div>
-          <div class="card-sub">
-            짧은 맞장구·단순 지시에서 위키 검색을 생략합니다(카드 Selector보다 앞단에서 동작). 모든 프로젝트에 적용되는 사용자 설정입니다.
-          </div>
-        </div>
-      </div>
+      <SectionHead title="프롬프트 검색 게이트"
+        help="짧은 맞장구나 단순 지시에는 위키 검색을 생략합니다. 카드 Selector보다 먼저 동작하며 모든 프로젝트에 적용되는 사용자 설정입니다." />
       {loadFailed && (
         <div class="setting-row">
-          <span class="card-sub" role="status">프롬프트 검색 게이트 설정을 불러올 수 없습니다.</span>
-          <button type="button" class="btn btn-sm" onClick={retry}>다시 조회</button>
+          <span class="card-sub" role="status">프롬프트 검색 게이트 설정을 불러오지 못했습니다.</span>
+          <button type="button" class="btn btn-sm" onClick={retry}>다시 불러오기</button>
         </div>
       )}
       {!loadFailed && settings === null && <div class="empty-note" role="status">설정을 불러오는 중…</div>}

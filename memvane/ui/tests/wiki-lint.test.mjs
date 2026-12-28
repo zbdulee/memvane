@@ -8,13 +8,22 @@ const EMPTY = { missingRelated: null, ambiguousRelated: null, duplicatePairs: nu
   checkedAt: null, interrupted: false };
 const RESULT = { ...EMPTY, missingRelated: 1, ambiguousRelated: 2, duplicatePairs: 3, unreadable: 0,
   checkedAt: '2026-01-01T00:00:00+00:00' };
-const COUNTS = '대상 없는 related 1 · 대상이 여럿인 related 2 · 식별자 중복 쌍 3 · 읽을 수 없는 카드 0';
+const ITEMS = ['대상 없는 related 1', '대상이 여럿인 related 2', '식별자 중복 쌍 3', '읽을 수 없는 카드 0'];
+const INTERRUPTED = '점검 중단, 다음 작업 때 이어감';
+const line = (summary, items = []) => ({ summary, items });
 
 test('each state of the lint has its line', () => {
-  assert.equal(wikiLintText(null), '위키 점검 꺼짐');
-  assert.equal(wikiLintText({ unavailable: true }), '위키 점검 확인 불가');
-  assert.equal(wikiLintText(EMPTY), '위키 점검 전');
-  assert.equal(wikiLintText({ ...EMPTY, interrupted: true }), '점검 중단, 다음 작업 때 이어감');
-  assert.equal(wikiLintText(RESULT), COUNTS);
-  assert.equal(wikiLintText({ ...RESULT, interrupted: true }), `${COUNTS} · 점검 중단, 다음 작업 때 이어감`);
+  assert.deepEqual(wikiLintText(null), line('위키 점검 꺼짐'));
+  assert.deepEqual(wikiLintText({ unavailable: true }), line('위키 점검 확인 불가'));
+  assert.deepEqual(wikiLintText(EMPTY), line('위키 점검 전'));
+  assert.deepEqual(wikiLintText({ ...EMPTY, interrupted: true }), line(INTERRUPTED));
+});
+
+test('a finished lint counts the kinds found and lists every count', () => {
+  assert.deepEqual(wikiLintText(RESULT), line('위키 점검 문제 3종류', ITEMS));
+  assert.deepEqual(wikiLintText({ ...RESULT, interrupted: true }), line('위키 점검 문제 3종류 · 점검 중단', [...ITEMS, INTERRUPTED]));
+  const clean = { ...RESULT, missingRelated: 0, ambiguousRelated: 0, duplicatePairs: 0 };
+  const zeros = ['대상 없는 related 0', '대상이 여럿인 related 0', '식별자 중복 쌍 0', '읽을 수 없는 카드 0'];
+  assert.deepEqual(wikiLintText(clean), line('위키 점검 문제 없음', zeros));
+  assert.deepEqual(wikiLintText({ ...clean, interrupted: true }), line('위키 점검 문제 없음 · 점검 중단', [...zeros, INTERRUPTED]));
 });

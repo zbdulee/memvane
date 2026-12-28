@@ -24,6 +24,7 @@ import {
 } from '../components/GlobalSelectorSection';
 import {LearningActionsPanel} from '../components/LearningActionsPanel';
 import {ReadOnlyControl} from '../components/ReadOnlyControl';
+import {SectionHead} from '../components/SectionHead';
 import {SelectorTrainingLog, SelectorTrainingStatus, type LearningWorkState} from '../components/SelectorLearningStatus';
 import {SelectorModelChoice} from '../components/SelectorModelChoice';
 import {WakeResourceStatus} from '../components/WakeResourceStatus';
@@ -53,9 +54,9 @@ function failure(error: unknown): string {
 // ---------------------------------------------------------------- wakes
 
 const WAKE_STATE: Record<WakeState, {label: string; tone: Tone}> = {
-  running: {label: '실행 중', tone: 'green'},
-  waiting: {label: '실행 대기', tone: 'blue'},
-  deferred_for_resources: {label: '자원 부족 보류', tone: 'amber'},
+  running: {label: '실행 중', tone: 'muted'},
+  waiting: {label: '실행 대기', tone: 'muted'},
+  deferred_for_resources: {label: '자원 부족으로 보류', tone: 'amber'},
 };
 
 function untilText(iso: string | null, now: number): string | null {
@@ -82,12 +83,12 @@ function WakeTable({wakes}: {wakes: readonly WakeQueueItem[]}) {
   const now = Date.now();
   return (
     <section class="card">
-      <div class="card-header">
-        <div>
-          <div class="card-title">백그라운드 작업 대기열</div>
-          <p class="card-sub">색인·위키·학습 작업이 지금 무엇을 하고 언제 다시 도는지 보여 줍니다.</p>
-        </div>
-      </div>
+      <SectionHead title="백그라운드 작업 대기열" help={(
+        <>
+          <p>색인·위키·학습 작업이 지금 무엇을 하고 언제 다시 도는지 보여 줍니다.</p>
+          <p>실행 중: 지금 처리하는 작업 · 실행 대기: 예정 시각이 되면 시작 · 자원 부족으로 보류: CPU·메모리 여유가 생길 때까지 미룸</p>
+        </>
+      )} />
       <WakeResourceStatus />
       {wakes.length === 0 ? (
         <div class="empty-note">대기 중인 작업이 없습니다.</div>
@@ -117,9 +118,6 @@ function WakeTable({wakes}: {wakes: readonly WakeQueueItem[]}) {
           </table>
         </div>
       )}
-      <p class="card-sub">
-        실행 중: 지금 처리하는 작업 · 실행 대기: 예정 시각이 되면 시작 · 자원 부족 보류: CPU·메모리 여유가 생길 때까지 미룸
-      </p>
     </section>
   );
 }
@@ -127,7 +125,7 @@ function WakeTable({wakes}: {wakes: readonly WakeQueueItem[]}) {
 // ---------------------------------------------------------------- resident
 
 const PROOF_STATE: Record<ProviderProofState['state'], {label: string; tone: Tone}> = {
-  proved: {label: '등록 정보 확인됨', tone: 'green'},
+  proved: {label: '등록 정보 확인됨', tone: 'muted'},
   attestation_invalid: {label: '자동 재확인 대기', tone: 'amber'},
   unavailable: {label: '상태 확인 불가', tone: 'muted'},
 };
@@ -146,16 +144,13 @@ function ResidentCard(props: {
   const multipleModels = models.length > 1;
   return (
     <section class="card">
-      <div class="card-header">
-        <div>
-          <div class="card-title">의미 검색 엔진</div>
-          <p class="card-sub">
-            임베딩 모델 · {multipleModels ? `${models.length}종` : models[0]
-              ? <strong title={safeText(models[0])}>{safeText(embeddingModelName(models[0]))}</strong>
-              : '확인 불가'}
-          </p>
-        </div>
-      </div>
+      <SectionHead title="의미 검색 엔진" meta={(
+        <>
+          임베딩 모델 · {multipleModels ? `${models.length}종` : models[0]
+            ? <strong title={safeText(models[0])}>{safeText(embeddingModelName(models[0]))}</strong>
+            : '확인 불가'}
+        </>
+      )} />
       <div class="table-wrap">
         <table>
           <thead>
@@ -201,7 +196,7 @@ function ResidentCard(props: {
               props.workers.map(worker => (
                 <tr key={worker.socket}>
                   <td class="mono">{safeText(worker.socket)}</td>
-                  <td>{worker.running ? <Badge tone="green">실행 중</Badge> : <Badge tone="muted">멈춤</Badge>}</td>
+                  <td>{worker.running ? '실행 중' : '멈춤'}</td>
                   <td>{worker.pid === null ? '—' : String(worker.pid)}</td>
                   <td>{worker.bundleVersion === null ? '—' : safeText(worker.bundleVersion)}</td>
                 </tr>
@@ -251,18 +246,12 @@ function DiskCard({loadDisk, readOnly}: {loadDisk: RuntimePageProps['loadDisk'];
   const total = disk.state === 'ready' ? disk.value.reduce((sum, item) => sum + item.bytes, 0) : null;
   return (
     <section class="card" aria-label="디스크 사용량">
-      <div class="card-header">
-        <div>
-          <div class="card-title">디스크 사용량</div>
-          <p class="card-sub">MemVane가 이 계정에 둔 상태와 런타임의 크기입니다. 링크는 따라가지 않습니다.</p>
-        </div>
-        <div class="card-actions">
-          {total !== null && total > 0 ? <span class="card-sub mono">합계 {formatBytes(total)}</span> : null}
-          <button type="button" class="btn btn-sm" disabled={disk.state === 'loading'} onClick={() => run(true)}>
-            {disk.state === 'loading' ? '계산 중…' : '다시 계산'}
-          </button>
-        </div>
-      </div>
+      <SectionHead title="디스크 사용량" help="MemVane이 이 계정에 저장한 상태와 런타임의 크기입니다. 링크가 가리키는 곳은 세지 않습니다.">
+        {total !== null && total > 0 ? <span class="card-sub mono">합계 {formatBytes(total)}</span> : null}
+        <button type="button" class="btn btn-sm" disabled={disk.state === 'loading'} onClick={() => run(true)}>
+          {disk.state === 'loading' ? '계산 중…' : '다시 계산'}
+        </button>
+      </SectionHead>
       {disk.state === 'loading' ? <div class="empty-note" role="status">디스크 사용량을 계산하는 중…</div> : null}
       {disk.state === 'failed' ? <div class="inline-error">디스크 사용량을 계산하지 못했습니다: {disk.message}</div> : null}
       {disk.state === 'ready' && disk.value.length === 0 ? <div class="empty-note">집계할 디렉터리가 없습니다.</div> : null}
@@ -315,7 +304,7 @@ function CommentsModeControl({preferences, savePreferences, onError}: {
         {saving ? <span class="muted">저장 중…</span> : null}
       </div>
       <p class="card-sub">
-        켜면 상단에 요소 찍기·코멘트 드로어가 표시되어 MemVane UI 수정 요청을 남기고 에이전트(ui comments)가 읽어 반영할 수 있습니다. 기본값은 꺼짐입니다.
+        켜면 상단에 요소 선택 버튼과 코멘트 창이 나타납니다. 여기에 MemVane UI 수정 요청을 남기면 에이전트(ui comments)가 읽어 반영할 수 있습니다. 기본값은 꺼짐입니다.
       </p>
     </>
   );
@@ -351,12 +340,7 @@ function SettingsCard(props: {
 
   return (
     <section class="card" aria-label="대시보드 설정">
-      <div class="card-header">
-        <div>
-          <div class="card-title">대시보드 설정</div>
-          <p class="card-sub">이 계정의 MemVane 대시보드 동작입니다.</p>
-        </div>
-      </div>
+      <SectionHead title="대시보드 설정" help="이 계정에서 MemVane 대시보드가 어떻게 동작할지 정합니다." />
       <div class="setting-row">
         <label title="autoOpenOnSessionStart">
           <input
@@ -370,7 +354,7 @@ function SettingsCard(props: {
         {saving ? <span class="muted">저장 중…</span> : null}
       </div>
       <p class="card-sub">
-        온보딩된 프로젝트의 세션이 시작될 때 대시보드가 닫혀 있으면 한 창만 엽니다. 쿨다운
+        온보딩된 프로젝트에서 세션이 시작될 때 대시보드가 닫혀 있으면 창을 하나만 엽니다. 자동으로 열었거나 직접 닫은 뒤 대기 시간
         {props.preferences === null ? '' : ` ${formatCount(props.preferences.autoOpenCooldownMinutes)}분`} 안에는 다시 열지 않습니다.
       </p>
       {props.idleSecondsRemaining === null ? null : (
@@ -393,9 +377,9 @@ function SettingsCard(props: {
 
 const GATE_TEXT: Record<PromotionGate['code'], {title: string; meaning: string}> = {
   candidateTrain: {title: '학습용 편집 사례', meaning: '후보 모델 학습에 쓰는 Teacher 정답 사례'},
-  candidateEval: {title: '검증용 편집 사례', meaning: '학습에 쓰지 않고 정확도 평가에만 쓰는 홀드아웃 사례'},
+  candidateEval: {title: '검증용 편집 사례', meaning: '학습에 쓰지 않고 정확도 평가에만 쓰는 사례(홀드아웃)'},
   candidateEvalNonEmpty: {title: '카드 선택 정답 사례', meaning: '관련 카드 주입이 정답인 검증 사례'},
-  candidateEvalEmpty: {title: '비선택 정답 사례', meaning: '카드를 넣지 않는 것이 정답인 검증 사례(과주입 방지)'},
+  candidateEvalEmpty: {title: '비선택 정답 사례', meaning: '카드를 넣지 않는 것이 정답인 검증 사례(불필요한 카드를 넣지 않는지 확인)'},
 };
 
 function percent(value: number | null): string {
@@ -417,7 +401,7 @@ function GateRow({gate}: {gate: PromotionGate}) {
       {gate.current === null ? null
         : <progress max={gate.required} value={Math.min(gate.current, gate.required)} aria-label={text.title} />}
       <div class="kpi-foot">
-        {done ? <Badge tone="green">충족</Badge> : null}
+        {done ? <strong>충족</strong> : null}
         <span>{text.meaning}</span>
       </div>
     </div>
@@ -450,8 +434,8 @@ function GoldCollectionProgress({goldCases}: {goldCases: number}) {
       <progress max={FIRST_TRAIN_TARGET} value={collected} aria-label="정답 사례 수집 진행도" />
       <div class="kpi-foot">
         <span>{targetMet
-          ? `현재 프로젝트 기본 정책의 유효 학습 사례 ${formatCount(FIRST_TRAIN_TARGET)}건 기준을 충족했습니다. 모델 교체에는 별도 평가 기준이 적용됩니다.`
-          : `현재 프로젝트 기본 정책은 유효한 학습용 편집 Recall 정답 사례 ${formatCount(FIRST_TRAIN_TARGET)}건을 기준으로 첫 학습을 시작합니다. 모델 교체에는 별도 평가 기준이 적용됩니다.`}</span>
+          ? `현재 프로젝트 기본 정책이 정한 유효 학습 사례 ${formatCount(FIRST_TRAIN_TARGET)}건을 모았습니다. 모델을 교체할 때는 평가 기준을 따로 적용합니다.`
+          : `현재 프로젝트 기본 정책에서는 학습에 쓸 수 있는 편집 Recall 정답 사례가 ${formatCount(FIRST_TRAIN_TARGET)}건 모이면 첫 학습을 시작합니다. 모델을 교체할 때는 평가 기준을 따로 적용합니다.`}</span>
       </div>
     </div>
   );
@@ -463,14 +447,14 @@ function CaptureFunnelSummary({summary, partial = false}: {
 }) {
   if (!summary) return partial ? <div class="cell-sub">최근 7일 편집 사례 기록을 읽을 수 없습니다.</div> : null;
   const chips: {label: string; count: number; tone: Tone; title: string}[] = [
-    {label: '저장됨', count: summary.stored, tone: 'green', title: '편집 학습 사례로 저장된 건수'},
-    {label: 'worktree 분기', count: summary.editViewDiverged, tone: summary.editViewDiverged > 0 ? 'amber' : 'muted',
-     title: 'edit_view_diverged: worktree view가 main 게시 head와 달라 제외됨'},
-    {label: 'view 준비 중', count: summary.viewPreparing, tone: 'muted', title: 'view_preparing: worktree view 미준비로 제외됨'},
-    {label: 'throttle', count: summary.throttled, tone: 'muted', title: 'skip_throttled: 짧은 간격 연속 편집 제외'},
-    {label: 'dot 경로', count: summary.dotPath, tone: 'muted', title: 'skip_dot_path: 숨김/설정 경로 편집 제외'},
-    {label: '짧은 편집', count: summary.shortEdit, tone: 'muted', title: 'skip_short_edit: 최소 길이 미만 편집 제외'},
-    {label: '프로젝트 밖', count: summary.outsideProject, tone: 'muted', title: 'skip_outside_project: 프로젝트 외부 경로 편집 제외'},
+    {label: '저장됨', count: summary.stored, tone: 'muted', title: '편집 학습 사례로 저장된 건수'},
+    {label: 'worktree 색인 다름', count: summary.editViewDiverged, tone: summary.editViewDiverged > 0 ? 'amber' : 'muted',
+     title: 'edit_view_diverged: worktree의 색인이 main에 게시된 색인과 달라 제외됨'},
+    {label: '색인 준비 중', count: summary.viewPreparing, tone: 'muted', title: 'view_preparing: worktree의 색인이 아직 준비되지 않아 제외됨'},
+    {label: 'throttle', count: summary.throttled, tone: 'muted', title: 'skip_throttled: 짧은 간격으로 이어진 편집이라 제외됨'},
+    {label: '숨김 경로', count: summary.dotPath, tone: 'muted', title: 'skip_dot_path: 숨김 경로나 설정 경로의 편집이라 제외됨'},
+    {label: '짧은 편집', count: summary.shortEdit, tone: 'muted', title: 'skip_short_edit: 편집 길이가 최소 기준보다 짧아 제외됨'},
+    {label: '프로젝트 밖', count: summary.outsideProject, tone: 'muted', title: 'skip_outside_project: 프로젝트 밖 경로의 편집이라 제외됨'},
     {label: '기타 제외', count: summary.otherSkipped, tone: 'muted', title: '그 밖의 사유로 수집에서 제외된 건수'},
   ];
   return (
@@ -687,12 +671,7 @@ function LearningCard(props: {
 
   return (
     <section class="card">
-      <div class="card-header">
-        <div>
-          <div class="card-title">{title}</div>
-          <p class="card-sub">{subtitle}</p>
-        </div>
-      </div>
+      <SectionHead title={title} help={subtitle} />
       <LearningCardBody
         installId={installId}
         learning={learning}

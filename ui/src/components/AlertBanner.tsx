@@ -6,7 +6,7 @@ import {type AlertGroup, groupAlerts, scopeKey, scopeText, SERVER_WORDED} from '
 import type {RescanMode} from '../overviewRefresh';
 import {Badge, type Tone} from './Badge';
 
-const TONE: Record<AlertSeverity, Tone> = {info: 'blue', warn: 'amber', error: 'red'};
+const TONE: Record<AlertSeverity, Tone> = {info: 'muted', warn: 'amber', error: 'red'};
 
 const SNAPSHOT_NOTE: Partial<Record<SnapshotMeta['state'], {tone: Tone; text: string}>> = {
   stale: {tone: 'amber', text: '등록 정보가 오래되었습니다. 상태 재스캔으로 갱신할 수 있습니다.'},
@@ -24,16 +24,16 @@ const COVERED_BY_SNAPSHOT: Partial<Record<SnapshotMeta['state'], string>> = {
 
 const CODE_TEXT: Record<string, string> = {
   laya_vector_selected_provider_preparing: '임베딩 provider를 준비하는 중이라 일부 recall이 키워드 검색만 사용했습니다.',
-  laya_vector_selected_provider_start_failed: '임베딩 provider를 시작하지 못해 recall이 키워드 검색으로 대체되었습니다.',
-  needs_extractor: '문서 추출기가 없어 일부 원문을 색인하지 못했습니다.',
-  candidate_storage_full: '학습 후보 저장 공간이 가득 차 새 사례를 보관하지 못했습니다.',
-  selected_recall_settings_changed: 'recall 설정이 바뀌어 선택된 색인을 다시 봉인해야 합니다.',
-  reader_settings_resealing: 'reader 설정을 다시 봉인하는 중입니다.',
-  worker_attestation_unavailable: '임베딩 워커 증명을 확인할 수 없습니다.',
-  attestation_invalid: '임베딩 provider 증명이 맞지 않아 자동 재증명을 기다립니다.',
-  view_preparing: '연결 worktree의 위키 view를 준비하는 중이라 그 체크아웃의 recall은 아직 컨텍스트를 주지 않습니다.',
+  laya_vector_selected_provider_start_failed: '임베딩 provider를 시작하지 못해 recall이 키워드 검색만 사용했습니다.',
+  needs_extractor: '위키 카드를 만들 CLI를 쓸 수 없어 일부 원문을 카드로 만들지 못했습니다.',
+  candidate_storage_full: '디스크 공간이 부족해 색인을 저장하지 못했습니다.',
+  selected_recall_settings_changed: 'recall 설정이 바뀌어 색인에 새 설정을 적용해야 합니다.',
+  reader_settings_resealing: '바뀐 recall 설정을 색인에 적용하는 동안에는 recall이 컨텍스트를 주지 않습니다.',
+  worker_attestation_unavailable: '임베딩 워커가 등록된 정보와 맞는지 확인할 수 없습니다.',
+  attestation_invalid: '임베딩 provider가 등록된 정보와 맞지 않습니다. 자동으로 다시 확인할 때까지 기다립니다.',
+  view_preparing: '연결 worktree의 위키 색인을 준비하는 중이라 그 체크아웃의 recall은 아직 컨텍스트를 주지 않습니다.',
   laya_vector_resource_deferred: '머신 부하가 높아 일부 recall이 벡터 대신 키워드 검색만 사용했습니다.',
-  view_preparing_unchecked: '연결 worktree의 recall이 위키 view 준비 중이라 컨텍스트 없이 끝났습니다.',
+  view_preparing_unchecked: '위키 색인을 준비하는 중이라 연결 worktree의 recall이 컨텍스트 없이 끝났습니다.',
   view_check_partial: '상태 재스캔이 연결 worktree 일부만 확인했습니다.',
 };
 
@@ -43,7 +43,7 @@ export function describeAlertCode(code: string): string | null {
   if (code.startsWith('laya_vector_') && code.endsWith('_resource_deferred')) {
     return CODE_TEXT.laya_vector_resource_deferred ?? null;
   }
-  if (code.startsWith('laya_vector_')) return '벡터 검색 경로에 문제가 있어 일부 recall이 축소된 경로로 동작했습니다.';
+  if (code.startsWith('laya_vector_')) return '벡터 검색에 문제가 있어 일부 recall이 검색 단계를 줄여 동작했습니다.';
   return null;
 }
 
@@ -97,7 +97,7 @@ function GroupRow({group, open, onToggle}: {group: AlertGroup; open: boolean; on
         {many ? <Badge tone="muted" mono>×{group.items.length}</Badge> : retryText(first)}
         {many
           ? (
-            <button type="button" class="btn btn-sm" aria-expanded={open} onClick={onToggle}>
+            <button type="button" class="link-btn" aria-expanded={open} onClick={onToggle}>
               {open ? '접기' : '펼치기'}
             </button>
           )
@@ -126,16 +126,6 @@ function RescanButton({onReconcile, rescanMode}: {onReconcile: () => void; resca
       {rescanMode === 'manual' ? '재스캔 중…' : '상태 재스캔'}
     </button>
   );
-}
-
-/** Red for errors, blue when every row is information, amber otherwise. */
-function bannerTone(visible: readonly AlertBannerItem[], snapshot: SnapshotMeta | null, draining: boolean,
-  noted: boolean): 'error' | 'warn' | 'info' {
-  if (draining || snapshot?.state === 'recovery_required' || visible.some(alert => alert.severity === 'error')) {
-    return 'error';
-  }
-  const onlyInfo = !noted && snapshot?.truncated !== true && visible.every(alert => alert.severity === 'info');
-  return onlyInfo ? 'info' : 'warn';
 }
 
 interface Props {
@@ -205,12 +195,11 @@ export function AlertBanner({alerts, snapshot, sse, onReconcile, rescanMode = nu
   const draining = sse === 'draining';
   const truncated = snapshot?.truncated === true;
   if (groups.length === 0 && !noted && !draining && !truncated && rescanNotice === null) return null;
-  const worst = bannerTone(visible, snapshot, draining, noted || rescanNotice !== null);
   const rescan = onReconcile === undefined ? null : <RescanButton onReconcile={onReconcile} rescanMode={rescanMode} />;
   // The note already carries the button for an absent or stale registry.
   const rescanAsked = !(noted && NOTE_RESCAN.has(state)) && visible.some(alert => RESCAN_CODES.has(alert.code));
   return (
-    <section class={`alert-banner alert-${worst}`} aria-label="경고">
+    <section class="alert-banner" aria-label="경고">
       {draining ? <DrainingRow /> : null}
       {noted ? <SnapshotNote snapshot={snapshot} rescan={rescan} /> : null}
       {truncated && snapshot !== null ? <TruncatedRow maxRows={snapshot.maxRows} /> : null}

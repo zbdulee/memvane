@@ -98,6 +98,9 @@ flowchart TD
     Resident[memvane/resident/resident_service.py]
     Embed[~/.local/state/memvane/v2/embed-runtime]
     Index[(memvane-db, published generations)]
+    Inbox[(.memvane/compile/edit-inbox.jsonl)]
+    CompilePass[wake laya-compile: memvane/wiki/compile/selected_execution.py]
+    Worker[memvane/wiki/compile/wiki_compile_worker.py]
     CompileQ[(.memvane/compile/wiki-pipeline.sqlite3)]
     Wiki[.memvane/wiki]
 
@@ -108,12 +111,17 @@ flowchart TD
     Route -->|selected| Resp
     Resp -->|recall reads| Index
     Resp -->|sync wake| Wakes
-    Resp -->|compile enqueue| CompileQ
+    Resp -->|compile hook appends| Inbox
+    Resp -->|compile wake| Wakes
+    Wakes --> CompilePass
+    CompilePass -->|when work may remain| Worker
+    Inbox --> Worker
+    Worker <-->|source and verify rows| CompileQ
     Wakes --> Sync
     Sync --> Resident
     Resident --> Embed
     Sync --> Index
-    CompileQ --> Wiki
+    Worker -->|cards| Wiki
     Wiki --> Sync
 ```
 
@@ -142,7 +150,7 @@ sandbox/headless no-op guards, and classifies the event cwd with
 
 | Route state | Behavior |
 |---|---|
-| `candidate`, `preview`, `worktree` | `exec memvane/host/host_response.py serve-stdin` |
+| `candidate`, `preview`, `worktree` | `exec entry/run.py hook-serve` (`memvane/host/host_response.py` `main`) |
 | `legacy` (no route) | No work, exit 0. On `update-queued` only, one short onboarding notice line for a project with `.memvane/settings.json` (Codex receives it as SessionStart JSON). A second `[memvane] onboarding-answer <JSON>` line gives the agent the exact `setup_entry.py onboarding-skip` (payload session id, kept 30 days) and `onboarding-never` commands as argv and shell strings; a recorded answer (`~/.local/state/memvane/v2/onboarding/<sha256(canonical project root)>.json`, case aliases share one record) hides both lines. |
 | `blocked` | exit 3, no fallback |
 | `error` (route lookup failure) | recall exits 0 without context; SessionStart reports the lookup failure and does not offer onboarding |
@@ -213,7 +221,7 @@ details live in [settings](settings.md).
 ```text
 hooks/run-hook update-queued <engine>
   -> entry/run.py hook-classify
-  -> memvane/host/host_response.py serve-stdin
+  -> entry/run.py hook-serve (memvane/host/host_response.py main)
        -> record a laya-sync wake (runtime_work) and a session_start compile grant
        -> return one "update queued" notice
 ```
@@ -245,11 +253,13 @@ explicit host `timeout`: 22 seconds for `recall` and `posttool`, 5 seconds for
 and the gate stay synchronous; maintenance hooks record a durable job and
 return.
 
-Python hook entrypoints share one absolute monotonic deadline from
-`memvane/kernel/hook_budget.py` (SSOT). The default is 18 seconds;
-`QMD_HOOK_TOTAL_SECONDS` accepts 2–20 seconds and falls back to the default
-outside that range. The deadline is exported as `QMD_HOOK_DEADLINE_MONO`, so a
-child process inherits it and never resets an exhausted parent budget.
+The `hook-serve` process (`host_response.main`) arms one absolute monotonic
+deadline from `memvane/kernel/hook_budget.py` (SSOT) at entry, before it checks
+the route again; the `hook-classify` step of `run-hook` has already finished. The default is 18 seconds; `QMD_HOOK_TOTAL_SECONDS` accepts 2–20
+seconds and falls back to the default outside that range. A valid
+`QMD_HOOK_DEADLINE_MONO` already in the environment is used as the deadline;
+the hook does not export the one it computes. Hermes serves in process and does
+not arm a deadline; its recall budget is computed when the reader is entered.
 
 `run-hook` replaces its shell with the selected-route Python process, so a host
 timeout kills the work itself rather than a waiting shell.
@@ -259,7 +269,7 @@ timeout kills the work itself rather than a waiting shell.
 ```text
 hooks/run-hook recall <engine>
   -> entry/run.py hook-classify
-  -> memvane/host/host_response.py serve-stdin (recall)
+  -> entry/run.py hook-serve (memvane/host/host_response.py main, recall)
 ```
 
 Hermes reaches the same response through `recall_context`.
@@ -270,22 +280,32 @@ generation without model work in the hook, searches wiki-role rows only
 generation, and admits a card only when `wiki_card.is_auto_trusted_card`
 holds (`status: verified`, `createdBy: memvane` or the earlier plugin name
 `qmd-auto-context`, non-empty
-`sourceRevisions`). It does not reread current source files; after a source
-change, the last completed generation answers until the sync owner publishes a
-new one. Details are in [flow 03](architecture/flows/03-wiki-index-search.md).
+`sourceRevisions`). After a source change, the last completed generation
+answers until the sync owner publishes a new one, but the final cards (at most
+three) are checked against the current source files before injection
+(`filter_current_sources` in `memvane/recall/verified_rows.py`): a card is
+dropped when a cited source under the checkout's allowed raw roots differs in
+SHA-256 or size, is missing or cannot be verified, and the empty slot is not
+refilled. Details are in [flow 03](architecture/flows/03-wiki-index-search.md).
 
 #### Reader and store identity
 
 Persisted file and directory identities bind by canonical path, inode and
 recorded content and metadata. APFS `st_dev` is boot-local and is not compared
-across processes. Sync publishes the main view, then linked worktree views;
-it publishes lexical data first and vector data after fill completes.
+across processes. Sync publishes the main view, then linked worktree views.
+A project's first index publishes a lexical generation only. A later pass
+that can publish does so with vectors when every embedding set it needs is
+stored, or when the head already has the install's vector spec and the changed
+cards are filled within the pass; otherwise it publishes the lexical generation
+and the vector generation follows once the fill completes. While published
+cards still wait for their new bytes, the pass keeps the head and stores the
+prepared generation for the next pass.
 
 ### 3. PreToolUse Gate
 
 ```text
 hooks/run-hook gate <engine>
-  -> memvane/host/host_response.py serve-stdin (gate)
+  -> entry/run.py hook-serve (memvane/host/host_response.py main, gate)
 ```
 
 On a selected route the gate verifies the edit payload and the route proof and
@@ -296,7 +316,7 @@ work.
 
 ```text
 hooks/run-hook posttool <engine>   -> verified edit, route proof, edit recall tail
-hooks/run-hook index <engine>      -> laya-sync wake for paths inside the project
+hooks/run-hook index <engine>      -> laya-sync wake for the project that owns the edited path
 hooks/run-hook file-change-event   -> laya-sync wake after a successful Bash
 ```
 
@@ -321,23 +341,39 @@ day. Each run writes one `recall.edit` event (`request_id`, injected `cards`,
 text). After the answer is flushed the hook hands the pool to the
 `learning-capture` child (see `docs/continual-learning.md`). Hermes
 `post_tool_call` stays observer-only. The index owner handles durable sync. `index` wakes the same full-scan owner as SessionStart for
-edited paths inside the project. A path outside the project is not routed
-anywhere; that project's own full-scan sync reconciles it.
+edited paths inside the project. For a path outside the project,
+`memvane/wiki/intake/external_edits.py` `notify` finds the other selected
+project with the most specific raw root that contains it, leaves a bounded hint
+(path, content hash, host) in that installation's state and requests that
+project's `laya-sync`. The receiving sync owner checks its route and
+the current file again. It queues the source when the hint's hash matches the
+current file and compile is allowed, and requests the lifecycle pass when the
+hint and the current state both say deleted. A path with no
+matching root, or with two equally specific ones, is not routed.
 
 ### 5. PostToolUse Wiki Compile Enqueue
 
-Goal: turn edited raw/session/source Markdown into durable generated wiki candidates
+Goal: turn edited raw/session/source text documents into durable generated wiki candidates
 without storing raw transcript content in the hook path.
 
 ```text
 hooks/run-hook compile <engine>
-  -> memvane/host/host_response.py serve-stdin (compile)
-  -> memvane/wiki/intake/wiki_compile_enqueue.py
-  -> memvane/wiki/workspace/wiki_selected_laya.py request_compile
-  -> memvane/wiki/compile/wiki_compile_worker.py
+  -> entry/run.py hook-serve (memvane/host/host_response.py main, compile)
+       -> memvane/wiki/intake/wiki_compile_enqueue.py enqueue_payload(pending_only=True)
+            -> append to .memvane/compile/edit-inbox.jsonl
+       -> memvane/runtime/runtime_work.py request (laya-compile wake)
+laya-compile wake
+  -> memvane/wiki/compile/selected_execution.py run (lifecycle pass, idle checks)
+       -> memvane/wiki/compile/wiki_compile_worker.py, unless the pass already ended
+            -> recover_pending_refreshes: edit inbox -> source queue
 ```
 
-`memvane/wiki/intake/wiki_compile_enqueue.py` records metadata only:
+The hook appends only an edit event (event id, time, source relative path,
+state, engine) to the inbox and never opens the pipeline ledger. It requests the
+wake when it recorded an event and also when recording failed. The worker
+absorbs the inbox into `.memvane/compile/wiki-pipeline.sqlite3` and queues a
+source job for the newest unresolved event of each source that is still a compile
+source and has no job for that event yet. A source job holds metadata only:
 
 - project root;
 - source relative path;
@@ -345,7 +381,9 @@ hooks/run-hook compile <engine>
 - engine;
 - trigger.
 
-It only accepts Markdown files in `raw`, `session` or `source` role collections. Any path
+`memvane/wiki/intake/wiki_compile_enqueue.py` only accepts source text files (`.md`,
+`.markdown`, `.mdx`, `.txt`, `.rst`, `.adoc`; `SOURCE_TEXT_EXTENSIONS` in
+`memvane/settings/types.py`) in `raw`, `session` or `source` role collections. Any path
 with a hidden segment such as `.agents`, `.claude`, `.codex`, `.github`, or
 `.memvane` is excluded.
 
@@ -418,8 +456,8 @@ truncated sources or ungrounded claims):
 Recall admits a wiki card only when it is `status: verified`, was created by
 the plugin (`createdBy: memvane`, or the earlier plugin name `qmd-auto-context`), and has non-empty compiler-owned `sourceRevisions`. Source
 freshness is the index owner's job: it compares source hashes, queues refresh
-and regeneration, and publishes each document atomically; recall reads only
-the published generation.
+and regeneration, and publishes each document atomically. Recall searches only
+the published generation and checks the cited sources of the final cards.
 
 `generated`, `tentative`, `contested`, `discarded`, and `superseded` remain
 excluded. A provenance-free legacy `verified` is `unknown` and drops. Foreign
@@ -689,7 +727,7 @@ Expected empty-output cases:
 - no selected route (`legacy`), apart from the one SessionStart notice;
 - no results after filters;
 - edit outside the project's collection paths;
-- compile disabled or source outside raw/session/source Markdown scope.
+- compile disabled or source outside the raw/session/source text document scope.
 
 A selected route whose proof fails, a blocked route, or a failed route lookup
 exits 3 instead.
