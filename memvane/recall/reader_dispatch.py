@@ -375,8 +375,11 @@ def _unsearched_fallback(store, pin, queries, lexical, shaped, excluded, query_v
     try:
         return _atom_fallback(store, pin, queries, lexical, shaped, excluded, None, timings, deadline)
     except (BlobStoreError, ValueError) as exc:
-        if getattr(exc, 'reason', str(exc)) not in _DEADLINE_REASONS:
+        reason = getattr(exc, 'reason', str(exc))
+        if reason not in _DEADLINE_REASONS:
             raise
+        if timings is not None:
+            timings['lexicalRetryDeadline'] = reason
         return lexical
 
 

@@ -24,6 +24,8 @@ def _search_trace(trace, timings):
     only = frozenset(timings.pop('semanticOnly', ()))
     # Every candidate's path and cosine: only the injected cards' cosines reach the event (``injectedCosine``).
     cosine = timings.pop('semanticCosine', {})
+    if (retry_deadline := timings.pop('lexicalRetryDeadline', None)) is not None:
+        trace.note('laya_' + retry_deadline)
     trace.fields(**timings)
     if timings.get('vectorKernelUnavailable'):
         trace.note('laya_vector_kernel_unavailable')

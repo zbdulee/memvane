@@ -143,6 +143,7 @@ class DeferredSemanticFallback(RecallInstallCase):
                 self.assertIn('zqheronx', context)
                 self.assertEqual((event['semantic'], event['outcome'], event['lexicalHits']),
                                  (status, 'served', 0))
+                self.assertNotIn('laya_fts_deadline_exceeded', event.get('notes', []))
                 self.assertEqual(self.searched, [HERON + ' AND ' + SUBMARINE, HERON, SUBMARINE])
 
     def test_a_completed_search_is_not_widened(self):
@@ -159,8 +160,11 @@ class DeferredSemanticFallback(RecallInstallCase):
                 with self.subTest(status=status):
                     self.reader_offset = 0
                     context, _err, event = self.run_recall(SPLIT, reason)
-                    self.assertEqual((context, event.get('semantic'), event['outcome']),
-                                     ('', status, 'empty'))
+                    self.assertEqual((context, event.get('semantic'), event['outcome'], event['reason']),
+                                     ('', status, 'empty', 'no_candidates'))
+                    self.assertEqual(event.get('notes', []).count('laya_fts_deadline_exceeded'), 1)
+                    self.assertEqual(set(event['prompt']), {'sha256', 'chars'})
+                    self.assertNotIn('lexicalRetryDeadline', event)
                     self.assertEqual(self.searched, [HERON + ' AND ' + SUBMARINE, HERON])
 
     def test_lexical_hits_are_not_widened(self):
