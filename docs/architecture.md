@@ -99,6 +99,7 @@ flowchart TD
     Embed[~/.local/state/memvane/v2/embed-runtime]
     Index[(memvane-db, published generations)]
     Inbox[(.memvane/compile/edit-inbox.jsonl)]
+    CompilePass[wake laya-compile: memvane/wiki/compile/selected_execution.py]
     Worker[memvane/wiki/compile/wiki_compile_worker.py]
     CompileQ[(.memvane/compile/wiki-pipeline.sqlite3)]
     Wiki[.memvane/wiki]
@@ -112,7 +113,8 @@ flowchart TD
     Resp -->|sync wake| Wakes
     Resp -->|compile hook appends| Inbox
     Resp -->|compile wake| Wakes
-    Wakes --> Worker
+    Wakes --> CompilePass
+    CompilePass -->|when work may remain| Worker
     Inbox --> Worker
     Worker <-->|source and verify rows| CompileQ
     Wakes --> Sync
@@ -252,13 +254,12 @@ and the gate stay synchronous; maintenance hooks record a durable job and
 return.
 
 The `hook-serve` process (`host_response.main`) arms one absolute monotonic
-deadline from `memvane/kernel/hook_budget.py` (SSOT) at entry, before route
-selection. The default is 18 seconds; `QMD_HOOK_TOTAL_SECONDS` accepts 2–20
+deadline from `memvane/kernel/hook_budget.py` (SSOT) at entry, before it checks
+the route again; the `hook-classify` step of `run-hook` has already finished. The default is 18 seconds; `QMD_HOOK_TOTAL_SECONDS` accepts 2–20
 seconds and falls back to the default outside that range. A valid
 `QMD_HOOK_DEADLINE_MONO` already in the environment is used as the deadline;
-the hook does not export its own, so a child process does not inherit it.
-Hermes serves in process and does not arm a deadline; each recall there counts
-the same budget from its own start.
+the hook does not export the one it computes. Hermes serves in process and does
+not arm a deadline; its recall budget is computed when the reader is entered.
 
 `run-hook` replaces its shell with the selected-route Python process, so a host
 timeout kills the work itself rather than a waiting shell.
@@ -293,10 +294,12 @@ Persisted file and directory identities bind by canonical path, inode and
 recorded content and metadata. APFS `st_dev` is boot-local and is not compared
 across processes. Sync publishes the main view, then linked worktree views.
 A project's first index publishes a lexical generation only. A later pass
-publishes a vector generation directly when every embedding set it needs is
+that can publish does so with vectors when every embedding set it needs is
 stored, or when the head already has the install's vector spec and the changed
 cards are filled within the pass; otherwise it publishes the lexical generation
-and the vector generation follows once the fill completes.
+and the vector generation follows once the fill completes. While published
+cards still wait for their new bytes, the pass keeps the head and stores the
+prepared generation for the next pass.
 
 ### 3. PreToolUse Gate
 
@@ -340,11 +343,12 @@ text). After the answer is flushed the hook hands the pool to the
 `post_tool_call` stays observer-only. The index owner handles durable sync. `index` wakes the same full-scan owner as SessionStart for
 edited paths inside the project. For a path outside the project,
 `memvane/wiki/intake/external_edits.py` `notify` finds the other selected
-project whose raw collection owns it, leaves a bounded hint (path, content
-hash, host) in that installation's state and requests that project's
-`laya-sync`. The receiving sync owner proves its own route again before it
-queues the source for compile. A path without exactly one eligible owner is not
-routed.
+project with the most specific raw root that contains it, leaves a bounded hint
+(path, content hash, host) in that installation's state and requests that
+project's `laya-sync`. The receiving sync owner proves its own route again and
+compares the hint with the current file and settings, then queues the source for
+compile or, for a deleted file, requests the lifecycle pass. A path with no
+matching root, or with two equally specific ones, is not routed.
 
 ### 5. PostToolUse Wiki Compile Enqueue
 
@@ -358,14 +362,17 @@ hooks/run-hook compile <engine>
             -> append to .memvane/compile/edit-inbox.jsonl
        -> memvane/runtime/runtime_work.py request (laya-compile wake)
 laya-compile wake
-  -> memvane/wiki/compile/wiki_compile_worker.py
-       -> recover_pending_refreshes: edit inbox -> source queue
+  -> memvane/wiki/compile/selected_execution.py run (lifecycle pass, idle checks)
+       -> memvane/wiki/compile/wiki_compile_worker.py, unless the pass already ended
+            -> recover_pending_refreshes: edit inbox -> source queue
 ```
 
 The hook appends only an edit event (event id, time, source relative path,
-state, engine) to the inbox and never opens the pipeline ledger. The worker
+state, engine) to the inbox and never opens the pipeline ledger. It requests the
+wake when it recorded an event and also when recording failed. The worker
 absorbs the inbox into `.memvane/compile/wiki-pipeline.sqlite3` and queues a
-source job for each unresolved event. A source job holds metadata only:
+source job for the newest unresolved event of each source that is still a compile
+source and has no job for that event yet. A source job holds metadata only:
 
 - project root;
 - source relative path;

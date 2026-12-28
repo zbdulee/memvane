@@ -24,6 +24,7 @@ flowchart TD
     RT{"classify-hook route 판정"}
     CA["exec entry/run.py hook-serve"]
     BL["exit 3 request refused"]
+    ER["exit 0 recall은 무출력 SessionStart는 경로 확인 안내"]
     LG["legacy route 없음 작업 없음"]
     ON{"update-queued 이고 settings.json 있음"}
     NT["온보딩 안내 한 줄 + onboarding-answer JSON 한 줄 Codex는 SessionStart JSON"]
@@ -43,7 +44,9 @@ flowchart TD
   RS -.->|"읽기 전용"| RT
   RT -->|"candidate preview worktree"| CA
   CA -->|"동기 응답"| OUT
-  RT -->|"blocked 또는 판정 실패"| BL
+  RT -->|"blocked 또는 recall·SessionStart 외 판정 실패"| BL
+  RT -->|"recall·SessionStart 판정 실패"| ER
+  ER --> OUT
   BL --> OUT
   RT -->|"legacy"| LG
   LG --> ON
