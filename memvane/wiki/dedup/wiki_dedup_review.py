@@ -204,12 +204,15 @@ def recover_published_merges(cwd):
             _, _, result = review_pair(root, wiki, folder, bound, compile_cfg, entry, [], time.monotonic() + 6)
             if result is not None and finishable(wiki, entry, result):
                 # Rule 3: the checkpoint is durable, so a lost pair close only repeats settlement.
-                _finish_pair(root, entry['pairKey'])
+                _finish_pair(root, entry, result, bound)
 
 
-def _finish_pair(root: Path, pair_key: str) -> bool:
+def _finish_pair(root: Path, entry, result, bound, revisit=None) -> bool:
+    # Only pair_missing can finish a skip without a durable suppression.
+    if revisit and result['action'] == 'skipped' and not result.get('recorded'):
+        revisit(root, bound, entry['pageA'], entry['pageB'])
     try:
-        return bool(pipeline.finish_dedup_pair(root, pair_key))
+        return bool(pipeline.finish_dedup_pair(root, entry['pairKey']))
     except (OSError, sqlite3.Error):
         return False
 
@@ -232,9 +235,7 @@ def drain_pairs(root, wiki, folder, bound, compile_cfg, rows, available, deadlin
                 break  # the CLI failed or is unavailable, so defer the rest of this batch too
             continue
         if finishable(wiki, entry, result):
-            if revisit and result['action'] == 'skipped' and not result.get('recorded'):
-                revisit(root, bound, entry['pageA'], entry['pageB'])
-            if not _finish_pair(root, row['pairKey']):
+            if not _finish_pair(root, entry, result, bound, revisit):
                 retry = max(retry, 30)
         else:
             scan.log(f"DEFER: duplicate resolution ({result.get('reason', 'write_failed')})")

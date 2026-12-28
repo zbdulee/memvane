@@ -306,7 +306,7 @@ key가 같다는 것은 설치 기록 파일이 그대로라는 뜻이다. 아�
 | `_review_existing_cards` | `_settle_lifecycle_result`, `_run_service_lifecycle` |
 | `_run_service_lifecycle` | `_pre_worker_lifecycle`, `_run`, `_service_lifecycle` |
 | `sweep_state`의 `opened_directory`, `check_overlay`, `init_overlay_state`, `reset_overlay_state`, `overlay_value`, `set_overlay_value` | 공개 API를 거쳐 `overlay`, `refresh`, `matches`, `local_duplicate_pairs`. 표시 조회는 `sweep_pending`이 사용 |
-| `revisit_missing_pair` | `_review_existing_cards` → `dedup.review` → `run` → `drain_pairs`에서 쌍을 닫기 전 호출 |
+| `revisit_missing_pair` | `_review_existing_cards` → `dedup.review` → `run` → `drain_pairs` → `_finish_pair`에서 원장 닫기 전 호출. `recover_published_merges`는 게시 복구만 하므로 무효화 콜백 없이 닫음 |
 | `review_context` | `run`, `recover_published_merges`, sync의 `runnable_sweep`(디렉터리 생성 안 함) |
 | `sweep_pending` | `_run_service_lifecycle`, sync의 `_after_sync` → `_wake_capacity_jobs` → `_has_open_wiki_work` → dedup API |
 | `record` | `lifecycle_requests.request` ← `workspace.request_lifecycle`. 지연 요청은 `_review_existing_cards`에서만 보냄 |
