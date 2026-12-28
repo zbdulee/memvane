@@ -86,10 +86,11 @@ User-visible changes:
 
 - When the first index of a newly onboarded project is due, it goes ahead of
   the other due work. After three counted failures it returns to the normal
-  order, and gets its place back when its backlog reaches a new low. One pass is no longer limited to 64 cards,
-  and running work is not interrupted. The build status shows the kind and
-  count of the work ahead. A project that agreed to diagnostics can read
-  why a first index failed through `memvane:logs`.
+  order, and gets its place back when its backlog reaches a new low. One
+  pass is no longer limited to 64 cards, and running work is not
+  interrupted. The build status shows the kind and count of the work ahead.
+  A project that agreed to diagnostics can read why a first index failed
+  through `memvane:logs`.
 - When semantic search did not run or was deferred, recall can retry a
   keyword search that found nothing word by word within the search deadline.
   It does not retry when only cards already shown in the session were found.
