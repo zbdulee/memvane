@@ -1,6 +1,7 @@
 """Review queued card pairs during a bounded background lifecycle pass."""
 from __future__ import annotations
 
+from math import ceil
 from pathlib import Path
 import sqlite3
 import time
@@ -14,6 +15,12 @@ from memvane.wiki.dedup import wiki_dedup_scan as scan
 from memvane.wiki.engines import api as engines
 from memvane.wiki.pipeline import api as pipeline
 from memvane.wiki.workspace import api as workspace
+
+# A judging attempt is on the pair row before the call. Every stored verdict drops both keys.
+ATTEMPT_KEYS = ('judgeAttempts', 'judgeDue')
+MAX_ATTEMPT_SECONDS = 10800
+CLOCK_SLACK_SECONDS = 60
+MIN_JUDGE_SECONDS = 30
 
 
 def machine_owned(root, wiki, rel, snapshot):
@@ -156,7 +163,7 @@ def review_context(cwd, *, create=True):
     return (root, wiki, folder, bound, compile_cfg) if folder is not None else None
 
 
-def run(cwd: str, *, deadline=None, local_pairs=None, revisit=None) -> int:
+def run(cwd: str, *, deadline=None, local_pairs=None, revisit=None, more=False) -> int:
     """Return the delay in seconds for another pass, or zero when settled."""
     context = review_context(cwd)
     if context is None:
@@ -174,12 +181,13 @@ def run(cwd: str, *, deadline=None, local_pairs=None, revisit=None) -> int:
     candidates = ('codex', 'claude', 'hermes') if cli == 'host' else (cli,)
     available = [item for item in candidates if judge.is_available(compile_cfg, item)]
     return max(30 if scanning else 0,
-               drain_pairs(root, wiki, folder, bound, compile_cfg, rows, available, deadline, revisit))
+               drain_pairs(root, wiki, folder, bound, compile_cfg, rows, available, deadline, revisit,
+                           scanning or more))
 
 
 def _pair_entry(row: dict) -> dict:
     raw_payload = row.get('payload') if isinstance(row.get('payload'), dict) else {}
-    base_payload = {key: value for key, value in raw_payload.items() if key != '_review'}
+    base_payload = {key: value for key, value in raw_payload.items() if key not in ('_review', *ATTEMPT_KEYS)}
     return {
         **base_payload,
         'pageA': row['pageA'],
@@ -188,6 +196,7 @@ def _pair_entry(row: dict) -> dict:
         'pairKey': row['pairKey'],
         '_review': raw_payload.get('_review'),
         '_basePayload': base_payload,
+        '_attempt': {key: raw_payload[key] for key in ATTEMPT_KEYS if key in raw_payload},
     }
 
 
@@ -222,23 +231,23 @@ def _finish_pair(root: Path, entry, result, bound, revisit=None) -> bool:
     return bool(closed)
 
 
-def drain_pairs(root, wiki, folder, bound, compile_cfg, rows, available, deadline, revisit):
+def drain_pairs(root, wiki, folder, bound, compile_cfg, rows, available, deadline, revisit, scanning=False):
     limit = judge.max_pairs_per_scan(compile_cfg)
     if limit <= 0:
         return 0
-    judged = retry = 0
-    for row in rows:
+    judged = retry = waiting = 0
+    # The fewest failed attempts go first, so pairs that always fail cannot use up every pass.
+    for entry in sorted(map(_pair_entry, rows), key=lambda entry: entry['_attempt'].get('judgeAttempts', 0)):
         if judged >= limit or deadline - time.monotonic() <= 2:
             return max(retry, 30)
-        entry = _pair_entry(row)
         called, delay, result = review_pair(root, wiki, folder, bound, compile_cfg, entry, available, deadline)
         judged += called
-        if delay:
-            retry = max(retry, delay)
-        if result is None:
-            if delay or not available:
-                break  # the CLI failed or is unavailable, so defer the rest of this batch too
+        if result is None and available and not called:
+            waiting = min(waiting or delay, delay)  # This pair alone waits; the others keep their pace.
             continue
+        retry = max(retry, delay)
+        if result is None:
+            break  # the CLI failed or is unavailable, so defer the rest of this batch too
         if finishable(wiki, entry, result):
             if not _finish_pair(root, entry, result, bound, revisit):
                 retry = max(retry, 30)
@@ -247,7 +256,7 @@ def drain_pairs(root, wiki, folder, bound, compile_cfg, rows, available, deadlin
             retry = max(retry, 60)
             if delay:
                 break
-    return retry
+    return retry or (0 if scanning else waiting)
 
 
 def finishable(wiki, entry, result):
@@ -437,6 +446,26 @@ def _hold_unpersisted_verdict(root: Path, options: dict, result: dict, *, paid: 
     return seconds
 
 
+def _reserve_attempt(root, bound, entry, pair_key, seconds, deadline) -> bool | None:
+    """Store that a judgement starts, under the locks its verdict will need. None: too little time is left."""
+    count = entry['_attempt'].get('judgeAttempts', 0)
+    wait = min(seconds << min(count, 9), MAX_ATTEMPT_SECONDS)
+    with workspace.card_write_lock(root), workspace.mutation_lock(root):
+        workspace.recheck(bound)
+        if deadline - time.monotonic() < MIN_JUDGE_SECONDS:
+            return None  # Checked here because the wait for the locks has no limit.
+        # Rule 1: without this row a lost verdict would be paid for again on every wake.
+        return scan.save_review_checkpoint(root, pair_key, {
+            **entry['_basePayload'], 'judgeAttempts': count + 1, 'judgeDue': time.time() + wait}, None)
+
+
+def _made_no_call(info) -> bool:
+    reason = info.get('reason')
+    return not info.get('mayHaveRun') and (
+        info.get('outcome') == judge.OUTCOME_UNAVAILABLE or reason in ('cooldown', 'engines_cooling')
+        or getattr(reason, 'evidence', None) == 'admission')
+
+
 def _judge_and_resolve(root, wiki, folder, bound, compile_cfg, entry, pair, snapshots,
                        evidence, pair_key, base_payload, available, deadline):
     options = judge.judge_cfg_of(compile_cfg)
@@ -449,11 +478,23 @@ def _judge_and_resolve(root, wiki, folder, bound, compile_cfg, entry, pair, snap
         if not available:
             scan.log('DEFER: duplicate review CLI unavailable')
             return 0, 0, None
+        delay = max(30, _positive_int(options.get('cooldownSeconds'), judge.DEFAULT_COOLDOWN_SECONDS))
+        wait = entry['_attempt'].get('judgeDue', 0) - time.time()
+        if 0 < wait <= MAX_ATTEMPT_SECONDS + CLOCK_SLACK_SECONDS:  # A longer wait means the clock went back.
+            return 0, max(30, min(ceil(wait), delay)), None
+        if judge.cooldown_active(root):
+            return 1, delay, None
+        stored = _reserve_attempt(root, bound, entry, pair_key, delay, deadline)
+        if not stored:
+            scan.log('DEFER: duplicate review (attempt not stored)')
+            return (0, 30, None) if stored is None else (1, delay, None)
         verdict, info = judge_with_cli(root, compile_cfg, pages, available, deadline)
         if info.get('outcome') != judge.OUTCOME_OK:
             scan.log(f"DEFER: duplicate review ({info.get('reason', 'judge_unavailable')})")
-            delay = _positive_int(options.get('cooldownSeconds'), judge.DEFAULT_COOLDOWN_SECONDS)
-            return 1, max(30, delay) if info.get('outcome') == judge.OUTCOME_TRANSIENT else 0, None
+            if _made_no_call(info):
+                # Rule 3: a lost rollback only delays this pair.
+                scan.save_review_checkpoint(root, pair_key, {**base_payload, **entry['_attempt']}, None)
+            return 1, delay if info.get('outcome') == judge.OUTCOME_TRANSIENT else 0, None
         if verdict == 'duplicate':
             owned = [rel for rel in pair if evidence[rel]['machineOwned']]
             loser = owned[-1] if owned else None
@@ -470,20 +511,22 @@ def _judge_and_resolve(root, wiki, folder, bound, compile_cfg, entry, pair, snap
 
 
 def judge_with_cli(root, compile_cfg, pages, available, deadline):
-    # An absent or cooling binary made no model call, so try the next candidate.
-    # A paid failure keeps the pair queued instead of paying a second CLI in this pass.
-    saw_cooling = False
+    # Keep trying after 127, retaining the reservation if any candidate may have run.
+    saw_cooling = ran = False
     while available:
         remaining = int(deadline - time.monotonic()) - 2
         if remaining <= 0:
             break
         verdict, info = judge.judge_pair(root, review_config(compile_cfg, remaining), *pages, available[0])
         reason = info.get('reason')
+        ran = ran or info.get('mayHaveRun', False)
         if reason not in ('cli_absent', 'engines_cooling'):
-            return verdict, info
+            return verdict, {**info, 'mayHaveRun': ran}
         if reason == 'engines_cooling':
             saw_cooling = True
         available.pop(0)
+    if ran:
+        return None, {"outcome": judge.OUTCOME_TRANSIENT, "reason": "unconfirmed_extractor_exit", "mayHaveRun": True}
     if saw_cooling:
         return None, {"outcome": judge.OUTCOME_TRANSIENT, "reason": "engines_cooling"}
     return None, {"outcome": judge.OUTCOME_UNAVAILABLE, "reason": "cli_absent"}

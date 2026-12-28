@@ -187,9 +187,8 @@ def judge_pair(
     `uniqueToA`/`uniqueToB` lists. verdict is None for every non-ok outcome -- callers
     must branch on outcome, never on truthiness.
 
-    **Paid calls stay at exactly one per pair.** The candidate list is walked only while
-    `run_extractor` returns 127 (host CLI absent — the binary never ran, so no tokens
-    were billed); the first candidate that actually executes ends the walk.
+    A 127 permits fallback. Only trusted cli_absent evidence proves that a
+    candidate never started. Background review retains an uncertain attempt.
     """
     # Lazy import: wiki_compile_worker imports wiki_compile, which imports this
     # module -- a module-level import here would close the cycle.
@@ -261,8 +260,9 @@ def judge_pair(
         )},
     }
     if returncode == 127:
-        # 후보 전원 CLI 부재: 이 머신에서는 어떤 judge도 답하지 않는다(과금 0).
-        return None, {**provenance, "outcome": OUTCOME_UNAVAILABLE, "reason": "cli_absent"}
+        # 실행 뒤 127과 실행 전 부재는 다음 후보 선택은 같고 예약 처리만 다르다.
+        return None, {**provenance, "outcome": OUTCOME_UNAVAILABLE, "reason": "cli_absent",
+                      "mayHaveRun": getattr(reason, "evidence", None) != "cli_absent"}
     if reason == 'resource_deferred':
         return None, {**provenance,'outcome':OUTCOME_TRANSIENT,'reason':reason}
     if reason and reason not in UNUSABLE_OUTPUT_REASONS:

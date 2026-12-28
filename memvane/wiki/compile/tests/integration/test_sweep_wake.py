@@ -279,7 +279,7 @@ class SweepWake(FixtureCase):
                     self.assertEqual(self.child.call_count, i)
         self.census.assert_not_called()
 
-    def test_a_failing_pair_keeps_the_retry_delay_while_the_sweep_advances(self):
+    def test_sweep_advances_while_a_failed_pair_waits_for_its_next_attempt(self):
         self.cards(301)
         self.queue()
         self.paid.return_value = (None, 'timeout', 1)
@@ -290,7 +290,7 @@ class SweepWake(FixtureCase):
                 self.step(start=n == 0 or self.census.called)
             offer = self.census if self.census.called else self.wake
             delays.append(offer.call_args.kwargs['delay'])
-        self.assertEqual((self.paid.call_count, delays, self.visit.call_count), (7, [600]*7, 301))
+        self.assertEqual((self.paid.call_count, delays, self.visit.call_count), (3, [600, 600, 30, 600, 30, 30, 600], 301))
         self.assertEqual(len(pipeline.dedup_queue(self.root)), 1)
         self.assertFalse(self.marker())
         self.census.assert_not_called()
@@ -312,7 +312,7 @@ class SweepWake(FixtureCase):
                     verdict_row={}, kept_proof='y', kept_row={})
             self.assertTrue(store.has_prepared_discard_intent(key))
         with patch.object(type(store), 'recover_discard_intents', side_effect=OSError):
-            self.assertEqual([self.step(start=n == 0) for n in range(3)], [60]*3)
+            self.assertEqual([self.step(start=n == 0) for n in range(3)], [30, 60, 60])
         self.assertEqual(self.visit.call_count, 52)
         self.assertFalse(self.marker())
         self.paid.assert_not_called()
@@ -542,3 +542,52 @@ with patch.object(workspace, 'recheck'), patch.object(overlay, 'refresh', spill)
                 self.assertEqual(self.child.call_count, 2)
                 self.assertEqual(workspace.claim_lifecycle(self.root, state=True), 'none')
                 self.paid.assert_not_called()
+
+    def test_vector_pass_uses_thirty_seconds_while_a_pair_waits(self):
+        self.queue()
+        self.paid.return_value = (None, 'resource_deferred', 75)
+        with patch('time.time', return_value=1800000000):
+            self.assertEqual(self.step(), 600)
+            self.step(start=True, vector=True)
+            self.assertEqual(self.census.call_args.kwargs['delay'], 30)
+            self.paid.assert_called_once()
+
+    def test_only_overlay_contention_gets_a_short_exception_retry(self):
+        from memvane.wiki.dedup import api as dedup
+        self.queue()
+        with patch.object(dedup, 'review', side_effect=sqlite3.OperationalError('database is locked')):
+            self.assertEqual(self.step(), 600)
+        with patch.object(overlay, 'revisit_missing_pair', side_effect=sqlite3.OperationalError('database is locked')):
+            (self.wiki / '0001.md').unlink()
+            self.assertEqual(self.step(), 30)
+        self.paid.assert_not_called()
+        workspace.request_sync.assert_not_called()
+
+    def test_lock_faults_block_payment_until_repaired(self):
+        for kind in ('mode', 'symlink', 'unreadable'):
+            with self.subTest(kind=kind):
+                self.queue()
+                (self.wiki / '0000.md').write_text(kind)
+                self.paid.reset_mock()
+                publish = self.root / '.topical-publish.lock'
+                if kind == 'unreadable':
+                    with workspace.card_write_lock(self.root) as path:
+                        lock = path
+                    lock.chmod(0)
+                else:
+                    lock = publish
+                    lock.unlink(missing_ok=True)
+                    if kind == 'mode':
+                        lock.touch()
+                        lock.chmod(0o644)
+                    else:
+                        lock.symlink_to(self.wiki / '0000.md')
+                try:
+                    self.assertEqual(self.step(), 600)
+                    self.paid.assert_not_called()
+                    self.assertEqual(pipeline.dedup_queue(self.root)[0]['payload'], {})
+                finally:
+                    lock.unlink()
+                self.assertEqual(self.step(), 0)
+                self.paid.assert_called_once()
+                self.assertEqual(pipeline.dedup_queue(self.root), [])

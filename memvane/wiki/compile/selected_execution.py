@@ -399,14 +399,15 @@ def _review_existing_cards(project, bound, request, result, deadline, *, scan=Tr
     from memvane.wiki.compile.wiki_compile_retrieval import revisit_missing_pair
     from memvane.wiki.workspace import api as workspace
 
-    logged = False
+    logged = contended = False
 
     def use_overlay(operation, *args):
-        nonlocal logged
+        nonlocal logged, contended
         try:
             return operation(*args)
         except (OSError, ValueError, TypeError, LookupError, OverflowError, RecursionError, sqlite3.Error) as exc:
             if _overlay_contended(exc):
+                contended = True
                 raise
             recheck(bound)  # A changed selection is not a disposable cache failure.
             if not logged:
@@ -417,10 +418,12 @@ def _review_existing_cards(project, bound, request, result, deadline, *, scan=Tr
     try:
         delay = dedup.review(str(project), deadline=deadline,
                              local_pairs=partial(use_overlay, local_duplicate_pairs) if scan else None,
-                             revisit=partial(use_overlay, revisit_missing_pair))
+                             revisit=partial(use_overlay, revisit_missing_pair),
+                             more=bool(result.get('dedupScanPending')))
     except (OSError, ValueError, sqlite3.Error) as exc:
         dedup.log(f'DEFER: existing card review ({type(exc).__name__})')
-        delay = 30 if _has_pending_dedup(project) else 0
+        # Only a busy cache clears in seconds. Any other fault keeps the pair for ten minutes.
+        delay = (30 if contended else 600) if _has_pending_dedup(project) else 0
     try:
         if result.get('dedupScanPending'):
             workspace.request_lifecycle(bound[0], request.get('trigger') or 'session_start', delay=max(delay, 30))
