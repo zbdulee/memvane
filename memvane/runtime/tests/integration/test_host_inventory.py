@@ -240,6 +240,35 @@ class Inventory(FixtureCase):
                             host.background_installed()
                         self.assertEqual(self.calls() - before, 1)
 
+    def test_contention_suspends_only_the_same_absence(self):
+        root = self.install('codex')
+        queue = runtime_work.WakeQueue()
+        for change in ('none', 'stamp', 'present'):
+            with self.subTest(change=change), patch('time.time', return_value=10000) as wall, \
+                    patch('time.monotonic', return_value=100) as clock:
+                self.cache.unlink(missing_ok=True)
+                host._BACKGROUND_INVENTORY.clear()
+                self.answer.write_text('{"installed":[]}')
+                self.assertEqual(host.background_absent_seconds(), 0)
+                wall.return_value += 3601
+                clock.return_value = 401
+                settings = self.home / '.claude/settings.json'
+                if change == 'stamp':
+                    settings.write_text('{}')
+                with queue.connect() as db:
+                    db.execute('BEGIN IMMEDIATE')
+                    self.assertIsNone(host.background_absent_seconds())
+                    self.assertEqual(host.retire_old_helpers(queue.root, host.BundleIdentity(root), background=True), 0)
+                if change == 'stamp':
+                    settings.unlink()  # Even a transient stamp change ends the previous observation.
+                if change == 'present':
+                    self.enable_codex()
+                    self.assertEqual(host.background_installed(), root)
+                    self.assertIsNone(host.background_absent_seconds())
+                    self.answer.write_text('{"installed":[]}')
+                    wall.return_value += 3601
+                self.assertEqual(host.background_absent_seconds(), 301 if change == 'none' else 0)
+
     def install(self, name):
         root = self.home / ('.' + name) / 'plugins'
         root = root / 'memvane' if name == 'hermes' else root / 'cache/market/memvane/1.1.18'

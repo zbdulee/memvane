@@ -545,13 +545,14 @@ def background_installed():
     row, local = host_inventory.lookup(stamp, _valid_root, _list_background) if shared else (None, True)
     if local and row is None:
         row = _list_background(1 + (cache.get('failures', 0) if same else 0))
+    previous = cache.get('absentSince') if same else None
     if row is None:
-        cache.update(root=None, until=0, absentSince=None)
+        cache.update(root=None, until=0, absentSince=previous)
         return None
     root = Path(row['root']) if row['root'] else None
     since = None
     if not root and row['certain']:
-        since = (same and cache.get('absentSince')) or time.monotonic()
+        since = previous if previous is not None else time.monotonic()
     until = row['until'] if shared else time.monotonic() + (row['until'] - row['at'])
     cache.update(root=root, stamp=stamp, shared=shared, absentSince=since, failures=row['failures'],
                  until=0 if not local and row['failure'] else until)
@@ -570,6 +571,9 @@ def _under_host_root(root):
 def background_absent_seconds():
     """How long every readable host record has enabled no MemVane bundle; None while one may be installed."""
     background_installed()
+    # Contention retains the first observation but cannot confirm absence.
+    if not _BACKGROUND_INVENTORY['until']:
+        return None
     since = _BACKGROUND_INVENTORY.get('absentSince')
     return None if since is None else time.monotonic() - since
 
