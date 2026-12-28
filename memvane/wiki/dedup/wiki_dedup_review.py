@@ -188,6 +188,12 @@ def run(cwd: str, *, deadline=None, local_pairs=None, revisit=None, more=False) 
 def _pair_entry(row: dict) -> dict:
     raw_payload = row.get('payload') if isinstance(row.get('payload'), dict) else {}
     base_payload = {key: value for key, value in raw_payload.items() if key not in ('_review', *ATTEMPT_KEYS)}
+    attempt = {}
+    count, due = raw_payload.get('judgeAttempts'), raw_payload.get('judgeDue')
+    if type(count) is int and count >= 0:
+        attempt['judgeAttempts'] = count
+    if type(due) in (int, float):
+        attempt['judgeDue'] = due
     return {
         **base_payload,
         'pageA': row['pageA'],
@@ -196,7 +202,7 @@ def _pair_entry(row: dict) -> dict:
         'pairKey': row['pairKey'],
         '_review': raw_payload.get('_review'),
         '_basePayload': base_payload,
-        '_attempt': {key: raw_payload[key] for key in ATTEMPT_KEYS if key in raw_payload},
+        '_attempt': attempt,
     }
 
 
@@ -236,6 +242,7 @@ def drain_pairs(root, wiki, folder, bound, compile_cfg, rows, available, deadlin
     if limit <= 0:
         return 0
     judged = retry = waiting = 0
+    logged_short_pass = False
     # The fewest failed attempts go first, so pairs that always fail cannot use up every pass.
     for entry in sorted(map(_pair_entry, rows), key=lambda entry: entry['_attempt'].get('judgeAttempts', 0)):
         if judged >= limit or deadline - time.monotonic() <= 2:
@@ -243,6 +250,10 @@ def drain_pairs(root, wiki, folder, bound, compile_cfg, rows, available, deadlin
         called, delay, result = review_pair(root, wiki, folder, bound, compile_cfg, entry, available, deadline)
         judged += called
         if result is None and available and not called:
+            if delay is None and not logged_short_pass:
+                scan.log('DEFER: duplicate review (insufficient time)')
+                logged_short_pass = True
+            delay = delay or 30
             waiting = min(waiting or delay, delay)  # This pair alone waits; the others keep their pace.
             continue
         retry = max(retry, delay)
@@ -448,6 +459,8 @@ def _hold_unpersisted_verdict(root: Path, options: dict, result: dict, *, paid: 
 
 def _reserve_attempt(root, bound, entry, pair_key, seconds, deadline) -> bool | None:
     """Store that a judgement starts, under the locks its verdict will need. None: too little time is left."""
+    if deadline - time.monotonic() < MIN_JUDGE_SECONDS:
+        return None
     count = entry['_attempt'].get('judgeAttempts', 0)
     wait = min(seconds << min(count, 9), MAX_ATTEMPT_SECONDS)
     with workspace.card_write_lock(root), workspace.mutation_lock(root):
@@ -485,9 +498,11 @@ def _judge_and_resolve(root, wiki, folder, bound, compile_cfg, entry, pair, snap
         if judge.cooldown_active(root):
             return 1, delay, None
         stored = _reserve_attempt(root, bound, entry, pair_key, delay, deadline)
+        if stored is None:
+            return 0, None, None  # The pass logs the time shortage once and continues free work.
         if not stored:
             scan.log('DEFER: duplicate review (attempt not stored)')
-            return (0, 30, None) if stored is None else (1, delay, None)
+            return 1, delay, None
         verdict, info = judge_with_cli(root, compile_cfg, pages, available, deadline)
         if info.get('outcome') != judge.OUTCOME_OK:
             scan.log(f"DEFER: duplicate review ({info.get('reason', 'judge_unavailable')})")

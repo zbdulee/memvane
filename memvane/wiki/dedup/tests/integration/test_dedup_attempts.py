@@ -1,4 +1,6 @@
 """Durable attempts around a fake extractor, with a real pair ledger and injected clock."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import json
 from pathlib import Path
 import signal
@@ -60,6 +62,67 @@ class Attempts(FixtureCase):
     def step(self, *, scan=False, seconds=120):
         return review.run(str(self.root), deadline=time.monotonic()+seconds,
                           local_pairs=compile_api.local_duplicate_pairs if scan else None)
+
+    def test_invalid_attempt_values_do_not_block_the_queue(self):
+        values = [(None, 'soon'), ('one', None), (True, False), (-1, self.now), (2.5, self.now-0.5), (2, 'bad')]
+        self.queue(len(values))
+        with pipeline.open_pipeline(self.root) as store:
+            for row, (count, due) in zip(store.dedup_pairs(), values):
+                payload = {'judgeAttempts': count, 'judgeDue': due}
+                self.assertTrue(store.update_dedup_pair_payload(row['pairKey'], payload))
+        rows = pipeline.dedup_queue(self.root)
+        self.assertEqual(self.step(), 0)
+        self.assertEqual(self.call.call_count, len(values))
+        self.assertEqual(pipeline.dedup_queue(self.root), [])
+        self.assertEqual([review._pair_entry(row)['_attempt'] for row in rows],
+                         [{}, {}, {}, {'judgeDue': self.now}, {'judgeDue': self.now-0.5}, {'judgeAttempts': 2}])
+        with pipeline.open_pipeline(self.root) as store:
+            for row in store.dedup_pairs(state='done'):
+                self.assertEqual(set(row['payload']), {'_review'})
+
+    def test_due_pair_between_waiters_runs_and_shortest_wait_wins(self):
+        self.queue(3)
+        with pipeline.open_pipeline(self.root) as store:
+            for n, seconds in enumerate((500, -1, 200), 1):
+                key = store.dedup_pair_key('000.md', f'{n:03}.md')
+                self.assertTrue(store.update_dedup_pair_payload(
+                    key, {'judgeAttempts': n, 'judgeDue': self.now + seconds}))
+        self.assertEqual(self.step(), 200)
+        self.call.assert_called_once()
+        self.assertEqual(self.call.call_args.args[1]['pageB']['path'], '002.md')
+        self.assertEqual([r['pageB'] for r in pipeline.dedup_queue(self.root)], ['001.md', '003.md'])
+
+    def test_extraction_holds_neither_lock_nor_ledger_writer(self):
+        def acquire():
+            with workspace.card_write_lock(self.root, blocking=False), workspace.mutation_lock(self.root, blocking=False):
+                with closing(sqlite3.connect(pipeline.pipeline_db_path(self.root), timeout=0)) as db:
+                    db.execute('BEGIN IMMEDIATE')
+                    db.rollback()
+
+        def extract(*args):
+            # The wiki mutation lock is reentrant on the calling thread.
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                pool.submit(acquire).result()
+            return OK
+
+        self.call.side_effect = extract
+        self.assertEqual(self.step(), 0)
+        self.call.assert_called_once()
+
+    def test_short_pass_logs_once_skips_reservation_locks_and_still_closes_missing(self):
+        self.queue(4)
+        self.stub(time, 'monotonic', return_value=100)
+        with patch.object(review.scan, 'log') as log, patch.object(
+                workspace, 'card_write_lock', wraps=workspace.card_write_lock) as card, patch.object(
+                workspace, 'mutation_lock', wraps=workspace.mutation_lock) as mutation:
+            self.assertEqual(self.step(seconds=29), 30)
+            card.assert_not_called()
+            mutation.assert_not_called()
+            log.assert_called_once_with('DEFER: duplicate review (insufficient time)')
+        (self.wiki / '004.md').unlink()
+        self.assertEqual(self.step(seconds=29), 30)
+        self.assertEqual([r['payload'] for r in pipeline.dedup_queue(self.root)], [{}, {}, {}])
+        self.call.assert_not_called()
 
     def test_reservation_is_visible_before_extraction(self):
         def extract(*args):
