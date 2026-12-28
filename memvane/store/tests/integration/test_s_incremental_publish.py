@@ -268,7 +268,8 @@ class IncrementalPublicationChecks(seed.GenerationCase):
         store, _, handle = self.rows_store()
         bodies = [b'# One\nuniqueone synthetic card\n', b'# Two\nuniquetwo synthetic card\n',
                   b'# Three\nuniquethree synthetic card\n', b'# Four\nuniquefour synthetic card\n']
-        heads = [self.publish(store, handle, body) for body in bodies]
+        for body in bodies:
+            self.publish(store, handle, body)
         before = self.counts(store, handle.view_id)
         self.assertEqual(before['s_generations'], 4)
         removed = store.collect_view_rows(handle, limit=1)
@@ -545,7 +546,7 @@ class IncrementalPublicationChecks(seed.GenerationCase):
                                           expected_head=first)
         self.assertEqual(self.sources(store, handle.view_id, open_only=False), opened)
         (self.root / 'notes/src.md').write_text('# Source\nchanged source body\n', encoding='utf8')
-        third = self.publish(store, handle, b'# First\nuniquealpha synthetic card\n')
+        self.publish(store, handle, b'# First\nuniquealpha synthetic card\n')
         rows = self.sources(store, handle.view_id, open_only=False)
         self.assertEqual(len(rows), 2)
         self.assertNotEqual(rows[0][3], rows[1][3])

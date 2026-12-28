@@ -115,7 +115,7 @@ class VectorChecks(VectorCase):
     def test_07_later_shared_cache_growth_cannot_upgrade_an_old_lexical_pin(self):
         store, _, h, manifest, r, p, old_gen, pin = self.ready(lexical=True)
         seal = tuple(store._db.execute('SELECT * FROM s_generations WHERE gen_id=?', (old_gen,)).fetchone())
-        lexical = store.search(pin, 'hello', 10)
+        self.assertTrue(store.search(pin, 'hello', 10))
         self.fill(store, h, manifest, r, p)
         self.assertEqual(tuple(store._db.execute('SELECT * FROM s_generations WHERE gen_id=?',
                                                 (old_gen,)).fetchone()), seal)
