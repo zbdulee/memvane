@@ -15,7 +15,7 @@ equally between readable targets; a target that cannot be read is reported
 with its reason, never shown as empty. ``--register PROJECT`` (repeatable)
 explicitly adds projects to that registry (the only write this tool makes).
 ``--slo`` prints the service-level lines (``diagnostics.api.slo_lines``) for the window, one
-block per install. ``--learning-check`` reads the project's learning state
+block per install, and one account-wide ``locks`` line from the runtime log. ``--learning-check`` reads the project's learning state
 (read-only) and prints how many rows break each invariant: counts per rule, no
 row content.
 
@@ -47,6 +47,7 @@ from memvane.diagnostics.event_queries import (  # noqa: E402
     DIAG_ID as _DIAG_ID, EPOCH as _EPOCH, count as _count, diagnostic_groups as _groups,
     diagnostic_ids as _diagnostic_ids, display as _display, esc as _esc, json_line as _json_line,
     short as _short, ts as _ts, visible as _visible)
+from memvane.diagnostics.slo import lock_line, render as _render  # noqa: E402
 from memvane.registry import log_targets  # noqa: E402
 
 ALL_READ_LIMIT = 16 * 1024 * 1024
@@ -269,6 +270,26 @@ def _slo(rows, args, view):
             print(f'slo (last {args.hours:g}h)')
         for line in diagnostics.slo_lines(block, args.hours, state_root=roots.get(install), text=True):
             print('  ' + line)
+    line = _account_locks(args.hours)
+    if args.json:
+        print(_json_line({'slo': line}))
+        return
+    if unified:
+        print(f'slo account (last {args.hours:g}h)')
+    print('  ' + _render(line, _esc))
+
+
+def _account_locks(hours):
+    """The ``locks`` line: these locks belong to the account, so their events are in its runtime log."""
+    from memvane.runtime.api import service_root
+    try:
+        root = service_root()
+    except (OSError, ValueError):
+        return {'line': 'locks', 'status': 'no-data', 'reason': 'runtime_log_unavailable'}
+    try:
+        return lock_line(event_log.read(root, strict=True), hours)
+    except (OSError, ValueError) as exc:
+        return {'line': 'locks', 'status': 'no-data', 'reason': event_log.code(exc)}
 
 
 def _learning_check(args):

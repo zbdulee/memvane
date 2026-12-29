@@ -713,6 +713,24 @@ def _identity(state_root):
     return _line('identity', 'shown', storedDevice=stored, liveDevice=live, moved=stored != live)
 
 
+def lock_line(rows, hours, *, now=None):
+    """Kernel locks contenders kept finding held, from the account runtime log's ``lock.stall`` rows."""
+    floor_time = (now or datetime.now(timezone.utc)) - timedelta(hours=hours)
+    stalls = [row for row in rows if row.get('event') == 'lock.stall' and (_ts(row) or floor_time) >= floor_time]
+    values = {}
+    if stalls:
+        last = stalls[-1]
+        known = last.get('holder') == 'recorded'
+        values = {'unknownHolder': sum(1 for row in stalls if row.get('holder') != 'recorded'),
+                  'locks': dict(Counter(str(row.get('lock')) for row in stalls)),
+                  'lastAt': last.get('ts'), 'lastLock': last.get('lock'),
+                  'lastHeldSeconds': last.get('heldSeconds'), 'lastHolder': 'recorded' if known else 'unknown',
+                  **{name: last[key] for name, key in (
+                      ('lastPid', 'holderPid' if known else 'lastPid'), ('lastKind', 'holderKind' if known else 'lastKind'),
+                      ('lastSince', 'holderSince' if known else 'lastSince'), ('lastAlive', 'alive')) if key in last}}
+    return _line('locks', 'shown', len(stalls), **values)
+
+
 def lines(rows, hours, *, state_root=None, now=None):
     """Every line for one install's rows (oldest first)."""
     now = now or datetime.now(timezone.utc)

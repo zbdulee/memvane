@@ -623,7 +623,7 @@ class Skill(FixtureCase):
         self.assertEqual([line.split(':')[0] for line in lines[1:]],
                          ['slo install', 'slo hook', 'slo hook+selector', 'slo stage', 'slo semantic', 'slo selector',
                           'slo searchNeed', 'slo host claude', 'slo dedup', 'slo sync', 'slo owner', 'slo linked',
-                          'slo contention', 'slo failed', 'slo learning', 'slo identity'])
+                          'slo contention', 'slo failed', 'slo learning', 'slo identity', 'slo locks'])
         self.assertIn('slo owner: no-data', out)
         self.assertIn('slo linked: no-data', out)
         self.assertIn('slo contention: ok n=0 sync=0 compile=0 recall=0 targetSyncWaitP50Seconds=30', out)
@@ -640,6 +640,28 @@ class Skill(FixtureCase):
         self.assertEqual(rows[0], {'line': 'install', 'status': 'shown', 'size': 'unknown'})
         self.assertEqual(rows[1], {'line': 'hook', 'status': 'ok', 'n': 20, 'p50': 100, 'p95': 100,
                                    'targetP50': 700, 'targetP95': 1200})
+
+    def test_locks_line_reads_the_account_runtime_log(self):
+        from memvane.diagnostics import api as diagnostics
+        from memvane.runtime.api import service_root
+        self.write([self.now_row(event='gate', outcome='served')])
+        out = self.run_logs('--state-root', str(self.state), '--slo')[1]
+        self.assertIn('slo locks: no-data reason=runtime_log_unavailable', out)
+        runtime = service_root(create=True)
+        self.assertIn('slo locks: shown n=0\n', self.run_logs('--state-root', str(self.state), '--slo')[1])
+        for fields in ({'lock': 'compute', 'holder': 'unknown', 'heldSeconds': 600},
+                       {'lock': 'runtime-worker', 'holder': 'recorded', 'heldSeconds': 720, 'alive': True,
+                        'holderPid': 4242, 'holderKind': 'laya-sync', 'holderSince': '2026-12-23T22:03:04Z'}):
+            self.assertTrue(diagnostics.emit('lock.stall', outcome='held', reason='lock_held_long',
+                                             state_root=runtime, host='worker', **fields))
+        code, out, err = self.run_logs('--state-root', str(self.state), '--slo', '--json')
+        self.assertEqual((code, err), (0, ''))
+        line = json.loads(out.splitlines()[-1])['slo']
+        self.assertRegex(line.pop('lastAt'), r'Z$')
+        self.assertEqual(line, {'line': 'locks', 'status': 'shown', 'n': 2, 'unknownHolder': 1,
+                                'locks': {'compute': 1, 'runtime-worker': 1}, 'lastLock': 'runtime-worker',
+                                'lastHeldSeconds': 720, 'lastHolder': 'recorded', 'lastPid': 4242,
+                                'lastKind': 'laya-sync', 'lastSince': '2026-12-23T22:03:04Z', 'lastAlive': True})
 
     def test_large_targets_apply_to_an_install_of_more_than_a_thousand_cards(self):
         wiki = self.tmp / 'wiki'
