@@ -6,7 +6,6 @@ import subprocess
 from pathlib import Path
 import uuid
 
-from . import shared_root
 from .contracts import digest, request
 from .store import capture
 from memvane.wiki.card.api import bounded_snapshot as _snapshot
@@ -387,10 +386,10 @@ def _store(sample, config, root, state, compact_sources, current_corpus, decisio
             from .shared_root import _safe_root
             if sample.get('context_origin') == 'tool_edit':
                 # Before the first checked edit case is queued (decision 8).
-                shared_root = _safe_root(config, root)
-                if shared_root is not None:
+                learning_root = _safe_root(config, root)
+                if learning_root is not None:
                     from .edit_git_migration import record_fix_time
-                    record_fix_time(shared_root, root)
+                    record_fix_time(learning_root, root)
             shared_status = enqueue(config, root, sample, compact_sources)
             if shared_status == 'queued':
                 stage = 'launch'

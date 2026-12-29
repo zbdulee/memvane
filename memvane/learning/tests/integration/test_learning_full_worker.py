@@ -77,10 +77,14 @@ class FullWorkerChecks(unittest.TestCase):
              patch.object(subprocess,'Popen',side_effect=self.spawn):
             yield
     def test_dispatch_import_does_not_load_shared_learning(self):
-        subprocess.run([sys.executable, '-B', '-c',
-                        'import sys; from memvane.learning.context_learning import shared_dispatch; '
-                        'assert "memvane.learning.context_learning.shared" not in sys.modules'],
-                       check=True, timeout=10)
+        package = 'memvane.learning.context_learning.'
+        loaded = subprocess.run([sys.executable, '-B', '-c',
+                                 'import sys; from memvane.learning.context_learning import shared_dispatch; '
+                                 'print(*sys.modules)'],
+                                check=True, timeout=10, capture_output=True, text=True).stdout.split()
+        self.assertIn(package + 'shared_dispatch', loaded)
+        heavy = {package + name for name in ('shared', 'shared_run', 'shared_train', 'shared_queue', 'shared_cases', 'local_cycle')}
+        self.assertEqual(heavy.intersection(loaded), set())
 
     def test_launch_persists_request_and_wake_without_direct_popen(self):
         self.assertNotIn('Popen',inspect.getsource(shared_run.launch))
