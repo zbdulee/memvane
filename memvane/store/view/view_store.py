@@ -32,7 +32,7 @@ from memvane.store.view.view_vectors import VectorMixin
 
 
 def _apply_card_delta(db, view_id, ordinal, old, new):
-    """Persist one checked card interval and rollback references in caller's transaction.
+    """Persist one checked card interval and its change references in caller's transaction.
 
     The caller proves and seals the generation, trust, head, FTS and checkout;
     this helper does not publish or authorize any of them.
@@ -57,8 +57,8 @@ def _apply_card_delta(db, view_id, ordinal, old, new):
     generation=db.execute('SELECT prior_ordinal FROM s_generations WHERE view_id=? AND ordinal=?', (view_id,ordinal)).fetchone()
     if generation is None:
         v.fail('generation_missing')
-    # A view's first generation has no prior to roll back to; its rows are
-    # the whole corpus, so it records no rollback delta.
+    # A view's first generation has no prior; its rows are the whole corpus,
+    # so it records no change delta.
     reversible=generation[0] is not None
     row=db.execute('SELECT path,blob_sha,title,eligible,trust_digest,metadata_json,gen_from '
                    'FROM s_cards WHERE view_id=? AND path=? AND gen_to IS NULL', (view_id,path)).fetchone()
@@ -495,10 +495,6 @@ class ViewStore(RowsMixin, FillMixin, VectorMixin, ReaderMixin, BlobStore):
 
     def _head(self, db, handle):
         return self._rows_head(db, handle)
-
-    def rollback_generation(self, handle, *, expected_head, deadline=None):
-        """Row format only: reverse the head's last publication as a new generation."""
-        return self._rows_rollback(handle, expected_head=expected_head, deadline=deadline)
 
 
     def collect_view_rows(self, handle, *, limit=256, deadline=None):

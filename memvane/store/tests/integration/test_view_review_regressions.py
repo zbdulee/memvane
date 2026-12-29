@@ -19,12 +19,11 @@ class ReaderReviewChecks(unittest.TestCase):
     def emit(**row):
         print(json.dumps(row, sort_keys=True), flush=True)
 
-    def corruption(self, hybrid):
+    def test_exact_preserves_actual_vector_corruption_after_deadline(self):
         case = self.compose()
         store, _, _, _, _, profile, _, pin = case.ready()
-        baseline = store.search(pin, 'hello', 10)
-        original_vectors, original_search = store._vectors, store.search
-        clock, observed, lexical = [100.0], [], []
+        original_vectors = store._vectors
+        clock, observed = [100.0], []
 
         def damage():
             case.damage('vectors', 'UPDATE vectors SET embedding=?',
@@ -40,40 +39,19 @@ class ReaderReviewChecks(unittest.TestCase):
                 clock[0] = 200.0
                 raise
 
-        def lexical_then_damage(*args, **kwargs):
-            rows = original_search(*args, **kwargs)
-            lexical.extend(rows)
-            damage()
-            return rows
-
-        if not hybrid:
-            damage()
-        outcome, returned = None, None
+        damage()
+        outcome = None
         with mock.patch('time.monotonic', side_effect=lambda: clock[0]), \
-                mock.patch.object(store, '_vectors', side_effect=actual_vectors), \
-                mock.patch.object(store, 'search', side_effect=lexical_then_damage if hybrid else original_search):
+                mock.patch.object(store, '_vectors', side_effect=actual_vectors):
             try:
-                returned = (store.search_hybrid(pin, 'hello', [1.0, 0.0], 10,
-                                               profile_id=profile, deadline_seconds=2)
-                            if hybrid else store.search_exact(pin, [1.0, 0.0], 10,
-                                                              profile_id=profile, deadline_seconds=2))
+                store.search_exact(pin, [1.0, 0.0], 10, profile_id=profile, deadline_seconds=2)
             except case.Error as exc:
                 outcome = exc.reason
-        self.emit(case='hybrid-corruption' if hybrid else 'exact-corruption',
-                  actual_validation_errors=observed, returned_error=outcome,
-                  semantic_status=None if returned is None else returned.get('semantic_status'),
-                  lexical_completed=len(lexical), fake_clock=clock[0])
+        self.emit(case='exact-corruption', actual_validation_errors=observed,
+                  returned_error=outcome, fake_clock=clock[0])
         self.assertEqual(len(observed), 1, 'setup must reach the real vector validator before expiry')
         self.assertNotIn(observed[0], ('fts_deadline_exceeded', 'vector_deadline_exceeded'))
-        if hybrid:
-            self.assertEqual(lexical, baseline)
         self.assertEqual(outcome, observed[0], 'deadline must preserve the actual corruption refusal')
-
-    def test_exact_preserves_actual_vector_corruption_after_deadline(self):
-        self.corruption(False)
-
-    def test_hybrid_does_not_hide_post_lexical_corruption_as_deferred(self):
-        self.corruption(True)
 
     def test_reader_context_preserves_actual_checkout_binding_refusal(self):
         case = self.compose()
@@ -138,25 +116,12 @@ class ReaderReviewChecks(unittest.TestCase):
         self.assertEqual(outcome, observed[0])
         self.assertNotIn(outcome, ('fts_deadline_exceeded', 'vector_deadline_exceeded'))
 
-    def test_actual_sqlite_interrupt_in_semantic_lane_preserves_lexical(self):
+    def test_actual_sqlite_interrupt_in_exact_search_reports_deadline(self):
         case = self.compose()
         store, _, _, _, _, profile, _, pin = case.ready()
-        baseline = store.search(pin, 'hello', 10)
-        # The semantic lane's first store read is the pinned generation check
-        # (_rows_verified): it reuses the pin's last full verification while no
-        # commit reached the store, and runs inside the lane's read transaction.
-        original_search, original_read = store.search, store._rows_verified
-        clock, lexical_done, sqlite_errors = [100.0], [], []
-
-        def lexical(*args, **kwargs):
-            rows = original_search(*args, **kwargs)
-            lexical_done.append(True)
-            return rows
+        clock, sqlite_errors = [100.0], []
 
         def interrupt_semantic(db, *args, **kwargs):
-            if not lexical_done:
-                return original_read(db, *args, **kwargs)
-
             def progress():
                 clock[0] = 200.0
                 return 1
@@ -174,43 +139,17 @@ class ReaderReviewChecks(unittest.TestCase):
                 db.set_progress_handler(None, 0)
 
         with mock.patch('time.monotonic', side_effect=lambda: clock[0]), \
-                mock.patch.object(store, 'search', side_effect=lexical), \
                 mock.patch.object(store, '_rows_verified', side_effect=interrupt_semantic):
-            result = store.search_hybrid(pin, 'hello', [1.0, 0.0], 10,
-                                         profile_id=profile, deadline_seconds=2)
+            error = case.refused(store.search_exact, pin, [1.0, 0.0], 10,
+                                 profile_id=profile, deadline_seconds=2)
         self.emit(case='actual-sqlite-interrupt-control', sqlite_errors=sqlite_errors,
-                  semantic_status=result['semantic_status'], lexical_count=len(result['lexical']))
+                  returned_error=error.reason)
         self.assertEqual(len(sqlite_errors), 1)
         # sqlite_errorcode is unavailable on older supported Python versions.
         self.assertIn(sqlite_errors[0]['code'], (None, getattr(sqlite3, 'SQLITE_INTERRUPT', 9)))
         self.assertEqual(sqlite_errors[0]['args'], ['interrupted'])
         self.assertEqual(sqlite_errors[0]['message'], 'interrupted')
-        self.assertEqual(result['lexical'], baseline)
-        self.assertEqual(result['semantic'], [])
-        self.assertEqual(result['semantic_status'], 'deferred_deadline')
-
-    def test_deadline_after_actual_lexical_search_does_not_dispatch_semantic(self):
-        case = self.compose()
-        store, _, _, _, _, profile, _, pin = case.ready()
-        original, clock = store.search, [100.0]
-        baseline = original(pin, 'hello', 10)
-
-        def lexical(*args, **kwargs):
-            rows = original(*args, **kwargs)
-            clock[0] = 200.0
-            return rows
-
-        with mock.patch('time.monotonic', side_effect=lambda: clock[0]), \
-                mock.patch.object(store, 'search', side_effect=lexical), \
-                mock.patch.object(store, 'search_exact', wraps=store.search_exact) as exact:
-            result = store.search_hybrid(pin, 'hello', [1.0, 0.0], 10,
-                                         profile_id=profile, deadline_seconds=2)
-        self.emit(case='elapsed-deadline-control', exact_calls=exact.call_count,
-                  semantic_status=result['semantic_status'], lexical_count=len(result['lexical']))
-        self.assertEqual(exact.call_count, 0)
-        self.assertEqual(result['lexical'], baseline)
-        self.assertEqual(result['semantic'], [])
-        self.assertEqual(result['semantic_status'], 'deferred_deadline')
+        self.assertEqual(error.reason, 'fts_deadline_exceeded')
 
     def test_unrelated_actual_sqlite_error_after_deadline_is_not_interruption(self):
         case = self.compose()

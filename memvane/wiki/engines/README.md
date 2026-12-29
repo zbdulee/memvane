@@ -8,4 +8,4 @@ extractor adapter와 엔진 자원 예산을 다룬다.
 
 생성·검수·중복 판정의 중첩 CLI는 도구를 끄고 부른다. claude는 `--tools ""`, hermes는 `-t ""`를 쓴다. codex는 도구 목록을 비우는 설정이 없고 `-s read-only`가 파일 읽기를 막지 않으므로 `extractors/codex_adapter.py`의 `TOOL_OVERRIDES`를 `-c`로 넘겨 shell, apps, plugins, browser, computer use, image, memories, goals, web search, code mode 실행기를 끈다. 모델에 따라 `spawn_agent` 같은 하위 agent 도구, 호출하면 실패하는 `exec`, `apply_patch`는 목록에 남는다. 하위 agent는 같은 설정을 받고, `apply_patch`는 read-only에서 쓰지 못하지만 직접 도구로 남는 모델에서는 추측한 줄이 파일에 있는지 알려 준다. 모르는 설정 키의 처리는 codex 버전마다 다르다. 0.179.0은 오류로 끝나 위키 호출이 실패하고, 0.146.0은 무시하므로 그 버전이 모르는 키의 도구는 꺼지지 않을 수 있다.
 
-구현: `api.py`, `types.py`, `call_budget.py`, `qa_model_budget.py`, `execution.py`, `user_settings.py`, `model_catalog.py`, `extractors/`.
+구현: `api.py`, `types.py`, `call_budget.py`, `execution.py`, `user_settings.py`, `model_catalog.py`, `extractors/`.

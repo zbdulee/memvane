@@ -19,11 +19,6 @@ place. It never hardlinks: a second link would let the source tree rewrite
 the attested bytes, and the attestation validator refuses ``st_nlink != 1``.
 Sources:
 
-* an install's sealed provider attestation: the exact node, module entry,
-  native closure and model files, each verified against the attested sha256
-  (``ensure_for_attestation``). The bundle upgrade worker requires the full
-  runtime file digest before calling ensure: an external attestation must
-  pin it explicitly; an owned Laya generation can supply its sealed digest;
 * a new machine (``provision_new``, owner approved): Node from PATH or a
   version manager (supported majors only), ``npm ci --ignore-scripts`` of the
   pinned lock in ``locks/laya-embed-runtime``, and the GGUF from a local file
@@ -593,21 +588,6 @@ def _write_private(path, raw):
         os.close(dfd)
 
 
-def _provision(*, node, module_entry, model, expect, home=None):
-    """Build, seal and activate one generation from exact source files.
-
-    ``expect`` holds the digests the copy must reproduce: ``node``,
-    ``moduleEntry``, ``model`` (sha256) and optionally ``closure`` (attested
-    native rows, compared by relative layout, sha256 and size).
-    """
-    runtime = _runtime_root(home, create=True)
-    generations = _generations(runtime)
-    with _lock(runtime):
-        chosen = _seal(runtime, generations, node=node, module_entry=module_entry, model=model,
-                       expect=expect)
-    return select_generation(chosen, home)
-
-
 def _generations(runtime):
     generations = runtime / 'generations'
     if not generations.exists() and not generations.is_symlink():
@@ -681,140 +661,8 @@ def _seal(runtime, generations, *, node, module_entry, model, expect, node_run=N
 
 
 def _check_expected(described, expect):
-    for key, field in (('node', 'nodeSha256'), ('moduleEntry', 'moduleEntrySha256'),
-                       ('model', 'modelSha256')):
-        if expect.get(key) is not None and described[field] != expect[key]:
-            _fail('laya_embed_runtime_source_changed')
-    if expect.get('closure') is not None:
-        from memvane.provider.adapters.closure import closure_layout
-        if closure_layout(expect['closure']) != closure_layout(described['dependencyClosure']):
-            _fail('laya_embed_runtime_source_changed')
-    if expect.get('files') is not None and described[FILES_SHA] != expect['files']:
+    if expect.get('model') is not None and described['modelSha256'] != expect['model']:
         _fail('laya_embed_runtime_source_changed')
-
-
-def matches(runtime, manifest, closure, files=None):
-    """True when ``runtime`` holds the same bytes an attestation names.
-
-    ``files`` is the attestation's ``runtimeFilesSha256`` (sealed, or derived
-    from the generation it names); without it only a legacy attestation
-    outside a Laya runtime compares by its hashed entries alone.
-    """
-    if not isinstance(runtime, dict) or not isinstance(manifest, dict):
-        return False
-    if any(runtime.get(key) != manifest.get(key) for key in
-           ('nodeSha256', 'moduleEntrySha256', 'modelSha256', 'runtimeId')):
-        return False
-    if files is not None and runtime.get(FILES_SHA) != files:
-        return False
-    from memvane.provider.adapters.closure import closure_layout
-    try:
-        return closure_layout(closure) == closure_layout(runtime['dependencyClosure'])
-    except Exception:
-        return False
-
-
-def provision_from_attestation(attestation, home=None):
-    """Copy exactly the files an install's provider attestation names."""
-    manifest = attestation.get('providerManifest') if isinstance(attestation, dict) else None
-    closure = attestation.get('dependencyClosure') if isinstance(attestation, dict) else None
-    if (not isinstance(manifest, dict) or manifest.get('runtimeId') != RUNTIME_ID or
-            not isinstance(closure, list) or not closure):
-        _fail('laya_embed_runtime_source_unavailable')
-    paths = [manifest.get(key) for key in ('nodePath', 'moduleEntryPath', 'modelPath')]
-    if not all(isinstance(path, str) and os.path.isfile(path) for path in paths) or not all(
-            isinstance(row, dict) and isinstance(row.get('path'), str) and
-            os.path.isfile(row['path']) for row in closure):
-        _fail('laya_embed_runtime_source_unavailable')
-    return _provision(node=manifest['nodePath'], module_entry=manifest['moduleEntryPath'],
-                      model=manifest['modelPath'],
-                      expect={'node': manifest.get('nodeSha256'),
-                              'moduleEntry': manifest.get('moduleEntrySha256'),
-                              'model': manifest.get('modelSha256'),
-                              'closure': closure,
-                              'files': attestation.get(FILES_SHA)},
-                      home=home)
-
-
-def attested_files(attestation):
-    """The runtime file digest an attestation pins, or None for a legacy one.
-
-    Sealed in the attestation, else derived from the Laya generation its
-    module entry lies in (that generation's name addresses every file).
-    """
-    manifest = attestation.get('providerManifest') if isinstance(attestation, dict) else None
-    sealed = attestation.get(FILES_SHA) if isinstance(attestation, dict) else None
-    if sealed is not None:
-        if not isinstance(sealed, str) or not SHA.fullmatch(sealed):
-            _fail('laya_embed_runtime_mismatch')
-        return sealed
-    if not isinstance(manifest, dict):
-        return None
-    return sealed_files_sha256(manifest.get('moduleEntryPath'))
-
-
-def ensure_for_attestation(attestation, home=None):
-    """Select matching attested bytes, reactivating or provisioning as needed.
-
-    Owned generations are reverified; external paths can supply a copy when
-    its resulting file set reproduces the attestation's explicit digest.
-    """
-    manifest = attestation.get('providerManifest') if isinstance(attestation, dict) else None
-    closure = attestation.get('dependencyClosure') if isinstance(attestation, dict) else None
-    owned = _owned_generation(manifest, home)
-    # An owned runtime generation addresses every
-    # file it holds: compare that digest, not only the hashed entries.
-    files = attested_files(attestation) if owned is not None else (
-        attestation.get(FILES_SHA) if isinstance(attestation, dict) else None)
-    try:
-        current = select(home)
-    except RuntimeUnavailable as exc:
-        if str(exc) not in ('laya_embed_runtime_missing', 'laya_embed_runtime_corrupt'):
-            raise
-        current = None
-    if current is not None and matches(current, manifest, closure, files):
-        return current
-    if owned is not None:
-        # Already a Laya runtime: re-select that sealed generation after a
-        # full check. Never copy out of it, or a changed dependency file that
-        # the attestation does not hash would be sealed into a new generation.
-        return _reactivate(owned, manifest, closure, home, files)
-    try:
-        return provision_from_attestation(attestation, home)
-    except RuntimeUnavailable as exc:
-        if current is not None and str(exc) == 'laya_embed_runtime_source_unavailable':
-            # The attested sources are gone and the runtime holds other bytes.
-            _fail('laya_embed_runtime_mismatch')
-        raise
-
-
-def _owned_generation(manifest, home):
-    """The runtime generation an attested module entry lives in, if any."""
-    entry = manifest.get('moduleEntryPath') if isinstance(manifest, dict) else None
-    if not isinstance(entry, str):
-        return None
-    generations = root(home) / 'generations'
-    try:
-        relative = Path(entry).relative_to(generations)
-    except ValueError:
-        return None
-    if not relative.parts or not GENERATION.fullmatch(relative.parts[0]):
-        _fail('laya_embed_runtime_corrupt')
-    return generations / relative.parts[0]
-
-
-def _reactivate(generation, manifest, closure, home, files=None):
-    runtime = _runtime_root(home)
-    with _lock(runtime):
-        try:
-            _owner_dir(runtime / 'generations')
-            described = _described(generation, _verify_generation(generation))
-        except OSError as exc:
-            raise RuntimeUnavailable('laya_embed_runtime_corrupt') from exc
-        if not matches(described, manifest, closure, files):
-            _fail('laya_embed_runtime_mismatch')
-        _activate(runtime, generation.name)
-    return select_generation(generation, home)
 
 
 # ------------------------------------------------- new-machine provisioning
@@ -1038,7 +886,7 @@ def provision_new(home=None, *, approve_download=False, model_file=None, node=No
     ``npm ci --ignore-scripts``; the GGUF is a given local file or the pinned
     download, accepted only with ``MODEL_SHA256``. Network access (npm
     registry, model host) needs ``approve_download``. The result is sealed and
-    activated exactly like a copy from an attestation.
+    activated.
     """
     if not approve_download:
         _fail('laya_embed_runtime_download_approval_required')

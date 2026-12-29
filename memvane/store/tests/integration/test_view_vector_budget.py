@@ -180,7 +180,7 @@ class VectorBudgetChecks(vectors.VectorCase):
             fill=fill, rename_fill=renamed_fill, completed_replay=replay,
             profile_fill=profile_fill), sort_keys=True))
 
-    def test_02_filtered_chunk_dimension_budget_preserves_lexical_on_defer(self):
+    def test_02_filtered_chunk_dimension_budget(self):
         self.two_chunks = True
         store, handle, manifest, recipe, profile = self.configured_budget()
         body = store.document(manifest['members'][0]['blob_sha'])['body'].encode()
@@ -217,23 +217,9 @@ class VectorBudgetChecks(vectors.VectorCase):
             error = self.bounded_refusal(store.search_exact, pin, QUERY, 1,
                 profile_id=profile, max_float_work=filtered_work - 1, **filters)
             lexical = store.search(pin, 'hello', 10, **filters)
-            deferred, hybrid_ms = self.measure(store.search_hybrid, pin, 'hello', QUERY, 10,
-                profile_id=profile, max_float_work=filtered_work - 1, **filters)
             self.assertTrue(lexical)
-            self.assertEqual(deferred['lexical'], lexical)
-            self.assertEqual(deferred['semantic'], [])
-            self.assertIn('defer', deferred['semantic_status'])
-            absent = store.search_hybrid(pin, 'hello', None, 10, **filters)
-            self.assertEqual(absent['lexical'], lexical)
-            self.assertEqual(absent['semantic'], [])
-            recovered = store.search_hybrid(pin, 'hello', QUERY, 10,
-                profile_id=profile, max_float_work=filtered_work, **filters)
-            self.assertEqual(recovered['lexical'], lexical)
-            self.assertEqual([row['path'] for row in recovered['semantic']], [tail])
             measurements.append(dict(filters=filters, exact_milliseconds=exact_ms,
-                hybrid_milliseconds=hybrid_ms, threshold_refusal=error.reason,
-                semantic_status=deferred['semantic_status'],
-                absent_status=absent['semantic_status'], lexical_paths=[r['path'] for r in lexical]))
+                threshold_refusal=error.reason, lexical_paths=[r['path'] for r in lexical]))
         print(json.dumps(dict(case='synthetic_filtered_work', dimension=DIMENSION,
             chunks_per_blob=2, total_float_work=total_work, filtered_float_work=filtered_work,
             full_exact_milliseconds=full_ms, inventory=self.inventory(store), fill=fill,

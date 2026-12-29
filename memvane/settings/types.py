@@ -70,8 +70,7 @@ COLLECTION_ROLES = frozenset({
 # `collection_role_map`이 미지 값을 이 값으로 정규화해 raw settings와 normalize된
 # config가 **같은 판정**을 내게 한다(예전엔 normalize가 미지 항목을 통째로 버려
 # "키 없음"으로 보였고, 그래서 recall/index_enqueue 같은 정규화 소비자에서만 fail-open이
-# 되살아났다). fail-closed는 조용하면 안 되므로 종점은 `invalid_role_collections` →
-# `update.sh`의 SessionStart notice다.
+# 되살아났다).
 COLLECTION_ROLE_INVALID = "invalid"
 DEFAULT_COLLECTION_ROLE = COLLECTION_ROLE_RAW
 # qmd `collection add`/`update`/`embed`, dirty queue, recall 질의 대상.

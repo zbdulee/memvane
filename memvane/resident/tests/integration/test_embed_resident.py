@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
 """Model-free regressions for the selected embedding service owner."""
 import os
-import fcntl
-import socket
 import sys
 import tempfile
 import unittest
@@ -15,7 +13,7 @@ from tests.support.case import FixtureCase
 from memvane.kernel.resource_deferred import ResourceDeferred
 from memvane.kernel.errors import IndexContractError
 from memvane.resident.embed_resident import (_write_state, admit_query, ensure_running,
-                                 read_owner_state, wait_for_release)
+                                 read_owner_state)
 
 
 class ResidentChecks(FixtureCase):
@@ -57,53 +55,6 @@ class ResidentChecks(FixtureCase):
             with self.assertRaisesRegex(ResourceDeferred, 'laya_service_identity_transition'):
                 ensure_running('/synthetic/project', self.manifest)
         spawn.assert_not_called()
-
-    def test_restore_observes_owner_socket_without_removing_it(self):
-        with tempfile.TemporaryDirectory(prefix='r', dir=self.home) as root:
-            path = Path(root) / 'laya-embed.sock'
-            service_lock = os.open(str(path) + '.lock', os.O_CREAT | os.O_RDWR, 0o600)
-            try:
-                fcntl.flock(service_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
-                    server.bind(str(path))
-                    path.chmod(0o600)
-                    self.assertFalse(wait_for_release(path, timeout=0))
-                    self.assertTrue(path.exists())
-            finally:
-                os.close(service_lock)
-            path.unlink()
-            self.assertTrue(wait_for_release(path, timeout=0))
-            lock = Path(str(path) + '.resident.lock')
-            fd = os.open(lock, os.O_CREAT | os.O_RDWR, 0o600)
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                self.assertFalse(wait_for_release(path, timeout=0),
-                                 'a cold-load owner has a lock before its socket')
-            finally:
-                os.close(fd)
-            self.assertTrue(wait_for_release(path, timeout=0))
-
-    def test_socket_left_by_a_dead_owner_is_released_but_kept(self):
-        with tempfile.TemporaryDirectory(prefix='r', dir=self.home) as root:
-            path = Path(root) / 'laya-embed.sock'
-            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
-                server.bind(str(path))
-                path.chmod(0o600)
-                server.listen(1)
-                self.assertFalse(wait_for_release(path, timeout=0),
-                                 'a listening socket is a live owner')
-            # The owner process died with the host: the file stays, no lock
-            # is held and connections are refused.
-            self.assertTrue(path.exists())
-            self.assertTrue(wait_for_release(path, timeout=0))
-            self.assertTrue(path.exists(), 'only the next owner removes it')
-            lock = os.open(str(path) + '.lock', os.O_CREAT | os.O_RDWR, 0o600)
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                self.assertFalse(wait_for_release(path, timeout=0),
-                                 'a service lock holder still owns the socket')
-            finally:
-                os.close(lock)
 
     def test_same_identity_failure_has_backoff_then_terminal_refusal(self):
         with tempfile.TemporaryDirectory(prefix='r', dir=self.home) as root:

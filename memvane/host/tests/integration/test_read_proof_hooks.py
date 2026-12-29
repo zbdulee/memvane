@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from memvane.host import host_response
 from memvane.journal import api as journal
+from memvane.kernel import hook_budget
 from memvane.provider import api as provider
 from tests.support.attested_install import AttestedInstall, encoded
 
@@ -22,8 +23,11 @@ class ReadProofHooks(AttestedInstall):
             payload = {'cwd': project, 'hook_event_name': 'PreToolUse', 'tool_name': 'Edit',
                        'tool_input': {} if malformed else {'file_path': str(self.project.root / 'notes.md')}}
         stdout, stderr = io.StringIO(), io.StringIO()
+        # A real hook is one process with its own budget; calls in this process must not share one.
         with io.TextIOWrapper(io.BytesIO(encoded(payload))) as stdin, patch.object(sys, 'stdin', stdin), \
+             patch.object(hook_budget, '_deadline', None), patch.dict(os.environ), \
              redirect_stdout(stdout), redirect_stderr(stderr):
+            os.environ.pop('QMD_HOOK_DEADLINE_MONO', None)
             status = host_response.main(['serve-stdin', action, host, project])
         return status, json.loads(stdout.getvalue()) if stdout.getvalue() else None, stderr.getvalue()
 

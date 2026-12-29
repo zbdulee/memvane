@@ -2,7 +2,7 @@
 
 
 def row_delta_statements():
-    """Draft rollback delta references; retention and delete authority are separate."""
+    """Draft change delta references; retention and delete authority are separate."""
     result = [
       '''CREATE TABLE s_deltas (
         view_id TEXT NOT NULL, ordinal INTEGER NOT NULL,

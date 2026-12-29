@@ -130,8 +130,6 @@ class ArenaSearch(VectorCase):
                                                timings=timings)
                 self.assertEqual(refusal.reason, 'vector_deadline_exceeded')
                 self.assertEqual(self.reported(timings), ('arena', None, 'ok'))
-                answer = self.store.search_hybrid(self.pin, 'hello', A, 3, profile_id=self.profile)
-                self.assertEqual((answer['semantic_status'], answer['semantic']), ('deferred_deadline', []))
         # Nothing is left broken: the next search answers from the arena.
         rows, timings = self.search()
         self.assertEqual((rows, self.reported(timings)), (self.from_store()[0], ('arena', 0, 'ok')))

@@ -185,11 +185,11 @@ class CardSourceChecks(publish.IncrementalPublicationChecks):
         finally:
             store.release(pin)
 
-    def test_03_new_trust_moves_card_sources_and_rollback_restores_them(self):
+    def test_03_new_trust_moves_card_sources(self):
         store, _, handle = self.rows_store()
         body = b'# Alpha\nhello trust moves\n'
-        first = self.publish_manifest(store, handle, self.line_card(store, handle, body, [(1, 2)]))
-        second = self.publish_manifest(store, handle, self.line_card(store, handle, body, [(4, 6)]))
+        self.publish_manifest(store, handle, self.line_card(store, handle, body, [(1, 2)]))
+        self.publish_manifest(store, handle, self.line_card(store, handle, body, [(4, 6)]))
         self.assertEqual(self.locations(store, handle), {'cards/a.md': ['notes/src.md#L4-L6']})
         deltas = store._db.execute("SELECT COUNT(*) FROM s_deltas WHERE rel='card_source'").fetchone()[0]
         self.assertEqual(deltas, 1)
@@ -197,13 +197,8 @@ class CardSourceChecks(publish.IncrementalPublicationChecks):
         self.assertEqual(len(rows), 2)
         self.assertIsNotNone(rows[0][3])
         self.assertIsNone(rows[1][3])
-        back = store.rollback_generation(handle, expected_head=second)
-        self.assertEqual(back['epoch'], second['epoch'] + 1)
-        self.assertEqual(self.locations(store, handle), {'cards/a.md': ['notes/src.md#L1-L2']})
-        self.assertNotEqual(back['gen_id'], first['gen_id'])
-        # An unchanged republish writes no card source rows.
         before = len(self.card_source_rows(store, handle))
-        self.publish_manifest(store, handle, self.line_card(store, handle, body, [(1, 2)]))
+        self.publish_manifest(store, handle, self.line_card(store, handle, body, [(4, 6)]))
         self.assertEqual(len(self.card_source_rows(store, handle)), before)
 
     def test_04_collect_removes_card_source_intervals_older_than_the_prior(self):

@@ -14,16 +14,14 @@ from memvane.store.tests.support import VectorCase
 
 
 class VectorChecks(VectorCase):
-    def test_reader_factory_preserves_exact_and_hybrid_results(self):
+    def test_reader_factory_preserves_exact_results(self):
         store,repository,handle,manifest,recipe,profile,_gen,pin=self.ready()
         expected_exact=store.search_exact(pin,[1.0,0.0],10,profile_id=profile)
-        expected_hybrid=store.search_hybrid(pin,'hello',[1.0,0.0],10,profile_id=profile)
         reader=self.Store.open_reader(store._path,repository=repository,scope_id=store._scope)
         self.addCleanup(reader.close)
         read_handle=reader.capture_view(handle.worktree_id)
         read_pin=reader.pin_view(read_handle)
         self.assertEqual(reader.search_exact(read_pin,[1.0,0.0],10,profile_id=profile),expected_exact)
-        self.assertEqual(reader.search_hybrid(read_pin,'hello',[1.0,0.0],10,profile_id=profile),expected_hybrid)
         self.assertEqual(reader._db.execute('PRAGMA query_only').fetchone()[0],1)
         reader.release(read_pin)
         filler=blob_fill.ContentFiller(reader)
@@ -48,9 +46,6 @@ class VectorChecks(VectorCase):
         self.assertEqual(tuple(store._db.execute('SELECT coverage,recipe_id,profile_id FROM s_generations WHERE gen_id=?', (gen,)).fetchone()), ('lexical', None, None))
         pin = store.pin_view(h)
         self.assertEqual(len(store.search(pin, 'hello', 10)), 1)
-        result = store.search_hybrid(pin, 'hello', [1.0, 0.0], 10, profile_id=p)
-        self.assertEqual(result['semantic'], [])
-        self.assertEqual(result['lexical'], store.search(pin, 'hello', 10))
 
     def test_02_full_coverage_pins_members_and_deterministic_cosine_order(self):
         store, _, h, manifest, r, p = self.configured(3)
@@ -92,7 +87,6 @@ class VectorChecks(VectorCase):
         store, _, h, manifest, r, p, _, pin = self.ready()
         self.damage('embedding_sets', 'UPDATE embedding_sets SET set_digest=?', ('f' * 64,))
         self.bounded_refusal(store.search_exact, pin, [1.0, 0.0], 10, profile_id=p)
-        self.bounded_refusal(store.search_hybrid, pin, 'hello', [1.0, 0.0], 10, profile_id=p)
 
     def test_05b_set_digest_spoof_refuses_the_first_complete_prepare(self):
         # A head already sealed complete under the spec validated its sets at its own prepare
@@ -117,22 +111,18 @@ class VectorChecks(VectorCase):
                          'complete')
         self.damage('vectors', 'DELETE FROM vectors')
         self.bounded_refusal(store.search_exact, pin, [1.0, 0.0], 10, profile_id=p)
-        self.bounded_refusal(store.search_hybrid, pin, 'hello', [1.0, 0.0], 10, profile_id=p)
 
     def test_07_later_shared_cache_growth_cannot_upgrade_an_old_lexical_pin(self):
         store, _, h, manifest, r, p, old_gen, pin = self.ready(lexical=True)
         seal = tuple(store._db.execute('SELECT * FROM s_generations WHERE gen_id=?', (old_gen,)).fetchone())
-        lexical = store.search(pin, 'hello', 10)
+        self.assertTrue(store.search(pin, 'hello', 10))
         self.fill(store, h, manifest, r, p)
         self.assertEqual(tuple(store._db.execute('SELECT * FROM s_generations WHERE gen_id=?',
                                                 (old_gen,)).fetchone()), seal)
-        result = store.search_hybrid(pin, 'hello', [1.0, 0.0], 10, profile_id=p)
-        self.assertEqual(result['semantic'], [])
-        self.assertEqual(result['lexical'], lexical)
         _, fresh = self.publish(store, h, manifest, r, p)
         self.assertEqual(len(store.search_exact(fresh, [1.0, 0.0], 10, profile_id=p)), 1)
         # One FTS head per view: the old lexical pin no longer reads once the head moved.
-        self.assertEqual(self.refused(store.search_hybrid, pin, 'hello', [1.0, 0.0], 10, profile_id=p).reason,
+        self.assertEqual(self.refused(store.search, pin, 'hello', 10).reason,
                          'view_head_changed')
 
     def test_08_head_swap_refuses_the_old_vector_pin_and_binds_the_new_profile(self):
@@ -205,20 +195,16 @@ class VectorChecks(VectorCase):
                       [float('inf'), 1.0], ['1', 0.0], [True, 1.0]):
             with self.subTest(query=query):
                 self.bounded_refusal(store.search_exact, pin, query, 1, profile_id=p)
-                self.bounded_refusal(store.search_hybrid, pin, 'hello', query, 1, profile_id=p)
         for kwargs in (dict(max_float_work=0), dict(max_float_work=True),
                        dict(deadline_seconds=0), dict(deadline_seconds=float('inf')),
                        dict(deadline_seconds=10**1000),
                        dict(path_prefixes=['../bad']), dict(excluded_paths='cards/a.md')):
             with self.subTest(kwargs=kwargs):
                 self.bounded_refusal(store.search_exact, pin, [1.0, 0.0], 1, profile_id=p, **kwargs)
-                self.bounded_refusal(store.search_hybrid, pin, 'hello', [1.0, 0.0], 1, profile_id=p, **kwargs)
         other = sets.profile(); other['model_sha'] = '9' * 64
         p2 = store.register_profile(other)
-        for fn, args in [(store.search_exact, ([1.0, 0.0], 1)),
-                         (store.search_hybrid, ('hello', [1.0, 0.0], 1))]:
-            self.bounded_refusal(fn, pin, *args, profile_id=p2)
-            self.bounded_refusal(fn, replace(pin, epoch=pin.epoch + 1), *args, profile_id=p)
+        self.bounded_refusal(store.search_exact, pin, [1.0, 0.0], 1, profile_id=p2)
+        self.bounded_refusal(store.search_exact, replace(pin, epoch=pin.epoch + 1), [1.0, 0.0], 1, profile_id=p)
         other_store = self.reopen(repository)
         self.bounded_refusal(other_store.search_exact, pin, [1.0, 0.0], 1, profile_id=p)
         for vector_spec in ({}, dict(recipe_id=r), dict(recipe_id=r, profile_id=p, extra=True)):
@@ -227,66 +213,11 @@ class VectorChecks(VectorCase):
         store.release(pin)
         self.bounded_refusal(store.search_exact, pin, [1.0, 0.0], 1, profile_id=p)
 
-    def test_13_absent_query_provider_preserves_lexical_and_profile_can_be_inferred(self):
-        store, _, _, _, _, p, _, pin = self.ready()
-        lexical = store.search(pin, 'hello', 10)
-        absent = store.search_hybrid(pin, 'hello', None, 10)
-        self.assertEqual(absent['lexical'], lexical)
-        self.assertEqual(absent['semantic'], [])
-        self.assertTrue(isinstance(absent['semantic_status'], str) and absent['semantic_status'])
-        inferred = store.search_hybrid(pin, 'hello', [1.0, 0.0], 10)
-        explicit = store.search_hybrid(pin, 'hello', [1.0, 0.0], 10, profile_id=p)
-        self.assertEqual(inferred['semantic'], explicit['semantic'])
-        self.assertEqual(inferred['lexical'], lexical)
-
-    def test_14_semantic_budget_defer_preserves_same_pinned_lexical_lane(self):
-        store, _, _, _, _, p, _, pin = self.ready(2)
-        lexical = store.search(pin, 'hello', 10)
-        result = store.search_hybrid(pin, 'hello', [1.0, 0.0], 10, profile_id=p, max_float_work=3)
-        self.assertEqual(result['lexical'], lexical)
-        self.assertEqual(result['semantic'], [])
-        self.assertIn('defer', result['semantic_status'])
-        self.assert_rows(result['lexical'], pin)
-        recovered = store.search_hybrid(pin, 'hello', [1.0, 0.0], 10, profile_id=p, max_float_work=4)
-        self.assertEqual(len(recovered['semantic']), 2)
-
-    def test_15_hybrid_uses_one_deadline_and_keeps_completed_lexical_on_expiry(self):
-        store, _, _, _, _, p, _, pin = self.ready()
-        original = store.search
-        baseline = original(pin, 'hello', 10)
-        for elapsed in (0.25, 3.0):
-            with self.subTest(elapsed=elapsed):
-                # A dyadic start keeps the remaining-time arithmetic exact on every clock.
-                clock = [1024.0]; passed = []
-                def lexical(*args, **kwargs):
-                    rows = original(*args, **kwargs)
-                    clock[0] += elapsed
-                    return rows
-                def semantic(*args, **kwargs):
-                    passed.append(kwargs['deadline_seconds'])
-                    return []
-                with mock.patch.object(store, 'search', side_effect=lexical), \
-                     mock.patch.object(store, 'search_exact', side_effect=semantic), \
-                     mock.patch('time.monotonic', side_effect=lambda: clock[0]):
-                    result = store.search_hybrid(pin, 'hello', [1.0, 0.0], 10,
-                                                 profile_id=p, deadline_seconds=2)
-                self.assertEqual(result['lexical'], baseline)
-                if elapsed > 2:
-                    self.assertEqual(passed, [], 'expired shared deadline prevents semantic dispatch')
-                    self.assertEqual(result['semantic'], [])
-                    self.assertIn('defer', result['semantic_status'])
-                else:
-                    self.assertEqual(len(passed), 1)
-                    self.assertGreater(passed[0], 0)
-                    self.assertLessEqual(passed[0], 2 - elapsed, 'semantic receives remaining time, not a new budget')
-
 
     def test_16_query_vector_keyword_matches_the_public_api(self):
         store, _, _, _, _, p, _, pin = self.ready()
         self.assertEqual(store.search_exact(pin, query_vector=[1, 0], limit=10, profile_id=p),
                          store.search_exact(pin, [1, 0], 10, profile_id=p))
-        self.assertEqual(store.search_hybrid(pin, 'hello', query_vector=[1, 0], limit=10, profile_id=p),
-                         store.search_hybrid(pin, 'hello', [1, 0], 10, profile_id=p))
 
     def test_17b_vector_bytes_changed_after_prepare_never_serve_from_the_pin(self):
         store, _, h, manifest, r, p = self.configured()
@@ -303,32 +234,6 @@ class VectorChecks(VectorCase):
         pin = store.pin_view(h)
         self.addCleanup(store.release, pin)
         self.bounded_refusal(store.search_exact, pin, [1.0, 0.0], 10, profile_id=p)
-
-    def test_18_hybrid_lexical_receives_remaining_time_after_preflight(self):
-        store, _, _, _, _, p, _, pin = self.ready()
-        original = store._pinned
-        for elapsed in (0.25, 3.0):
-            clock, passed = [1024.0], []  # Dyadic, as in test_15: exact remaining time.
-            def preflight(value):
-                record = original(value)
-                clock[0] += elapsed
-                return record
-            def lexical(*args, **kwargs):
-                passed.append(kwargs['deadline_seconds'])
-                return []
-            with self.subTest(elapsed=elapsed), \
-                 mock.patch.object(store, '_pinned', side_effect=preflight), \
-                 mock.patch.object(store, 'search', side_effect=lexical), \
-                 mock.patch('time.monotonic', side_effect=lambda: clock[0]):
-                if elapsed >= 2:
-                    self.bounded_refusal(store.search_hybrid, pin, 'hello', None, 10,
-                                         profile_id=p, deadline_seconds=2)
-                    self.assertEqual(passed, [])
-                else:
-                    store.search_hybrid(pin, 'hello', None, 10, profile_id=p, deadline_seconds=2)
-                    self.assertEqual(len(passed), 1)
-                    self.assertGreater(passed[0], 0)
-                    self.assertLessEqual(passed[0], 2 - elapsed)
 
 
 if __name__ == '__main__':
