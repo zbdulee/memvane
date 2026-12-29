@@ -9,6 +9,8 @@ from pathlib import Path
 import sys
 import time
 
+from memvane.kernel.atomic_rename import private_lock, private_state
+from .bundle_adapter import adapter_path
 from . import resident
 from .idle_release import release_idle as _release_idle
 from .inference_identity import IdentityCache, has_evidence
@@ -22,7 +24,7 @@ def namespace(state):
     state = Path(state)
     if any(part.is_symlink() for part in (state, *state.parents)):
         raise ServiceFailure('unsafe_namespace')
-    state = resident._private_state(state)
+    state = private_state(state)
     if state != state.resolve():
         raise ServiceFailure('unsafe_namespace')
     return hashlib.sha256(str(state).encode()).hexdigest()
@@ -315,7 +317,7 @@ def _signature():
 
 
 def _lock(path):
-    fd = resident._private_lock(path)
+    fd = private_lock(path)
     if os.fstat(fd).st_nlink != 1:
         os.close(fd)
         raise ServiceFailure('unsafe_lock')
@@ -509,7 +511,7 @@ def _ensure(root, python, deadline, *, spawn=None, ensure_service=None):
     """
     if spawn is not None:
         return _ensure_direct(root, python, deadline, spawn=spawn)
-    root = resident._private_state(root)
+    root = private_state(root)
     if _hosted_ready(root, python, deadline):
         return
     ensure_service = ensure_service or _SERVICE_STARTER
@@ -544,7 +546,7 @@ def _ensure_direct(root, python, deadline, *, spawn=subprocess.Popen):
 
     A held kernel lease is never stolen: the stale owner exits first.
     """
-    root = resident._private_state(root)
+    root = private_state(root)
     fd = _lock(root / 'service-start.lock')
     try:
         while True:
@@ -632,7 +634,7 @@ def _policy(state, pointer_name, *, deadline):
             or type(policy['timeoutSeconds']) is not int or not 1 <= policy['timeoutSeconds'] <= 30
             or type(policy['maxRssMib']) is not int or not 128 <= policy['maxRssMib'] <= 8192):
         raise ServiceFailure('request_rejected')
-    adapter = Path(__file__).with_name('adapter.py').resolve()
+    adapter = adapter_path().resolve()
     normalized = {**policy, 'trainerArgv': inference_argv(
         policy['trainerArgv'], adapter, deadline=deadline,
         attested_adapter_sha256=attested_adapter(state))}
@@ -640,7 +642,8 @@ def _policy(state, pointer_name, *, deadline):
         active = read_private_json(state / pointer_name)
         from .adapter import EDIT_INPUT_VIEW
         if active.get('model_input_view') == EDIT_INPUT_VIEW:
-            from .shared import _policy as shared_policy, inference_argv as shared_argv, trial_eligible
+            from .shared_cases import trial_eligible
+            from .shared_root import _policy as shared_policy, inference_argv as shared_argv
             shared = shared_policy(state)
             if shared.get('modelInputView') != EDIT_INPUT_VIEW or not trial_eligible(state, deadline=deadline):
                 raise ServiceFailure('request_rejected')
@@ -779,7 +782,7 @@ def predict(state, policy, request, artifact_sha, *, deadline, pointer_name='act
 def _validate_apply(envelope):
     from .dataset import read_private_json
     from . import candidate_apply as application
-    from .shared import _policy as shared_policy
+    from .shared_root import _policy as shared_policy
     from .contracts import digest
     from .store import canonical
     if (set(envelope)!={'command','schema','signature','state_dir','namespace','apply_id','queued_at_epoch','deadline_epoch'}
@@ -830,7 +833,7 @@ def _serve(root, *, engine=None, validate=None, ready=None, capacity=CAPACITY,ap
            stop=None, hosted=False):
     """Serve until shutdown; ``stop`` (hosted) ends it after queued work drains."""
     from .inference_score import infer, respond as reply
-    root = resident._private_state(root)
+    root = private_state(root)
     production_engine=engine is None
     engine = engine or GenerationEngine()
     validate = validate or _validate_request

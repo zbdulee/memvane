@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import time
 
+from memvane.kernel.atomic_rename import private_state
 from memvane.runtime.api import coordination_lock as _lock
 
 from . import global_selector_rules as rules
@@ -56,7 +57,7 @@ def _archive(groot, row):
     folder = Path(groot) / rules.APPLY_ARCHIVE
     if not folder.exists():
         folder.mkdir(mode=0o700)
-    resident._private_state(folder)
+    private_state(folder)
     path = folder / (row['apply_id'] + '.json')
     if os.path.lexists(path):
         if read_private_json(_safe_file(path)) != row:
@@ -104,7 +105,7 @@ def readable(groot):
     groot = Path(groot)
     if not os.path.lexists(groot):
         return None
-    groot = resident._private_state(groot)
+    groot = private_state(groot)
     pointer = read_pointer(groot)
     if pointer is None:
         return None
@@ -478,7 +479,7 @@ def resume_rollback(groot, apply_id):
 
 def abandon_pending(groot, *, reason='global_contributor_revoked'):
     """Clean up a pending apply journal when no eligible contributors remain."""
-    groot = resident._private_state(Path(groot))
+    groot = private_state(Path(groot))
     fd = _lock(groot / 'global-apply.lock')
     try:
         try:
@@ -501,7 +502,7 @@ def abandon_pending(groot, *, reason='global_contributor_revoked'):
 def resume_committed(groot, policy, *, verifier=None, fault=lambda _: None, on_activated=None,
                      commit_with_contributors=None):
     """Complete a crash-interrupted switch whose pointer was already written, else None."""
-    groot = resident._private_state(Path(groot))
+    groot = private_state(Path(groot))
     fd = _lock(groot / 'global-apply.lock')
     try:
         try:
@@ -593,7 +594,7 @@ def apply_candidate(groot, *, cycle_id, artifact_path, artifact_sha, policy,
                     reference_state, verify_contributors, commit_with_contributors=None,
                     completed_epoch=None, verifier=None, fault=lambda _: None, on_activated=None):
     """Verify contributors, verify artifact load, then atomically swap the global pointer."""
-    groot = resident._private_state(Path(groot))
+    groot = private_state(Path(groot))
     completed_epoch = time.time() if completed_epoch is None else float(completed_epoch)
     fd = _lock(groot / 'global-apply.lock')
     row = None

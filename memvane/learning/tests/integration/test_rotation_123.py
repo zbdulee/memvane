@@ -10,7 +10,7 @@ import json
 import time
 from unittest import mock
 
-from memvane.learning.context_learning import case_rotation, prequential, shared
+from memvane.learning.context_learning import case_rotation, prequential, shared_root
 from memvane.learning.context_learning.contracts import digest
 from memvane.learning.context_learning.learning_queue import LearningQueue
 from memvane.learning.context_learning.store import canonical
@@ -27,7 +27,7 @@ class RotationFixture(WorkerFixture):
     def fill(self, prefix, count, status, *, use_state='active', text=None, key=None, gold='valid'):
         """Insert ``count`` cases in capture order; returns their request ids."""
         ids = []
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             for index in range(count):
                 rid = f'{prefix}-{index:04d}'
                 sample, bodies = edit_sample(rid, **({'text': text} if text else {}))
@@ -41,14 +41,14 @@ class RotationFixture(WorkerFixture):
                 db.execute('INSERT INTO cases (project_key,project_root,request_id,input_sha256,sample,'
                            'bodies,corpus_fingerprint,captured_at,split,family_keys,use_state,status,gold) '
                            'VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
-                           (key or shared._project_key(self.project), str(self.project), rid,
+                           (key or shared_root._project_key(self.project), str(self.project), rid,
                             digest(encoded), encoded, canonical(bodies), 'corpus', self.clock, 'train',
                             '[]', use_state, status, value))
                 ids.append(rid)
         return ids
 
     def gold_rows(self, ids=None):
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             rows = prequential.training_rows(db, self.project, self.grant)
         return rows if ids is None else [row for row in rows if row[1] in set(ids)]
 
@@ -61,16 +61,16 @@ class RotationFixture(WorkerFixture):
         if complete:
             self.queue.complete(job['id'])
         if cycle is not None:
-            with shared._db(self.root) as db:
+            with shared_root._db(self.root) as db:
                 db.execute('INSERT INTO cycles VALUES (?,?,?,?,NULL)', (job['id'], cycle, '{}', time.time()))
         return self.queue.get(job['id'])
 
     def ids(self):
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             return {row[0] for row in db.execute('SELECT request_id FROM cases')}
 
     def count(self):
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             return db.execute('SELECT COUNT(*) FROM cases').fetchone()[0]
 
     def rotations(self):
@@ -266,14 +266,14 @@ class Protected(RotationFixture):
         gone = (self.fill('hg', 1, 'gold', use_state='historical')
                 + self.fill('hq', 1, 'queued', use_state='historical')
                 + self.fill('p', 1, 'pending_review'))
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             prequential._selection_table(db)
             db.executemany('INSERT INTO prequential_selection VALUES (?,?,?,?)',
-                           [(shared._project_key(self.project), rid, 'sha', 'selector') for rid in gone + kept])
+                           [(shared_root._project_key(self.project), rid, 'sha', 'selector') for rid in gone + kept])
         result = self.rotate(limit=0)
         self.assertEqual(result['count'], 3)
         self.assertEqual(self.ids(), set(foreign) | set(kept))
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             self.assertEqual({row[0] for row in db.execute('SELECT request_id FROM prequential_selection')},
                              set(kept))
 

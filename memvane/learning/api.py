@@ -54,16 +54,16 @@ def ready(project):
     return implementation(project)
 
 def safe_root(config, project):
-    from memvane.learning.context_learning.shared import _safe_root as implementation
+    from memvane.learning.context_learning.shared_root import _safe_root as implementation
     return implementation(config, project)
 
 def learning_worker_step(root, project, revision, *, spawn=None):
-    from memvane.learning.context_learning.shared import learning_worker_step as implementation
+    from memvane.learning.context_learning.shared_dispatch import learning_worker_step as implementation
     given = {'spawn': spawn} if spawn is not None else {}
     return implementation(root, project, revision, **given)
 
 def wake_after_index(project):
-    from memvane.learning.context_learning.shared import wake_after_index as implementation
+    from memvane.learning.context_learning.shared_run import wake_after_index as implementation
     return implementation(project)
 
 def run_automatic_learning(project=None, *, global_selector=False, reconcile_at=None):

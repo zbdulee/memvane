@@ -203,7 +203,7 @@ def load_initial_model(model_dir, request, base_sha, input_view):
 
 
 def training_request(db, artifact, project, base_artifact, view, train, train_sha, control, *, continuation):
-    from .shared import _case
+    from .shared_cases import _case
 
     initializer = for_attempt(db, artifact.parent, project, base_artifact, view, continuation=continuation)
     cases = [_case(row[:6]) for row in train]

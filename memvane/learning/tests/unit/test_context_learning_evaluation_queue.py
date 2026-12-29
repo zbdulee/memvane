@@ -69,15 +69,6 @@ class Checks(unittest.TestCase):
    db.execute("INSERT INTO learning_evaluations VALUES ('old','deferred')")
   with self.assertRaisesRegex(ValueError,'evaluation_namespace_migration_required'):self.queue().pending()
   with self.connect() as db:self.assertEqual(db.execute('SELECT * FROM learning_evaluations').fetchall(),[('old','deferred')])
- def test_bounded_waiter_drains_quality_job_without_training_data(self):
-  from unittest.mock import patch
-  from memvane.learning.context_learning.learning_queue import LearningQueue
-  from memvane.learning.context_learning.learning_retry import wait_pending
-  q=self.queue();job=q.ensure('cycle','stage','validation');calls=[]
-  def evaluate():calls.append('quality-only');q.finish(job['id'],'completed');return {'status':'staged_evaluated'}
-  with patch('memvane.learning.context_learning.learning_retry.LearningQueue',return_value=LearningQueue(self.root,connect=self.connect)):
-   result=wait_pending(self.root,evaluate)
-  self.assertEqual(calls,['quality-only']);self.assertEqual(result['status'],'drained')
  def test_terminal_quality_job_ignores_stale_defer_and_finish(self):
   q=self.queue();job=q.ensure('cycle','stage','validation')
   with q.claim(job['id'],now=100) as fd:
@@ -102,8 +93,7 @@ class Checks(unittest.TestCase):
   reopened.finish(job['id'],'waiting_quality');reopened.defer(job['id'],'interrupted',now=200)
   self.assertEqual(reopened.get(job['id'])['status'],'waiting_quality')
  def test_queue_summary_is_read_only_scoped_and_exposes_retry_reason(self):
-  from memvane.learning.context_learning.shared import _queue_summary
-  from memvane.learning.context_learning.learning_queue import LearningQueue
+  from memvane.learning.context_learning.shared_queue import _queue_summary
   own=self.queue();job=own.ensure('cycle','stage','validation');own.defer(job['id'],'memory_reserve',now=100)
   foreign=self.root/'foreign';foreign.mkdir(mode=0o700)
   other=EvaluationQueue(foreign,connect=self.connect)
@@ -117,28 +107,28 @@ class Checks(unittest.TestCase):
    self.assertEqual(db.execute('SELECT name FROM sqlite_master ORDER BY name').fetchall(),before)
   finally:db.close()
  def test_actual_shared_quality_reports_none_recall_and_irrelevant_regressions(self):
-  from memvane.learning.context_learning import shared
+  from memvane.learning.context_learning import shared_cases
   cases=[{'request_id':'a','input_sha256':'a','project_key':'p','selected_ids':['card'],'candidates':[{'id':'card'},{'id':'noise'}]},
          {'request_id':'b','input_sha256':'b','project_key':'p','selected_ids':[],'candidates':[{'id':'card'},{'id':'noise'}]}]
   answer={'predictions':[{'request_id':'a','input_sha256':'a','selected_ids':['card']},{'request_id':'b','input_sha256':'b','selected_ids':[]}]}
-  good=shared._score(cases,answer)
+  good=shared_cases._score(cases,answer)
   self.assertIn('none_exact_rate',good,'shared quality omits empty-choice gate')
   self.assertEqual(good['none_exact_rate'],1);self.assertEqual(good['necessary_recall'],1);self.assertEqual(good['irrelevant_injection_rate'],0)
   answer['predictions'][0]['selected_ids']=['noise'];answer['predictions'][1]['selected_ids']=['noise']
-  bad=shared._score(cases,answer)
+  bad=shared_cases._score(cases,answer)
   self.assertEqual(bad['none_exact_rate'],0);self.assertEqual(bad['necessary_recall'],0);self.assertEqual(bad['irrelevant_injection_rate'],1)
  def test_quality_epoch_forces_real_prediction_instead_of_retiming_cache(self):
   import inspect
-  from memvane.learning.context_learning import shared
+  from memvane.learning.context_learning import shared_queue
   from memvane.learning.context_learning.local_cycle import _atomic_json
-  self.assertIn('cache_epoch',inspect.signature(shared._predict).parameters,'quality refresh reuses old prediction')
+  self.assertIn('cache_epoch',inspect.signature(shared_queue._predict).parameters,'quality refresh reuses old prediction')
   artifact=self.root/'head.artifact';artifact.write_bytes(b'head');artifact.chmod(0o600);calls=[]
   cases=[{'request_id':'a','input_sha256':'sha','project_key':'p','selected_ids':[],'prompt':'synthetic','candidates':[{'id':'card'}]}]
   class Trainer:
    def call(inner,mode,request,path,**kw):
     calls.append(mode);result={'predictions':[{'request_id':'a','input_sha256':'sha','selected_ids':[]}]};_atomic_json(path,result);return result,{}
   for epoch in ('first','first','fresh'):
-   shared._predict(Trainer(),self.root,artifact,cases,'quality',cache_epoch=epoch)
+   shared_queue._predict(Trainer(),self.root,artifact,cases,'quality',cache_epoch=epoch)
   self.assertEqual(calls,['predict','predict'])
 
 if __name__=='__main__':unittest.main()

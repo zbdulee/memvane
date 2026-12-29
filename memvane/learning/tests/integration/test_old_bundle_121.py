@@ -3,7 +3,7 @@
 The namespace is ``old_bundle_121.EnabledInstall``'s (real selected install,
 real enrollment and enable). Each old bundle comes from its git tag and runs
 as a child process: the worker command (``learning-shared run-project``), the
-dispatcher's learning worker step (``shared.learning_worker_step`` with the
+dispatcher's learning worker step (``learning_worker_step`` with the
 owned child it starts), the ``recall`` and ``posttool`` hooks
 (``hooks/run-hook``) and ``selector-maintenance``. Assertions are bytes, row
 lists, exit codes, launch counts and event lines, never elapsed time.
@@ -42,13 +42,13 @@ LISTING = ['plugin', 'list', '--json']
 STEP = '''
 import subprocess
 from pathlib import Path
-from memvane.learning.context_learning import shared
+from memvane.learning.context_learning import shared as released_shared
 children = []
 def spawn(*args, **kwargs):
     child = subprocess.Popen(*args, **kwargs)
     children.append(child)
     return child
-step = shared.learning_worker_step(Path(%r), Path(%r), %d, spawn=spawn)
+step = released_shared.learning_worker_step(Path(%r), Path(%r), %d, spawn=spawn)
 result = {'step': step, 'children': [child.wait(timeout=120) for child in children],
           'state': json.loads((Path(%r) / 'training-worker-state.json').read_text())}
 '''
@@ -65,6 +65,10 @@ result = {'failures': maintenance._failure_count(row),
 GATES = '''
 from pathlib import Path
 from memvane.learning.context_learning import learning_profile, project_scope, shared
+if hasattr(shared, '_policy'):
+    shared_root = shared
+else:
+    from memvane.learning.context_learning import shared_root
 root, project = Path(%r), Path(%r)
 def reason(call):
     try:
@@ -72,11 +76,11 @@ def reason(call):
     except Exception as exc:
         return '%%s:%%s' %% (type(exc).__name__, exc)
     return 'returned:%%s' %% (type(value).__name__ if isinstance(value, dict) else value,)
-result = {'policy': reason(lambda: shared._policy(root)),
+result = {'policy': reason(lambda: shared_root._policy(root)),
           'local_train': reason(lambda: project_scope.require(
               root, json.loads((root / 'shared-policy.json').read_text()), 'local_train')),
           'selection': reason(lambda: learning_profile.selection_enabled(root, project)),
-          'consent': reason(lambda: shared._consent(root, project))}
+          'consent': reason(lambda: shared_root._consent(root, project))}
 '''
 
 

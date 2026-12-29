@@ -18,6 +18,7 @@ import sqlite3
 import stat
 import time
 
+from memvane.kernel.atomic_rename import private_state
 from memvane.kernel.errors import _query_only_uri
 from memvane.runtime.api import coordination_lock as _lock
 from memvane.runtime.types import WakeRetry
@@ -27,7 +28,7 @@ from . import global_selector_diagnostics as diagnostics
 from . import global_selector_read as read_mod
 from . import global_selector_rules as rules
 from . import global_selector_wake as wake
-from . import resident
+from .bundle_adapter import adapter_path
 from .contracts import digest
 from .dataset import read_private_json
 from .global_selector_locks import locked_contributor_commit
@@ -46,9 +47,9 @@ def global_root(home=None, *, create=False) -> Path:
     if create:
         base.mkdir(mode=0o700, parents=True, exist_ok=True)
         root.mkdir(mode=0o700, exist_ok=True)
-        return resident._private_state(root)
+        return private_state(root)
     if os.path.lexists(root):
-        return resident._private_state(root)
+        return private_state(root)
     return root
 
 
@@ -173,13 +174,13 @@ def _make_trainer(groot: Path, policy: dict, trainer_factory, *, control=None, f
     if trainer_factory is not None:
         trainer = trainer_factory(policy)
     else:
-        if Path(policy['trainerArgv'][1]).resolve() != Path(__file__).with_name('adapter.py').resolve():
+        if Path(policy['trainerArgv'][1]).resolve() != adapter_path().resolve():
             raise ValueError('invalid_global_trainer')
-        from . import shared
+        from memvane.runtime import api as runtime_api
         trainer = VerifiedLayaTrainer(
             policy['trainerArgv'], proof_cache_dir=groot,
             max_seconds=policy['safetySeconds'], max_rss_mib=policy['maxRssMib'],
-            pressure_probe=lambda **opts: shared.resource_report(policy, detailed=True, admission=False, **opts),
+            pressure_probe=lambda **opts: runtime_api.resource_report(policy, detailed=True, admission=False, **opts),
             require_monitor=True,
         )
     trainer.learning_control = control
@@ -291,8 +292,8 @@ def _target_family(groot: Path, *, strict=False):
 
 
 def _check_idle_and_resources(policy, controller, resource_probe):
-    from . import shared
-    probe = resource_probe or (lambda pol: shared.resource_report(pol, detailed=True))
+    from memvane.runtime import api as runtime_api
+    probe = resource_probe or (lambda pol: runtime_api.resource_report(pol, detailed=True))
     report = probe(policy)
     verdict = controller.check(policy, report)
     return verdict['ready'], {**(report or {}), **verdict}
@@ -439,8 +440,8 @@ def _ensure_trained(groot: Path, anchor: dict, cycle_id: str, folder: Path, arti
     ready, report = _check_idle_and_resources(view, controller, resource_probe)
     # The veto's retry counts from when the probe answered.
     if not ready:return None, _defer_before_start(groot, cycle_id, scan['clock'](), report, scan)
-    from . import shared
-    probe = resource_probe or (lambda pol: shared.resource_report(pol, detailed=True))
+    from memvane.runtime import api as runtime_api
+    probe = resource_probe or (lambda pol: runtime_api.resource_report(pol, detailed=True))
     try:
         with controller.training(view, probe(view)) as (coord_fd, _):
             admitted_ns = diagnostics.clock_ns()
@@ -707,9 +708,6 @@ def _diagnose_schedule(groot, schedule, *, phase, outcome, reason=None, **fields
     emit('learning.global_selector', state_root=groot, phase=phase, outcome=outcome, reason=reason,
          scheduleSeq=schedule.get('scheduleSeq'), reconcilePending=schedule.get('reconcilePending'),
          nextCheckAtEpoch=schedule.get('nextCheckAtEpoch'), inputDigest=schedule.get('inputDigest'), **fields)
-
-
-_project_uses_global = read_mod.project_uses_global
 
 
 def project_selector_status(proj_state, config, project_root, *, home=None):

@@ -153,10 +153,6 @@ def split(rows, job):
     return [row for row in rows if (row[1], row[2]) not in members and row[11] > limit]
 
 
-def evaluation_rows(db, project, grant, job):
-    return split(training_rows(db, project, grant), job)
-
-
 def _has(db, table):
     return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
                       (table,)).fetchone() is not None
@@ -242,7 +238,7 @@ def rejected_cycles(root):
 
 def close(root, cycle_id, reason):
     """Block a candidate's evaluation (created when missing) so no step retries it."""
-    from .shared import _db
+    from .shared_root import _db
     from .evaluation_queue import EvaluationQueue
     queue = EvaluationQueue(root)
     job_id = 'evaluate:' + cycle_id
@@ -259,11 +255,11 @@ def close(root, cycle_id, reason):
 def close_rejected(root, grant):
     """Recovery: close every open candidate whose application journal is ``rejected``.
 
-    ``shared._profile_apply`` closes a judged candidate in the pass that judged
+    ``shared_run._profile_apply`` closes a judged candidate in the pass that judged
     it; this only catches one a pass stopped before closing. Returns the
     closed cycle ids.
     """
-    from .shared import _db, DATABASE_NAME
+    from .shared_root import _db, DATABASE_NAME
     root = Path(root)
     if not (root / DATABASE_NAME).is_file():
         return []
@@ -376,7 +372,7 @@ def gold_annotation(sample, gold_ids, *, root=None, project=None) -> dict:
         return result
     checkpoint, selection = None, None
     try:
-        from .shared import _db, _project_key
+        from .shared_root import _db, _project_key
         key, rid = _project_key(project), sample['request_id']
         with _db(root) as db:
             row = db.execute('SELECT captured_at,input_sha256 FROM cases WHERE project_key=? '
@@ -445,7 +441,7 @@ def prerecord_selections(root, project, grant):
     capture. The log is read at most once; a case not found keeps no row and
     is looked up again next pass. Returns the number of rows written.
     """
-    from .shared import _db, _project_key, DATABASE_NAME, STATUSES
+    from .shared_root import _db, _project_key, DATABASE_NAME, STATUSES
     root = Path(root)
     if not (root / DATABASE_NAME).is_file():
         return 0
@@ -534,7 +530,7 @@ def score(rows, spans, *, baseline=False):
 
 def score_rows(db, project, grant):
     """Gold cases with the selection kind kept at gold time, for ``score``."""
-    from .shared import _project_key
+    from .shared_root import _project_key
     kinds = _kept_selections(db, _project_key(project)) if _has(db, 'prequential_selection') else {}
     result = []
     for row in training_rows(db, project, grant):
@@ -577,7 +573,7 @@ def record_pass(root, project, grant, result=None):
 
 def progress(db, project, grant):
     """Case-table and promotion counts for ``learning.score`` (A-6, A-10); counts only."""
-    from .shared import CASE_LIMIT
+    from .shared_queue import CASE_LIMIT
     gold = training_rows(db, project, grant)
     job = candidate_job(db, grant)
     # ``cases`` is already the score's scored-case count: the table size is ``caseRows``.
@@ -593,7 +589,7 @@ def progress(db, project, grant):
 
 
 def _record_score(root, project, grant):
-    from .shared import _db
+    from .shared_root import _db
     with _db(root) as db:
         rows = score_rows(db, project, grant)
         counts = progress(db, project, grant)
@@ -624,7 +620,7 @@ def _read_promotions(root):
 
 
 def _record_promotion(root, project, grant, result):
-    from .shared import _db
+    from .shared_root import _db
     from .local_cycle import _atomic_json
     seen = _read_promotions(root)
     with _db(root) as db:

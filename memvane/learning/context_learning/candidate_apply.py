@@ -2,12 +2,13 @@
 from copy import deepcopy
 from pathlib import Path
 import fcntl,json,math,os,re,time
+from memvane.kernel.atomic_rename import private_state
 from .dataset import read_private_json
 from .local_cycle import _safe_file,_hash,_atomic_json,ResourceDeferred
 from .learning_profile import digest
 from memvane.runtime.api import coordination_lock as _lock
 from .training_cursor import _sync
-from . import inference_identity as identity,resident
+from . import inference_identity as identity
 
 JOURNAL='candidate-apply.json'
 # Application refusals that judge the candidate itself (``validate_candidate`` and a
@@ -103,7 +104,7 @@ def read_journal(root):
 def _archive(root,row):
     folder=Path(root)/ARCHIVE
     if not folder.exists():folder.mkdir(mode=0o700)
-    resident._private_state(folder)
+    private_state(folder)
     path=folder/(row['apply_id']+'.json')
     if path.exists() or path.is_symlink():
         if read_private_json(path)!=row:raise ValueError('apply_archive_changed')
@@ -143,7 +144,8 @@ def validate_candidate(root,policy,cycle_id,*,expected=None,manual=False):
     from .automatic_cohort import training_and_validation
     from .automatic_staging import _case_evidence,_quality_ready
     from .prequential import min_nonempty_validation
-    from .shared import _db,_case_active,read_only_validation
+    from .shared_cases import _case_active
+    from . import shared_root
     from .training_source import comparison_holdout,stage_authorization
     manual = _manual_intent(expected, manual)
     root=Path(root)
@@ -152,7 +154,7 @@ def validate_candidate(root,policy,cycle_id,*,expected=None,manual=False):
     profile=learning_profile.require(root,policy,'apply')
     if profile.get('autoApply') is not True:raise ValueError('apply_authorization_required')
     grant=require_operation(root,policy,'quality_evaluate')
-    with read_only_validation(),_db(root) as db:
+    with shared_root.read_only_validation(),shared_root._db(root) as db:
         old=db.execute('SELECT status,evidence FROM cycles WHERE cycle_id=?',(cycle_id,)).fetchone()
         manifest=db.execute('SELECT manifest FROM learning_jobs WHERE job_id=?',(cycle_id,)).fetchone()
         train_rows,validation=training_and_validation(db,Path(profile['projectRoot']),grant)
@@ -178,7 +180,7 @@ def validate_candidate(root,policy,cycle_id,*,expected=None,manual=False):
         train=None
     else:
         train = LearningQueue(root).rows(job, train_rows)
-        with read_only_validation(), _db(root) as db:
+        with shared_root.read_only_validation(), shared_root._db(root) as db:
             validation = comparison_holdout(db, root, profile['projectRoot'], stage, validation, reference=current)
     if not decided and (stage['artifactPath']!=str(artifact) or _hash(artifact)!=stage['artifactSha256']
             or not stage['sourceActiveAtStage'] or stage['authorizationSha256']!=stage_authorization(proposal_sha256(grant),stage)
@@ -284,14 +286,14 @@ def _check_receipts(root,row):
             {'schema':identity.SCHEMA,'receipt_sha256':digest(row['new_receipt'])}):raise ValueError('apply_inference_evidence_changed')
 
 def _finish_cycle(root,cycle_id):
-    from .shared import _db
-    with _db(root) as db:db.execute("UPDATE cycles SET status='applied' WHERE cycle_id=? AND status='staged_evaluated'",(cycle_id,))
+    from . import shared_root
+    with shared_root._db(root) as db:db.execute("UPDATE cycles SET status='applied' WHERE cycle_id=? AND status='staged_evaluated'",(cycle_id,))
 
 def apply_candidate(root,policy,cycle_id,*,transport=None,fault=lambda _:None,manual=False):
-    root=resident._private_state(Path(root));transport=transport or service_transport(root,policy)
+    root=private_state(Path(root));transport=transport or service_transport(root,policy)
     if any(p.is_symlink() for p in (root,root/'cycles',*root.parents)):
         return {'status':'apply_blocked','reason':'apply_unsafe_path','cycle_id':cycle_id}
-    resident._private_state(root/'cycles')
+    private_state(root/'cycles')
     fd=_lock(root/'candidate-apply.lock');pointer_fd=None;row=None
     try:
         try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)

@@ -22,11 +22,11 @@ def _source(value):
 
 
 def selection(project, *, host=None):
-    from .selector_heal import running_adapter
+    from . import bundle_adapter
     from .project_scope import _path
     home = Path.home().resolve()
     if host is None:
-        adapter = running_adapter()
+        adapter = bundle_adapter.running_adapter()
         try:
             first = adapter.relative_to(home).parts[0]
         except (ValueError, IndexError) as exc:

@@ -1,6 +1,6 @@
 """Rotating retention of closed cases in a default-teacher namespace.
 
-The shared ``cases`` table stops capture at ``shared.CASE_LIMIT`` rows. Above
+The shared ``cases`` table stops capture at ``shared_queue.CASE_LIMIT`` rows. Above
 ``ROTATE_LIMIT`` rows a worker pass deletes this project's oldest closed
 cases until the table is back at the limit. The plan is read without a
 transaction, so a hook's capture is never kept waiting behind it; only the
@@ -176,7 +176,7 @@ def rotate(root, project, grant, *, limit=None) -> dict:
     row changed under the delete; the transaction then rolls back and no row
     is gone.
     """
-    from .shared import DATABASE_NAME, _db, _project_key
+    from .shared_root import DATABASE_NAME, _db, _project_key
     root, project = Path(root), Path(project).resolve(strict=True)
     limit = ROTATE_LIMIT if limit is None else limit
     if not prequential.default_teacher_grant(grant):

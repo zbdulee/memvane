@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import shutil
 
-from memvane.learning.context_learning import shared, teacher_state
+from memvane.learning.context_learning import shared_root, teacher_state
 from memvane.learning.tests.fake_teacher_cli_121 import TeacherFixture
 from memvane.learning.tests.integration.test_teacher_parked_122 import ParkMixin
 from memvane.learning.tests.statemachine.test_m04_cycle import CycleFixture, ProcessEnded
@@ -41,8 +41,8 @@ REENTRIES = 3
 
 class Wiped:
     def wipe(self):
-        for name in (shared.DATABASE_NAME, shared.DATABASE_NAME + '-wal',
-                     shared.DATABASE_NAME + '-shm', teacher_state.STATE_NAME):
+        for name in (shared_root.DATABASE_NAME, shared_root.DATABASE_NAME + '-wal',
+                     shared_root.DATABASE_NAME + '-shm', teacher_state.STATE_NAME):
             path = self.root / name
             if path.exists():
                 path.unlink()
@@ -159,7 +159,7 @@ TRAINING_WRITES = 10
 
 class TrainingCrashPoints(CycleFixture):
     def fresh(self):
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             for table in ('cycles', 'learning_jobs', 'learning_consumption', 'learning_evaluations'):
                 if db.execute('SELECT 1 FROM sqlite_master WHERE name=?', (table,)).fetchone():
                     db.execute('DELETE FROM %s' % table)

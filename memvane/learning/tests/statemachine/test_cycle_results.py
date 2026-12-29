@@ -55,7 +55,7 @@ def statuses(name, start=None):
 class CycleResults(unittest.TestCase):
     def found(self):
         return (statuses('automatic_staging.py') | statuses('candidate_apply.py')
-                | statuses('shared_run.py', 'def run_training_pending') | statuses('shared.py', 'def _profile_apply')
+                | statuses('shared_run.py', 'def run_training_pending') | statuses('shared_run.py', 'def _profile_apply')
                 | statuses('global_selector_handoff.py', 'def handoff_from_project')
                 | statuses('project_worker.py')) - NOT_RESULTS
 

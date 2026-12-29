@@ -93,14 +93,12 @@ class GuardCapability(FixtureCase):
         def spawn(*args, **kwargs):
             self.m.capability(policy)
             return child
-        shared = types.ModuleType('context_learning.shared')
-        shared.resource_report = lambda *_args, **_kwargs: row
         args = types.SimpleNamespace(command=command, kind='test', max_seconds=30,
                                      sample_seconds=2, calibration_envelope=str(self.path))
         for name in ('execution_hold', 'system_sample', 'processes', 'OwnedTree'):
             self.assertTrue(hasattr(guard, name), name)
-        with patch.dict(sys.modules, {'context_learning.bounded_calibration': self.m,
-                                      'context_learning.shared': shared}), \
+        with patch.dict(sys.modules, {'context_learning.bounded_calibration': None}), \
+                patch('memvane.runtime.api.resource_report', return_value=row), \
                 patch.object(self.m, 'claim_root', return_value=runtime), \
                 patch.dict(vars(guard), {'execution_hold': lambda: False,
                                          'system_sample': lambda: system,

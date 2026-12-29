@@ -12,7 +12,7 @@ from unittest import mock
 from tests.support.case import FixtureCase
 from memvane.learning import default_enrollment
 from memvane.learning.context_learning import adapter, dataset, inference_service
-from memvane.learning.context_learning import learning_profile, project_scope, selector_heal, shared
+from memvane.learning.context_learning import learning_profile, project_scope, selector_heal, shared_root
 
 
 class SettingsProfile(FixtureCase):
@@ -154,10 +154,10 @@ class SettingsProfile(FixtureCase):
                              else project_scope.DEFAULT_TEACHER_OPERATIONS)
             self.assertEqual((root / 'project-teacher-consent.json').is_file(), not teacher_off)
             self.assertEqual(profile['choice'], 'local-auto-apply')
-            self.assertTrue(project_scope.require(root, shared._policy(root), 'local_train'))
+            self.assertTrue(project_scope.require(root, shared_root._policy(root), 'local_train'))
             grant_path.chmod(0o644)
             with self.assertRaisesRegex(ValueError, 'unsafe|private'):
-                project_scope.require(root, shared._policy(root), 'local_train')
+                project_scope.require(root, shared_root._policy(root), 'local_train')
             grant_path.chmod(0o600)
         self.assertEqual(events, ['warm', 'profile'])
         return root

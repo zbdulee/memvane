@@ -24,21 +24,7 @@ from unittest import mock
 
 from memvane.learning import api as learning_api, default_enrollment, default_teacher_enable as enable
 from memvane.learning.context_learning import global_selector_handoff as selector_handoff
-from memvane.learning.context_learning import (
-    edit_git_migration,
-    general_teacher,
-    global_selector,
-    global_selector_apply as global_apply,
-    global_selector_rules as rules,
-    global_selector_wake as wake,
-    inference_identity,
-    inference_service,
-    learning_profile,
-    live_select,
-    selection_read,
-    shared,
-    teacher_state,
-)
+from memvane.learning.context_learning import edit_git_migration, general_teacher, global_selector, global_selector_apply as global_apply, global_selector_rules as rules, global_selector_wake as wake, inference_identity, inference_service, learning_profile, live_select, selection_read, shared_root, teacher_state, shared
 from memvane.learning.context_learning.local_cycle import _atomic_json
 from memvane.learning.tests.old_bundle_121 import EnabledInstall, ROOT, edit_payload
 from memvane.runtime import api as runtime_api
@@ -147,7 +133,7 @@ class _TwoProjectGlobalFixture(EnabledInstall):
         for target, name, value in (
                 (general_teacher, 'process_pending_default',
                  lambda root, project, policy, **k: real_teacher(root, project, policy, environ=self.environ, **k)),
-                (shared, 'resource_report', report),
+                (runtime_api, 'resource_report', report),
                 (general_teacher, 'resource_report', report)):
             self.patches.enter_context(mock.patch.object(target, name, value))
 
@@ -294,7 +280,7 @@ class GlobalSelectorIntegrationTests(_TwoProjectGlobalFixture):
         self.assertEqual(worker_a['teacher']['outcomes'], ['gold'])
         self.assertEqual(worker_a['cycle']['status'], 'global_selector_scheduled')
         # Per-project policy keeps batchMin >= 2 for 1.x coexistence.
-        self.assertGreaterEqual(shared._policy(self.root)['batchMin'], 2)
+        self.assertGreaterEqual(shared_root._policy(self.root)['batchMin'], 2)
 
         # 2) WakeQueue accepts 3-hour delay (10800s) and rejects above ceiling.
         queue = runtime_api.wake_queue()
@@ -534,7 +520,7 @@ class GlobalSelectorIntegrationTests(_TwoProjectGlobalFixture):
         # 3) Source revocation via tombstone in Project A's private learning.sqlite3 blocks pre-switch!
         self.capture_a()
         self.run_project(self.project)
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             latest_rid = db.execute("SELECT request_id FROM cases ORDER BY captured_at DESC LIMIT 1").fetchone()[0]
         from memvane.learning.context_learning.seam import _private_state
         priv = _private_state(cfg_a, self.project, create=False)

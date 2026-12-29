@@ -7,7 +7,7 @@ state is read back from ``teacher-host-state.json`` the way a pass reads it.
 """
 from __future__ import annotations
 
-from memvane.learning.context_learning import shared, teacher_state
+from memvane.learning.context_learning import shared_root, teacher_state
 from memvane.learning.context_learning.state_model import M15
 from memvane.learning.tests.fake_teacher_cli_121 import TeacherFixture
 
@@ -50,7 +50,7 @@ class TeacherHostTable(TeacherFixture):
 
     def one_pass(self, scenario=None, *, cli=True):
         # One case per pass: a case an earlier pass left queued would be called too.
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             db.execute("DELETE FROM cases WHERE status='queued'")
         self.serial += 1
         self.add('case-%d' % self.serial)

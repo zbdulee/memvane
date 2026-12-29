@@ -1,4 +1,5 @@
 """Installed 0644 manifests and recovery of intents emitted by shipped 1.0.16."""
+from memvane.runtime import api as runtime_api
 from contextlib import contextmanager, nullcontext, redirect_stdout, redirect_stderr
 import io
 import json
@@ -11,7 +12,7 @@ import types
 from unittest import mock
 
 from memvane.learning import default_renewal as renewal, project_learning_recovery as recovery
-from memvane.learning.context_learning import dataset, learning_profile, project_scope, shared
+from memvane.learning.context_learning import dataset, learning_profile, project_scope, shared_root, shared_run
 from memvane.learning.tests.renewal_fixture import RenewalFixture
 
 
@@ -46,8 +47,8 @@ class ManifestCases:
     def run_project_entry(self, expected_code=0):
         entry=Path(__file__).resolve().parents[4]/'entry/run.py'
         out,err=io.StringIO(),io.StringIO()
-        with mock.patch.object(shared,'resource_report',return_value={'ready':True}), \
-                mock.patch.object(shared,'run_training_pending',return_value={'status':'no_synthetic_cases'}), \
+        with mock.patch.object(runtime_api,'resource_report',return_value={'ready':True}), \
+                mock.patch.object(shared_run,'run_training_pending',return_value={'status':'no_synthetic_cases'}), \
                 mock.patch.object(sys,'argv',[str(entry),'learning-shared','run-project',str(self.project)]), \
                 redirect_stdout(out),redirect_stderr(err):
             with self.assertRaises(SystemExit) as ended:runpy.run_path(str(entry),run_name='__main__')
@@ -57,7 +58,7 @@ class ManifestCases:
     def assert_admitted(self):
         self.assertFalse((self.root/learning_profile.RENEWAL).exists())
         self.assertEqual(stat.S_IMODE(self.manifest().stat().st_mode),0o644)
-        self.assertTrue(learning_profile.require(self.root,shared._policy(self.root),'local_train'))
+        self.assertTrue(learning_profile.require(self.root,shared_root._policy(self.root),'local_train'))
         result=self.run_project_entry()
         self.assertEqual(result['teacher'],{'status':'disabled_local_only'})
         self.assertEqual(result['cycle']['status'],'no_synthetic_cases')

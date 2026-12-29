@@ -7,7 +7,7 @@ import sys
 from unittest import mock
 
 from memvane.learning.context_learning import default_teacher, general_gold_ledger as ledger
-from memvane.learning.context_learning import general_teacher, shared, teacher_hosts
+from memvane.learning.context_learning import general_teacher, shared as released_shared, teacher_hosts
 from memvane.learning.tests.integration.test_teacher_parked_122 import Parked
 
 
@@ -22,9 +22,9 @@ def main(state):
             (state / 'events.jsonl').replace(state / 'events.jsonl.1')
             fixture.run_pass()
             fixture.add('not-dispatched')
-            with shared._db(fixture.root) as db:
+            with released_shared._db(fixture.root) as db:
                 for _ in range(ledger.RETRY_LIMIT - 1):
-                    ledger.add_retry(db, shared._project_key(fixture.project), 'not-dispatched')
+                    ledger.add_retry(db, released_shared._project_key(fixture.project), 'not-dispatched')
             with mock.patch.object(teacher_hosts, 'invoke',
                                    side_effect=teacher_hosts.CallFailure('pre_send', 'local_spawn_failed')):
                 fixture.run_pass()

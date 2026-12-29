@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from unittest import mock
 
-from memvane.learning.context_learning import automatic_cohort, candidate_apply, prequential, project_scope, shared
+from memvane.learning.context_learning import automatic_cohort, candidate_apply, prequential, project_scope, shared_root
 from memvane.learning.context_learning.contracts import digest, request
 from memvane.learning.context_learning.store import canonical
 from memvane.learning.tests.fake_teacher_cli_121 import BODY, TeacherFixture, edit_sample, sampling
@@ -81,14 +81,14 @@ class Cases(TeacherFixture):
         self.add(rid, sample=sample, bodies=bodies, status='gold', captured_at=at)
         value = {'selected_ids': [] if empty else [sample['candidates'][0]['candidate_id']],
                  'input_sha256': digest(canonical(sample))}
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             db.execute('UPDATE cases SET gold=? WHERE request_id=?', (canonical(value), rid))
 
     def test_l2_overlapping_cases_all_admitted_without_cohort_rows(self):
         for index in range(30):
             sample, bodies = edit_sample(f'pre-{index:02d}', count=15, selected=3)
             self.add(f'pre-{index:02d}', sample=sample, bodies=bodies, captured_at=100 + index)
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             queued = automatic_cohort.admitted(db, self.project, self.grant, statuses=('queued',))
             tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         self.assertEqual(len(queued), 30)
@@ -102,7 +102,7 @@ class Cases(TeacherFixture):
         self.gold('early', 103.5)
         for index in range(4):
             self.gold(f'late{index}', 200 + index, empty=index % 2 == 0)
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             rows = prequential.training_rows(db, self.project, self.grant)
         members = [{'request_id': r[1], 'input_sha256': r[2]} for r in rows if r[1].startswith('j')]
         job = {'id': 'cohort-' + '0' * 20, 'members': members}
@@ -111,7 +111,7 @@ class Cases(TeacherFixture):
         self.assertEqual([r[1] for r in evaluation], ['late0', 'late1', 'late2', 'late3'])
         self.assertEqual(len(rows), 11)
         self.assertEqual(prequential.split(rows, None), [])
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             train, validation = automatic_cohort.training_and_validation(db, self.project, self.grant, job)
             self.assertEqual(len(train), 11)
             self.assertEqual([r[1] for r in validation], [r[1] for r in evaluation])
@@ -125,7 +125,7 @@ class Cases(TeacherFixture):
                          request_id='explicit-1', sampling=sampling(['wiki/card0.md'], []))
         self.add('explicit-1', sample=sample, bodies={'wiki/card0.md': BODY}, captured_at=10 ** 10)
         grant = dict(self.grant, operations=list(project_scope.OPERATIONS))
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             admitted = automatic_cohort.admitted(db, self.project, grant, statuses=('queued',))
             count = db.execute('SELECT COUNT(*) FROM project_cohort_assignments').fetchone()[0]
         self.assertEqual([r[1] for _, r in admitted], ['explicit-1'])
@@ -160,12 +160,12 @@ class Annotation(TeacherFixture):
         self.assertEqual((one['selection'], one['checkpoint'], one['exact']), ('selector', 'cohort-one', True))
         self.assertEqual((two['selection'], two['checkpoint']), ('default_rank', 'base'))
         self.assertEqual((three['selection'], three['checkpoint']), ('unknown', 'cohort-one'))
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             kept = dict(db.execute('SELECT request_id,selection FROM prequential_selection'))
         self.assertEqual(kept, {'sel-1': 'selector', 'sel-2': 'default_rank'})
 
     def cases_sample(self, rid):
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             return json.loads(db.execute('SELECT sample FROM cases WHERE request_id=?', (rid,)).fetchone()[0])
 
     def test_a_pass_keeps_the_selection_before_gold_and_reads_the_log_once(self):
@@ -194,7 +194,7 @@ class Annotation(TeacherFixture):
             calls = reads.call_count
             self.assertEqual(prequential.prerecord_selections(self.root, self.project, grant), 0)
             self.assertEqual(reads.call_count, calls)
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             kept = dict(db.execute('SELECT request_id,selection FROM prequential_selection'))
         self.assertEqual(kept, {'pre-1': 'selector', 'pre-2': 'default_rank'})
 

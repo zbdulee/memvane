@@ -17,7 +17,7 @@ from memvane.learning.context_learning.runtime_setup import attest_runtime, choo
 from memvane.learning.context_learning.adapter import prepare_base_artifact
 from memvane.learning.tests.support import REPO
 from memvane.kernel.resource_deferred import ResourceDeferred
-from memvane.learning.context_learning.shared import resource_report
+from memvane.runtime.api import resource_report
 from memvane.runtime.api import admission_policy, coordinator as Coordinator
 
 # The product shared-policy resource values (``project_learning_setup``).

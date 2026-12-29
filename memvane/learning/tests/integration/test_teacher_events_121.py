@@ -136,11 +136,11 @@ class TeacherEvents(TeacherFixture):
         self.assertNotIn('WARNING teacher tool calls', out)
 
     def test_e4_status_shows_resolved_models_not_the_policy_model(self):
-        from memvane.learning.context_learning import shared
+        from memvane.learning.context_learning import shared_queue
         self.add('c1', host='claude')
         self.run_pass()
         self.assertEqual(self.policy['goldModel'], 'gpt-6-luna')
-        self.assertNotIn('gpt-6-luna', json.dumps(shared.status(self.root)))
+        self.assertNotIn('gpt-6-luna', json.dumps(shared_queue.status(self.root)))
         out = self.summary()
         self.assertIn('teacher models: claude claude-haiku-5-5 1', out)
         self.assertNotIn('gpt-6-luna', out)

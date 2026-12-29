@@ -428,6 +428,7 @@ test('the product guard reports strict rules separately and filters them by rule
   t.after(() => rmSync(root, {recursive: true, force: true}));
   const files = {
     'memvane/__init__.py': '',
+    'pinned-entry.py': '',
     'memvane/alpha/README.md': '# alpha\n',
     'memvane/alpha/types.py': '',
     'memvane/alpha/api.py': '_secret = 1\n',
@@ -466,7 +467,7 @@ test('the product guard reports strict rules separately and filters them by rule
       'memvane/gamma/api.py': {context: 'gamma', layer: 'entry'},
       'memvane/gamma/worker.py': {context: 'gamma', layer: 'application'},
     },
-    pinned_paths: [],
+    pinned_paths: ['pinned-entry.py'],
   }));
   const absentBaseline = join(root, 'no-baseline.json');
   const run = (...args) => {
@@ -491,6 +492,10 @@ test('the product guard reports strict rules separately and filters them by rule
   const clean = run('--rules', 'G9', '--domain', 'gamma', '--strict');
   assert.equal(clean.status, 0);
   assert.equal(clean.report.strict_counts.G9, 0);
+  rmSync(join(root, 'pinned-entry.py'));
+  const missing = run('--rules', 'G1', '--strict');
+  assert.equal(missing.status, 1);
+  assert.deepEqual(missing.report.issues.G1, ['pinned_path:pinned-entry.py']);
 });
 
 function scanTests(t, files, exceptions) {

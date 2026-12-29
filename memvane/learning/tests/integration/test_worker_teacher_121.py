@@ -7,16 +7,14 @@ cycles, candidate application and the namespace files are real.
 """
 from __future__ import annotations
 
+from memvane.runtime import api as runtime_api
 import json
 import os
 import time
 from unittest import mock
 
 from memvane.learning import default_enrollment
-from memvane.learning.context_learning import (automatic_staging, candidate_apply, general_teacher,
-                                               inference_identity, learning_profile, prequential,
-                                               project_scope, project_worker, prompt_retirement,
-                                               runtime_authorization, shared)
+from memvane.learning.context_learning import automatic_staging, candidate_apply, general_teacher, inference_identity, learning_profile, prequential, project_scope, project_worker, prompt_retirement, runtime_authorization, shared_root, local_cycle, shared_cases, shared_run
 from memvane.learning.context_learning.contracts import digest
 from memvane.learning.context_learning.store import canonical
 from memvane.learning.tests.fake_teacher_cli_121 import TeacherFixture, edit_sample, prompt_sample
@@ -66,13 +64,13 @@ class WorkerFixture(TeacherFixture):
         self.base.chmod(0o600)
         model = self.root / 'model'
         model.mkdir(mode=0o700)
-        self.shared_policy = {'schema': shared.SCHEMA, 'enabled': True, '_runtime_authorization_v2': True,
+        self.shared_policy = {'schema': shared_root.SCHEMA, 'enabled': True, '_runtime_authorization_v2': True,
                               'modelInputView': VIEW, 'trainerArgv': ['/fake/python', '/fake/adapter', str(model)],
                               'baseArtifact': str(self.base), 'batchMin': 5, 'batchMax': 128,
                               'targetExact': .95, 'safetySeconds': 60, 'maxRssMib': 4096,
                               'goldModel': 'gpt-6-luna', 'maxGoldCalls': 20}
         pointer = {'schema_version': 1, 'artifact_path': str(self.base),
-                   'artifact_sha256': shared._hash(self.base), 'cycle_id': 'base', 'model_input_view': VIEW}
+                   'artifact_sha256': local_cycle._hash(self.base), 'cycle_id': 'base', 'model_input_view': VIEW}
         self.write_json(self.root / 'active-checkpoint.json', pointer)
         receipt = {'schema': inference_identity.SCHEMA, 'view': VIEW,
                    'verified': {'base_model_sha256': 'a' * 64},
@@ -95,23 +93,23 @@ class WorkerFixture(TeacherFixture):
         self.real_teacher = lambda root, project, policy, **k: real_default(
             root, project, policy, environ=self.environ, **k)
         self.teacher = mock.Mock(side_effect=self.real_teacher)
-        self.training = mock.Mock(side_effect=shared.run_training_pending)
+        self.training = mock.Mock(side_effect=shared_run.run_training_pending)
         self.weekly = mock.Mock(side_effect=AssertionError('weekly quota read by a default teacher'))
         real_remaining = general_teacher.read_weekly_remaining
         self.remaining = mock.Mock(side_effect=real_remaining)
         from memvane.learning.context_learning import global_selector
         patches = (
             (global_selector, 'delegates_training', mock.Mock(return_value=False)),
-            (shared, '_policy', mock.Mock(side_effect=lambda root, **k: self.shared_policy)),
-            (shared, '_safe_root', mock.Mock(return_value=self.root)),
-            (shared, '_case_active', mock.Mock(return_value=True)),
-            (shared, 'resource_report', mock.Mock(side_effect=lambda *a, **k:
+            (shared_root, '_policy', mock.Mock(side_effect=lambda root, **k: self.shared_policy)),
+            (shared_root, '_safe_root', mock.Mock(return_value=self.root)),
+            (shared_cases, '_case_active', mock.Mock(return_value=True)),
+            (runtime_api, 'resource_report', mock.Mock(side_effect=lambda *a, **k:
                                                   dict(ready, observed_at_mono=time.monotonic()))),
             # The teacher reads its own binding of resource_report: without this the
             # pre-send check samples the machine the test runs on.
             (general_teacher, 'resource_report', mock.Mock(side_effect=lambda *a, **k:
                 dict(ready, observed_at_mono=time.monotonic()))),
-            (shared, 'run_training_pending', self.training),
+            (shared_run, 'run_training_pending', self.training),
             (project_scope, 'require', mock.Mock(side_effect=grant)),
             (project_scope, 'present', mock.Mock(return_value=True)),
             (runtime_authorization, 'require_operation', mock.Mock(side_effect=grant)),
@@ -151,9 +149,9 @@ class WorkerFixture(TeacherFixture):
         selected = [] if empty else [sample['candidates'][0]['candidate_id']]
         self.add(rid, sample=sample, bodies=bodies, status='gold')
         value = {'selected_ids': selected, 'input_sha256': digest(canonical(sample)), 'review': 'single_pass'}
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             db.execute('UPDATE cases SET gold=? WHERE request_id=?', (canonical(value), rid))
-        self.gold_ids[shared._project_key(self.project)[:12] + ':' + rid] = selected
+        self.gold_ids[shared_root._project_key(self.project)[:12] + ':' + rid] = selected
         return sample
 
     def golds(self, prefix, count, *, empty=0):
@@ -164,7 +162,7 @@ class WorkerFixture(TeacherFixture):
         return project_worker.run(self.root, self.project, self.cfg)
 
     def jobs(self):
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             return [json.loads(row[0]) for row in db.execute('SELECT manifest FROM learning_jobs ORDER BY rowid')]
 
     def promotions(self):
@@ -222,7 +220,7 @@ class WorkerFlow(WorkerFixture):
                 result = self.worker()
                 self.assertEqual(result['teacher']['hosts'].get(host), reason)
                 self.assertEqual(self.training.call_count, 1)
-                with shared._db(self.root) as db:
+                with shared_root._db(self.root) as db:
                     db.execute("DELETE FROM cases")
                 self.scenario('codex', {})
                 self.catalog()
@@ -313,7 +311,7 @@ class WorkerFlow(WorkerFixture):
         self.add('late-1', host='claude')
         self.selections = {'late-1': 'selector'}
         self.assertEqual(self.run_with('teacher_off')['teacher']['status'], 'teacher_off')
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             kept = list(db.execute('SELECT request_id,selection FROM prequential_selection'))
         self.assertEqual(kept, [('late-1', 'selector')])
         self.selections = {}  # The log window no longer holds the capture's row.
@@ -370,7 +368,7 @@ class Learning(WorkerFixture):
         result = self.worker()
         self.assertEqual(result['cycle'], {'status': 'waiting_fresh_train', 'train': 5, 'required': 100})
         self.assertEqual((self.jobs(), self.trained), ([], []))
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='project_cohort_assignments'")
                              .fetchone())
 
@@ -385,7 +383,7 @@ class Learning(WorkerFixture):
         return self.jobs()[-1]
 
     def evaluation(self, job):
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             rows = prequential.training_rows(db, self.project, self.grant)
         return [row[1] for row in prequential.split(rows, job)]
 

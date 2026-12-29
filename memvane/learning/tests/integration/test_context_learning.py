@@ -22,7 +22,7 @@ def _shared_enqueue_failure(base):
  class Unprintable(ValueError):
   def __str__(self):raise RuntimeError('diagnostic formatting failed')
  for error,reason in [(ResourceDeferred('preparation_budget'),'preparation_budget'),(ValueError('synthetic body /private/path TOKEN=secret'),'enqueue_unavailable'),(Unprintable('private message'),'enqueue_unavailable'),(ValueError('project_scope_installation_changed'),'project_scope_installation_changed')]:
-  with patch('memvane.learning.context_learning.corpus.snapshot',return_value=None),patch('memvane.learning.context_learning.shared.enqueue',side_effect=error),patch('memvane.learning.context_learning.shared.launch') as launch:
+  with patch('memvane.learning.context_learning.corpus.snapshot',return_value=None),patch('memvane.learning.context_learning.shared_queue.enqueue',side_effect=error),patch('memvane.learning.context_learning.shared_run.launch') as launch:
    assert observe({'prompt':'synthetic question'},config,project,[{'file':'sample/guide.md'}])=='stored'
    launch.assert_not_called()
   status=json.loads((state/'shared-last-status.json').read_text())
@@ -31,7 +31,7 @@ def _shared_enqueue_failure(base):
   assert status['stage']=='enqueue' and status['errorType']==type(error).__name__
   assert 'TOKEN' not in json.dumps(status) and '/private/path' not in json.dumps(status)
  for error,reason in [(ResourceDeferred('learning_compute_busy'),'learning_compute_busy'),(ValueError('private message'),'launch_unavailable')]:
-  with patch('memvane.learning.context_learning.corpus.snapshot',return_value=None),patch('memvane.learning.context_learning.shared.enqueue',return_value='queued'),patch('memvane.learning.context_learning.shared.launch',side_effect=error) as launch:
+  with patch('memvane.learning.context_learning.corpus.snapshot',return_value=None),patch('memvane.learning.context_learning.shared_queue.enqueue',return_value='queued'),patch('memvane.learning.context_learning.shared_run.launch',side_effect=error) as launch:
    assert observe({'prompt':'synthetic question'},config,project,[{'file':'sample/guide.md'}])=='stored'
    launch.assert_called_once()
   status=json.loads((state/'shared-last-status.json').read_text())

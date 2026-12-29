@@ -1,8 +1,4 @@
-"""Case admission, training provenance and holdout selection of the shared queue.
-
-``shared`` re-exports every name here and keeps the patch seams: a body reads
-each name it shares with ``shared`` through that module when it runs.
-"""
+"""Case admission, training provenance, holdout selection and candidate scoring."""
 from __future__ import annotations
 
 import hashlib
@@ -12,10 +8,13 @@ import time
 from contextlib import ExitStack
 from pathlib import Path
 
+from . import contracts, dataset, safe_source, shared_root, store
+
+
 
 def _case_config(root, project, strict):
-    return (_shared._current_config(root, project, strict=True) if strict else
-            _shared._current_config(root, project))
+    return (shared_root._current_config(root, project, strict=True) if strict else
+            shared_root._current_config(root, project))
 
 
 def _case_active(root, row, *, cfg=None, private_db=None, source_cache=None,
@@ -47,13 +46,13 @@ def _case_active(root, row, *, cfg=None, private_db=None, source_cache=None,
             if db_path.is_symlink() or not db_path.is_file():
                 return False
             with read_database(db_path) as db:
-                return _shared._case_active(root, row, cfg=cfg, private_db=db,
+                return _case_active(root, row, cfg=cfg, private_db=db,
                                     source_cache=source_cache, deadline=deadline,
                                     ticket_validated=True, strict=strict)
         if private_db.execute("SELECT 1 FROM tombstones WHERE request_id=?", (rid,)).fetchone():
             return False
         local = private_db.execute("SELECT body FROM samples WHERE request_id=?", (rid,)).fetchone()
-        if local is None or _shared.digest(local[0]) != _shared.digest(sample_json):
+        if local is None or contracts.digest(local[0]) != contracts.digest(sample_json):
             return False
         if sample.get('schema_version') == 5 and sample.get('context_origin') == 'tool_edit':
             # Decision 12: the teacher judges an edit case from its immutable
@@ -78,7 +77,7 @@ def _candidate_sources_active(project, sample, cfg, source_cache, deadline):
         if source_cache is not None and cache_key in source_cache:
             good = source_cache[cache_key]
         else:
-            content = _shared.snapshot_beneath(project, source_path, deadline=deadline)
+            content = safe_source.snapshot_beneath(project, source_path, deadline=deadline)
             good = hashlib.sha256(content).hexdigest() == candidate["revision_sha256"]
             if source_cache is not None:
                 source_cache[cache_key] = good
@@ -89,7 +88,7 @@ def _candidate_sources_active(project, sample, cfg, source_cache, deadline):
 
 def _family_keys(project_key, sample, bodies):
     prompt = " ".join(sample["prompt"]["text"].casefold().split())
-    keys = {"question:" + _shared.digest(prompt)}
+    keys = {"question:" + contracts.digest(prompt)}
     # A recurring background card may share a provisional split. The full
     # captured pool must pass the independent validation screen later.
     focused = set(sample["sampling"]["baseline_selected_ids"])
@@ -97,9 +96,9 @@ def _family_keys(project_key, sample, bodies):
         cid = candidate["candidate_id"]
         if cid not in focused:
             continue
-        keys.add("document:" + _shared.digest(_shared.canonical([project_key, cid])))
+        keys.add("document:" + contracts.digest(store.canonical([project_key, cid])))
         keys.add("revision:" + candidate["revision_sha256"])
-        keys.add("body:" + _shared.digest(bodies[cid]))
+        keys.add("body:" + contracts.digest(bodies[cid]))
     return sorted(keys)
 
 
@@ -118,22 +117,22 @@ def _gold_fact_keys(row):
     for candidate in sample["candidates"]:
         cid = candidate["candidate_id"]
         if cid in selected:
-            keys.update(("document:" + _shared.digest(_shared.canonical([project_key, cid])),
+            keys.update(("document:" + contracts.digest(store.canonical([project_key, cid])),
                          "revision:" + candidate["revision_sha256"],
-                         "body:" + _shared.digest(bodies[cid])))
+                         "body:" + contracts.digest(bodies[cid])))
     return keys
 
 
 def _evaluation_keys(row):
     sample = json.loads(row[3])
     prompt = " ".join(sample["prompt"]["text"].casefold().split())
-    return {"question:" + _shared.digest(prompt)} | _shared._gold_fact_keys(
+    return {"question:" + contracts.digest(prompt)} | _gold_fact_keys(
         (row[0], row[3], row[4], row[5]))
 
 
 def _query_family_keys(row):
     """Families whose gold labels must stay on one side of validation."""
-    keys = _shared._evaluation_keys(row)
+    keys = _evaluation_keys(row)
     if len(row) > 9:
         keys.update(key for key in json.loads(row[9])
                     if key.startswith(("episode:", "target:")))
@@ -143,12 +142,12 @@ def _query_family_keys(row):
 def _candidate_exposure_keys(row):
     """Preserve every seen candidate for the separate corpus-disjoint metric."""
     sample, bodies = json.loads(row[3]), json.loads(row[4])
-    keys = _shared._evaluation_keys(row)
+    keys = _evaluation_keys(row)
     for candidate in sample["candidates"]:
         cid = candidate["candidate_id"]
-        keys.update(("document:" + _shared.digest(_shared.canonical([row[0], cid])),
+        keys.update(("document:" + contracts.digest(store.canonical([row[0], cid])),
                      "revision:" + candidate["revision_sha256"],
-                     "body:" + _shared.digest(bodies[cid])))
+                     "body:" + contracts.digest(bodies[cid])))
     return keys
 
 
@@ -163,9 +162,9 @@ def _case_reference(row):
 
 def _training_provenance(rows, previous, *, validation_rows=None):
     inherited = previous.get("trainingProvenance") if previous and previous.get("experimental") else None
-    if previous and previous.get("experimental") and not _shared._valid_training_provenance(previous):
+    if previous and previous.get("experimental") and not _valid_training_provenance(previous):
         raise ValueError("missing_inherited_training_provenance")
-    refs = {_shared.canonical(ref): ref for ref in inherited["caseRefs"]} if inherited else {}
+    refs = {store.canonical(ref): ref for ref in inherited["caseRefs"]} if inherited else {}
     keys = set(inherited["familyKeys"]) if inherited else set()
     selection_keys = set(inherited["selectionFamilyKeys"]) if inherited else set()
     query_keys = set(inherited.get("queryFamilyKeys", inherited["familyKeys"])) if inherited else set()
@@ -173,14 +172,14 @@ def _training_provenance(rows, previous, *, validation_rows=None):
         "selectionQueryFamilyKeys", inherited["selectionFamilyKeys"])) if inherited else set()
     for row in rows:
         if row[6] == "train":
-            ref = _shared._case_reference(row)
-            refs[_shared.canonical(ref)] = ref
-            keys.update(_shared._training_exposure_keys(row))
-            query_keys.update(_shared._query_family_keys(row))
+            ref = _case_reference(row)
+            refs[store.canonical(ref)] = ref
+            keys.update(_training_exposure_keys(row))
+            query_keys.update(_query_family_keys(row))
     for row in (validation_rows if validation_rows is not None else
                 [r for r in rows if r[6] == "holdout"]):
-        selection_keys.update(_shared._selection_exposure_keys(row))
-        selection_query_keys.update(_shared._query_family_keys(row))
+        selection_keys.update(_selection_exposure_keys(row))
+        selection_query_keys.update(_query_family_keys(row))
     if not refs or not keys or len(refs) > 2000:
         raise ValueError("training_provenance_budget")
     return {"schema_version": 3, "caseRefs": [refs[key] for key in sorted(refs)],
@@ -211,11 +210,11 @@ def _valid_training_provenance(pointer):
             or not validation or len(validation) > 2000):
         return False
     try:
-        refs = {_shared.canonical(ref) for ref in value["caseRefs"] if isinstance(ref, dict)
+        refs = {store.canonical(ref) for ref in value["caseRefs"] if isinstance(ref, dict)
                 and set(ref) == {"projectRoot", "requestId", "inputSha256"}}
-        source_refs = {_shared.canonical(ref) for ref in sources if isinstance(ref, dict)
+        source_refs = {store.canonical(ref) for ref in sources if isinstance(ref, dict)
                        and set(ref) == {"projectRoot", "requestId", "inputSha256"}}
-        validation_refs = {_shared.canonical(ref) for ref in validation if isinstance(ref, dict)
+        validation_refs = {store.canonical(ref) for ref in validation if isinstance(ref, dict)
                            and set(ref) == {"projectRoot", "requestId", "inputSha256"}}
         return (len(refs) == len(value["caseRefs"]) and refs <= source_refs
                 and len(validation_refs) == len(validation) and validation_refs <= source_refs
@@ -238,8 +237,8 @@ def _holdout_diagnostic(rows, inherited_keys=()):
     if not train or not holdout:
         return {"reason": "missing_split", "train": len(train),
                 "holdout": len(holdout)}
-    train_keys = set(inherited_keys) | set().union(*(_shared._query_family_keys(r) for r in train))
-    holdout_keys = set().union(*(_shared._query_family_keys(r) for r in holdout))
+    train_keys = set(inherited_keys) | set().union(*(_query_family_keys(r) for r in train))
+    holdout_keys = set().union(*(_query_family_keys(r) for r in holdout))
     overlap = train_keys & holdout_keys
     if overlap:
         return {"reason": "shared_query_family", "train": len(train),
@@ -257,20 +256,20 @@ def _cycle_holdouts(rows, previous):
     if not train or not holdout:
         return [], [], [], {"reason": "missing_split", "train": len(train),
                             "holdout": len(holdout)}
-    training_keys.update(*(_shared._query_family_keys(row) for row in train))
+    training_keys.update(*(_query_family_keys(row) for row in train))
     if previous:
-        pinned = {_shared.canonical(ref) for ref in previous["validationCases"]}
-        reused = [row for row in holdout if _shared.canonical(_shared._case_reference(row)) in pinned]
+        pinned = {store.canonical(ref) for ref in previous["validationCases"]}
+        reused = [row for row in holdout if store.canonical(_case_reference(row)) in pinned]
         if len(reused) != len(pinned):
             return [], [], [], {"reason": "missing_fixed_validation",
                                 "expected": len(pinned), "available": len(reused)}
-        incoming = [row for row in holdout if _shared.canonical(_shared._case_reference(row)) not in pinned]
-        reused_keys = set().union(*(_shared._query_family_keys(row) for row in reused))
+        incoming = [row for row in holdout if store.canonical(_case_reference(row)) not in pinned]
+        reused_keys = set().union(*(_query_family_keys(row) for row in reused))
         if training_keys & reused_keys:
             return [], [], [], {"reason": "shared_query_family", "train": len(train),
                                 "holdout": len(reused),
                                 "overlap_families": len(training_keys & reused_keys)}
-        selection_keys = (set().union(*(_shared._query_family_keys(row) for row in reused)) |
+        selection_keys = (set().union(*(_query_family_keys(row) for row in reused)) |
                           set(previous["trainingProvenance"].get(
                               "selectionQueryFamilyKeys",
                               previous["trainingProvenance"]["selectionFamilyKeys"])))
@@ -280,7 +279,7 @@ def _cycle_holdouts(rows, previous):
         # retain the exclusions in the cycle evidence.
         reused, incoming = [], holdout
         selection_keys = set()
-    fresh, excluded = _shared._screen_observation(incoming, training_keys,
+    fresh, excluded = _screen_observation(incoming, training_keys,
                                          selection_keys=selection_keys)
     required = 2 if previous else 1
     if len(fresh) < required:
@@ -302,7 +301,7 @@ def _screen_observation(rows, training_keys, *, selection_keys=()):
     training_keys = set(training_keys)
     selection_keys = set(selection_keys)
     for row in rows:
-        keys = _shared._query_family_keys(row)
+        keys = _query_family_keys(row)
         if keys & training_keys:
             reason = "training_family_overlap"
         elif keys & selection_keys:
@@ -313,7 +312,7 @@ def _screen_observation(rows, training_keys, *, selection_keys=()):
             accepted.append(row)
             observed_keys.update(keys)
             continue
-        excluded.append({"case_hash": _shared.digest(_shared.canonical(_shared._case_reference(row)))[:16],
+        excluded.append({"case_hash": contracts.digest(store.canonical(_case_reference(row)))[:16],
                          "reason": reason})
     return accepted, excluded
 
@@ -325,7 +324,7 @@ def _candidate_disjoint_metric(folder, baseline_label, trial_label, rows,
     clean = []
     overlap_questions = overlap_families = 0
     for row in rows:
-        keys = _shared._candidate_exposure_keys(row)
+        keys = _candidate_exposure_keys(row)
         overlap = keys & seen
         if overlap:
             overlap_questions += 1
@@ -339,23 +338,23 @@ def _candidate_disjoint_metric(folder, baseline_label, trial_label, rows,
     if not clean:
         report["reason"] = "no_disjoint_candidate_pool"
         return report
-    cases = [_shared._case(row[:6]) for row in clean]
+    cases = [_case(row[:6]) for row in clean]
     ids = {case["request_id"] for case in cases}
     for name, label in (("incumbent", baseline_label), ("candidate", trial_label)):
-        full = _shared.read_private_json(folder / (label + ".json"))
+        full = dataset.read_private_json(folder / (label + ".json"))
         selected = {"predictions": [prediction for prediction in full["predictions"]
                                     if prediction["request_id"] in ids]}
-        report[name] = _shared._score(cases, selected)
+        report[name] = _score(cases, selected)
     return report
 
 
 def _reconcile_cases(root):
-    with _shared._db(root) as db:
+    with shared_root._db(root) as db:
         rows = db.execute("SELECT project_key,request_id,project_root,sample FROM cases WHERE use_state='active' AND status!='awaiting_local'").fetchall()
     expired = [(key, rid) for key, rid, project, sample in rows
-               if not _shared._case_active(root, (project, rid, sample))]
+               if not _case_active(root, (project, rid, sample))]
     if expired:
-        with _shared._db(root) as db:
+        with shared_root._db(root) as db:
             for key, rid in expired:
                 db.execute("UPDATE cases SET use_state='historical',error='consent_or_source_changed' WHERE project_key=? AND request_id=? AND use_state='active'",
                            (key, rid))
@@ -374,16 +373,16 @@ def trial_eligible(root, *, deadline=None, max_seconds=.2):
         # references while remaining far below the 16 MiB private JSON cap.
         if path.stat().st_size > 2 * 1024 * 1024 or time.monotonic() >= deadline:
             return False
-        pointer = _shared.read_private_json(path)
+        pointer = dataset.read_private_json(path)
         sources = pointer.get("sourceCases")
         from .adapter import EXPERIMENT_INPUT_VIEW, EDIT_INPUT_VIEW
         if (pointer.get("schema_version") != 1 or not pointer.get("experimental")
                 or pointer.get("model_input_view") not in (None, EXPERIMENT_INPUT_VIEW,
                                                            EDIT_INPUT_VIEW)
                 or not isinstance(sources, list) or not sources or len(sources) > 2000
-                or not _shared._valid_training_provenance(pointer)):
+                or not _valid_training_provenance(pointer)):
             return False
-        db_path = Path(root) / _shared.DATABASE_NAME
+        db_path = Path(root) / shared_root.DATABASE_NAME
         if db_path.is_symlink() or not db_path.is_file():
             return False
         with ExitStack() as stack:
@@ -398,7 +397,7 @@ def trial_eligible(root, *, deadline=None, max_seconds=.2):
                     return False
                 project = source["projectRoot"]
                 if project not in projects:
-                    cfg = _shared._current_config(root, project)
+                    cfg = shared_root._current_config(root, project)
                     if cfg is None:
                         return False
                     from .seam import _private_state
@@ -411,18 +410,58 @@ def trial_eligible(root, *, deadline=None, max_seconds=.2):
                     projects[project] = cfg
                     private_dbs[project] = stack.enter_context(read_database(local_path))
                 row = db.execute("SELECT input_sha256,sample,use_state,status FROM cases WHERE project_key=? AND request_id=?",
-                                 (_shared._project_key(project), source["requestId"])).fetchone()
+                                 (shared_root._project_key(project), source["requestId"])).fetchone()
                 if (row is None or row[0] != source["inputSha256"] or row[2] != "active"
                         or row[3] != "gold"
-                        or not _shared._case_active(root, (project, source["requestId"], row[1]),
+                        or not _case_active(root, (project, source["requestId"], row[1]),
                                             cfg=projects[project], private_db=private_dbs[project],
                                             source_cache=source_cache, deadline=deadline)):
                     return False
-            return time.monotonic() < deadline and all(_shared._consent(root, p) for p in projects)
+            return time.monotonic() < deadline and all(shared_root._consent(root, p) for p in projects)
     except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
         return False
 
 
-# Bound last: ``shared`` imports this module while it initializes, and a body
-# reads ``_shared`` only when it runs.
-from . import shared as _shared  # noqa: E402
+def _score(cases, predictions):
+    by_id = {p["request_id"]: p for p in predictions["predictions"]}
+    if len(by_id) != len(cases):
+        raise ValueError("incomplete_shared_prediction")
+    per_project = {}
+    total = correct = 0
+    needed=retrieved=irrelevant=empty=empty_correct=0
+    for case in cases:
+        prediction = by_id.pop(case["request_id"])
+        if prediction["input_sha256"] != case["input_sha256"]:
+            raise ValueError("shared_prediction_changed")
+        selected = prediction["selected_ids"]
+        if not isinstance(selected, list) or len(selected) > 3 or not set(selected) <= {c["id"] for c in case["candidates"]}:
+            raise ValueError("invalid_shared_prediction")
+        good = set(selected) == set(case["selected_ids"])
+        gold=set(case['selected_ids']);chosen=set(selected)
+        needed+=len(gold);retrieved+=len(gold&chosen);irrelevant+=len(chosen-gold)
+        if not gold:empty+=1;empty_correct+=int(not chosen)
+        group = per_project.setdefault(case["project_key"], {"questions": 0, "exact": 0})
+        group["questions"] += 1
+        group["exact"] += good
+        total += 1
+        correct += good
+    if by_id:
+        raise ValueError("unexpected_shared_prediction")
+    return {"questions": total, "exact": correct, "exact_rate": correct / total,
+            "projects": per_project,'necessary_recall':retrieved/needed if needed else 1,
+            'irrelevant_injection_rate':irrelevant/total,'none_exact_rate':empty_correct/empty if empty else 1}
+
+
+def _case(row):
+    project_key, rid, input_sha, sample_json, bodies_json, gold_json = row
+    sample, bodies, gold = json.loads(sample_json), json.loads(bodies_json), json.loads(gold_json)
+    if contracts.digest(sample_json) != input_sha or gold["input_sha256"] != input_sha:
+        raise ValueError("shared_case_changed")
+    ids = [c["candidate_id"] for c in sample["candidates"]]
+    if not isinstance(gold["selected_ids"], list) or len(gold["selected_ids"]) > 3 or not set(gold["selected_ids"]) <= set(ids):
+        raise ValueError("invalid_shared_gold")
+    return {"request_id": project_key[:12] + ":" + rid, "input_sha256": input_sha,
+            "prompt": sample["prompt"]["text"],
+            "candidates": [{"id": c["candidate_id"], "input_kind": "full_compact_wiki_body",
+                            "input_text": bodies[c["candidate_id"]]} for c in sample["candidates"]],
+            "selected_ids": gold["selected_ids"], "project_key": project_key}

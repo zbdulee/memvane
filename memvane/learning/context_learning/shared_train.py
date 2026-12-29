@@ -1,29 +1,17 @@
-"""Training cadence, one training cycle, its rollback and the trial observation.
-
-``shared`` re-exports every name here and keeps the patch seams: a body reads
-each name it shares with ``shared`` through that module when it runs.
-"""
+"""Training cadence, one training cycle, its rollback and the trial observation."""
 from __future__ import annotations
 
 import json
 import time
 from pathlib import Path
 
-from .shared_train_rules import (
-    due_threshold as _due_threshold,
-    initial_input_view,
-    resumed_input_view,
-    training_request,
-)
+from memvane.diagnostics.api import telemetry_emit
+from memvane.kernel.atomic_rename import atomic_json as _atomic_json
+from memvane.kernel.resource_deferred import ResourceDeferred
+from memvane.runtime import api as runtime_api
 
-
-def _regression_reason(incumbent, candidate):
-    if candidate["exact"] < incumbent["exact"]:
-        return "aggregate_regression"
-    if any(candidate["projects"].get(key, {}).get("exact", 0) < group["exact"]
-           for key, group in incumbent["projects"].items()):
-        return "project_regression"
-    return None
+from . import contracts, dataset, local_cycle, shared_cases, shared_queue, shared_root, shared_train_rules, store
+from .bundle_adapter import adapter_path
 
 
 def _selection_fence(db, current):
@@ -45,7 +33,7 @@ def _selection_fence(db, current):
         retained = json.loads(row[0])
         pointer = retained['pointer']
         if (retained['prior_pointer'] != current or
-                not _shared._valid_training_provenance(pointer) or
+                not shared_cases._valid_training_provenance(pointer) or
                 retained['metrics']['applied'] is not False):
             raise ValueError('shared_retained_fence_invalid')
         return pointer
@@ -55,7 +43,7 @@ def _selection_fence(db, current):
 
 def _cadence(policy, threshold, incumbent, candidate):
     """Use relative holdout quality as well as the absolute pacing target."""
-    reason = _shared._regression_reason(incumbent, candidate)
+    reason = shared_train_rules._regression_reason(incumbent, candidate)
     if reason is None and candidate["exact_rate"] < policy["targetExact"]:
         reason = "below_target"
     elif reason is None:
@@ -76,7 +64,7 @@ def _fit_candidate(root, policy, trainer, folder, incumbent, report, train, *,
                   "source_version": current["cycle_id"] if current else "base",
                   "destination_version": cycle_id}
     queued_at = time.monotonic()
-    _shared.telemetry_emit(root / "job-telemetry.jsonl", "queued", **train_meta)
+    telemetry_emit(root / "job-telemetry.jsonl", "queued", **train_meta)
     train_resources = None
     train_status = "error"
     started_at = queued_at
@@ -84,26 +72,26 @@ def _fit_candidate(root, policy, trainer, folder, incumbent, report, train, *,
         artifact.unlink(missing_ok=True)
         (folder / "train.json").unlink(missing_ok=True)
         started_at = time.monotonic()
-        _shared.telemetry_emit(root / "job-telemetry.jsonl", "started",
+        telemetry_emit(root / "job-telemetry.jsonl", "started",
                            queue_wait_ms=(started_at - queued_at) * 1000,
                            **train_meta)
-        request = training_request(train, str(artifact), evidence, input_view)
+        request = shared_train_rules.training_request(train, str(artifact), evidence, input_view)
         answer, train_resources = trainer.call("train", request,
                                                folder / "train.json", cwd=folder)
         if answer != {"schema_version": 1, "status": "trained"}:
             raise ValueError("invalid_shared_train_result")
-        with _shared._db(root) as db:
+        with shared_root._db(root) as db:
             db.execute("UPDATE cycles SET status='trained',evidence=? WHERE cycle_id=? AND status IN ('training','failed','deferred')",
-                       (_shared.canonical({"input_sha256": evidence, "artifact_sha256": _shared._hash(artifact),
-                                   "incumbent_sha256": _shared._hash(incumbent),
+                       (store.canonical({"input_sha256": evidence, "artifact_sha256": local_cycle._hash(artifact),
+                                   "incumbent_sha256": local_cycle._hash(incumbent),
                                    "model_input_view": input_view}), cycle_id))
         train_status = "success"
     finally:
         try:
-            after_report = _shared.resource_report(policy, detailed=True)
+            after_report = runtime_api.resource_report(policy, detailed=True)
         except Exception:
             after_report = {}
-        _shared.telemetry_emit(root / "job-telemetry.jsonl", "finished",
+        telemetry_emit(root / "job-telemetry.jsonl", "finished",
                            status=train_status,
                            error_code="train_failed" if train_status == "error" else None,
                            exit_code=getattr(trainer, "last_exit_code", None),
@@ -122,85 +110,85 @@ def train_due(root, policy, *, trainer_factory=None):
         from .automatic_staging import train_due_staged
         try:
             grant = require_operation(root, policy, 'local_train')
-        except _shared.ResourceDeferred as exc:
+        except ResourceDeferred as exc:
             return {'status':'deferred_resource','reason':str(exc)}
         except ValueError:
             return {'status': 'runtime_approval_required'}
         return train_due_staged(root, policy, grant,
                                 trainer_factory=trainer_factory)
-    report = _shared.resource_report(policy, detailed=True)
+    report = runtime_api.resource_report(policy, detailed=True)
     if not report["ready"]:
         from .local_cycle import record_resource_defer
         record_resource_defer(root, report)
         return {"status": "deferred_resource", "resources": report}
-    _shared._reconcile_cases(root)
+    shared_cases._reconcile_cases(root)
     pointer_path = root / "experimental-checkpoint.json"
-    current = _shared.read_private_json(pointer_path) if pointer_path.exists() else None
+    current = dataset.read_private_json(pointer_path) if pointer_path.exists() else None
     from .adapter import EXPERIMENT_INPUT_VIEW, EDIT_INPUT_VIEW, model_identity
     requested_view = policy.get('modelInputView', EXPERIMENT_INPUT_VIEW)
-    input_view, blocked = initial_input_view(current, requested_view, EDIT_INPUT_VIEW)
+    input_view, blocked = shared_train_rules.initial_input_view(current, requested_view, EDIT_INPUT_VIEW)
     if blocked:
         return {"status": blocked}
-    if current and (not _shared._valid_training_provenance(current) or not _shared.trial_eligible(root, max_seconds=5)):
+    if current and (not shared_cases._valid_training_provenance(current) or not shared_cases.trial_eligible(root, max_seconds=5)):
         return {"status": "uncertain_training_provenance"}
-    with _shared._db(root) as db:
+    with shared_root._db(root) as db:
         all_rows = db.execute("SELECT project_key,request_id,input_sha256,sample,bodies,gold,split,project_root,corpus_fingerprint,family_keys,trained_cycle FROM cases WHERE status='gold' AND use_state='active' AND split!='final' ORDER BY captured_at,request_id").fetchall()
         if any(json.loads(row[3]).get('schema_version') == 4 for row in all_rows):
             if (policy.get('modelInputView') != EDIT_INPUT_VIEW or
                     input_view != EDIT_INPUT_VIEW):
                 return {'status': 'multilingual_migration_required'}
-        rows = _shared._rows_for_model_view(all_rows, input_view)
+        rows = shared_cases._rows_for_model_view(all_rows, input_view)
         new_count = sum(row[10] is None for row in rows)
-        threshold = _shared._meta(db, "next_batch", policy["batchMin"])
-        due_threshold, trigger = _shared._due_threshold(rows, threshold, policy)
+        threshold = shared_root._meta(db, "next_batch", policy["batchMin"])
+        due_threshold, trigger = shared_train_rules.due_threshold(rows, threshold, policy)
         if new_count < due_threshold or len(rows) < policy["batchMin"]:
             return {"status": "waiting", "new_gold": new_count,
                     "threshold": due_threshold, "cadence_trigger": trigger}
-        evidence = _shared.digest(_shared.canonical([(r[0], r[1], r[2], r[5]) for r in rows]))
-        cycle_id = ("shared-" + _shared.digest(_shared.canonical([
+        evidence = contracts.digest(store.canonical([(r[0], r[1], r[2], r[5]) for r in rows]))
+        cycle_id = ("shared-" + contracts.digest(store.canonical([
             evidence, input_view, model_identity(policy['trainerArgv'][2])]))[:20]
             if input_view == EDIT_INPUT_VIEW else "shared-" + evidence[:20])
         old = db.execute("SELECT status,evidence FROM cycles WHERE cycle_id=?", (cycle_id,)).fetchone()
         if old and old[0] in ("complete", "retained"):
             return {"status": "already_complete" if old[0] == "complete"
                     else "already_retained", "cycle_id": cycle_id}
-        input_view = resumed_input_view(old, input_view)
+        input_view = shared_train_rules.resumed_input_view(old, input_view)
         if old and old[0] == "evaluated":
             evaluated = json.loads(old[1])
             previous = evaluated["prior_pointer"]
-            _, _, _, diagnostic = _shared._cycle_holdouts(
+            _, _, _, diagnostic = shared_cases._cycle_holdouts(
                 rows, evaluated.get("selection_fence", previous))
             if diagnostic:
-                _shared._put_meta(db, "holdout_diagnostic", diagnostic)
+                shared_root._put_meta(db, "holdout_diagnostic", diagnostic)
                 return {"status": "insufficient_independent_holdout_families",
                         **diagnostic}
-            return _shared._publish_evaluated(root, cycle_id, evaluated, rows)
+            return shared_queue._publish_evaluated(root, cycle_id, evaluated, rows)
         if current and current.get("cycle_id") == cycle_id:
             return {"status": "uncertain_training_provenance"}
         try:
-            selection_fence = _shared._selection_fence(db, current)
+            selection_fence = _selection_fence(db, current)
         except ValueError:
             return {"status": "uncertain_training_provenance",
                     "reason": "shared_retained_fence_invalid"}
-        validation_rows, fresh_rows, excluded, diagnostic = _shared._cycle_holdouts(
+        validation_rows, fresh_rows, excluded, diagnostic = shared_cases._cycle_holdouts(
             rows, selection_fence)
         if diagnostic:
-            _shared._put_meta(db, "holdout_diagnostic", diagnostic)
+            shared_root._put_meta(db, "holdout_diagnostic", diagnostic)
             return {"status": "insufficient_independent_holdout_families",
                     **diagnostic}
-        train = [_shared._case(row[:6]) for row in rows if row[6] == "train"]
-        holdout = [_shared._case(row[:6]) for row in validation_rows]
-        fresh_holdout = [_shared._case(row[:6]) for row in fresh_rows]
+        train = [shared_cases._case(row[:6]) for row in rows if row[6] == "train"]
+        holdout = [shared_cases._case(row[:6]) for row in validation_rows]
+        fresh_holdout = [shared_cases._case(row[:6]) for row in fresh_rows]
         try:
-            training_provenance = _shared._training_provenance(
+            training_provenance = shared_cases._training_provenance(
                 rows, selection_fence, validation_rows=validation_rows)
-            refs = ({_shared.canonical(ref): ref for ref in selection_fence["sourceCases"]}
+            refs = ({store.canonical(ref): ref for ref in selection_fence["sourceCases"]}
                     if selection_fence else {})
             for row in rows:
                 if row[6] != "train" and row not in validation_rows:
                     continue
-                ref = _shared._case_reference(row)
-                refs[_shared.canonical(ref)] = ref
+                ref = shared_cases._case_reference(row)
+                refs[store.canonical(ref)] = ref
             if len(refs) > 2000:
                 raise ValueError("source_provenance_budget")
             source_refs = [refs[key] for key in sorted(refs)]
@@ -208,7 +196,7 @@ def train_due(root, policy, *, trainer_factory=None):
             return {"status": "uncertain_training_provenance", "reason": str(exc)[:80]}
         if old is None:
             db.execute("INSERT INTO cycles VALUES (?,?,?,?,NULL)",
-                       (cycle_id, "training", _shared.canonical({"input_sha256": evidence,
+                       (cycle_id, "training", store.canonical({"input_sha256": evidence,
                         "model_input_view": input_view}), time.time()))
     cycles = root / "cycles"
     cycles.mkdir(mode=0o700, exist_ok=True)
@@ -216,40 +204,40 @@ def train_due(root, policy, *, trainer_factory=None):
     folder.mkdir(mode=0o700, exist_ok=True)
     artifact = folder / "candidate.artifact"
     incumbent = Path(current["artifact_path"]) if current else Path(policy["baseArtifact"])
-    if current and _shared._hash(incumbent) != current["artifact_sha256"]:
+    if current and local_cycle._hash(incumbent) != current["artifact_sha256"]:
         raise ValueError("shared_incumbent_changed")
     if trainer_factory is None:
-        adapter = Path(_shared.__file__).with_name("adapter.py")
+        adapter = adapter_path()
         if Path(policy["trainerArgv"][1]).resolve() != adapter.resolve():
             raise ValueError("invalid_shared_trainer")
-        trainer = _shared.VerifiedLayaTrainer(policy["trainerArgv"], max_seconds=policy["safetySeconds"],
+        trainer = local_cycle.VerifiedLayaTrainer(policy["trainerArgv"], max_seconds=policy["safetySeconds"],
                         max_rss_mib=policy["maxRssMib"],
-                        pressure_probe=lambda **options: _shared.resource_report(policy, admission=False,**options), require_monitor=True)
+                        pressure_probe=lambda **options: runtime_api.resource_report(policy, admission=False,**options), require_monitor=True)
     else:
         trainer = trainer_factory(policy)
     try:
         if old and old[0] == "trained":
             trained_evidence = json.loads(old[1])
-            if (not artifact.exists() or _shared._hash(artifact) != trained_evidence["artifact_sha256"]
-                    or _shared._hash(incumbent) != trained_evidence["incumbent_sha256"]):
+            if (not artifact.exists() or local_cycle._hash(artifact) != trained_evidence["artifact_sha256"]
+                    or local_cycle._hash(incumbent) != trained_evidence["incumbent_sha256"]):
                 raise ValueError("shared_trained_artifact_changed")
             train_resources = {"resumed": True}
         else:
             train_resources = _fit_candidate(
                 root, policy, trainer, folder, incumbent, report, train,
                 current=current, cycle_id=cycle_id, evidence=evidence, input_view=input_view)
-        before, before_resources = _shared._predict(trainer, folder, incumbent, holdout,
+        before, before_resources = shared_queue._predict(trainer, folder, incumbent, holdout,
                                             "incumbent", input_view=input_view)
-        after, after_resources = _shared._predict(trainer, folder, artifact, holdout,
+        after, after_resources = shared_queue._predict(trainer, folder, artifact, holdout,
                                           "candidate", input_view=input_view)
         if len(fresh_holdout) == len(holdout):
             fresh_before, fresh_after = before, after
             fresh_resources = {"incumbent": before_resources, "candidate": after_resources}
         else:
-            fresh_before, fresh_before_resources = _shared._predict(
+            fresh_before, fresh_before_resources = shared_queue._predict(
                 trainer, folder, incumbent, fresh_holdout, "fresh-incumbent",
                 input_view=input_view)
-            fresh_after, fresh_after_resources = _shared._predict(
+            fresh_after, fresh_after_resources = shared_queue._predict(
                 trainer, folder, artifact, fresh_holdout, "fresh-candidate",
                 input_view=input_view)
             fresh_resources = {"incumbent": fresh_before_resources,
@@ -257,30 +245,30 @@ def train_due(root, policy, *, trainer_factory=None):
         for project_key in {case["project_key"] for case in train + holdout}:
             before["projects"].setdefault(project_key, {"questions": 0, "exact": 0})
             after["projects"].setdefault(project_key, {"questions": 0, "exact": 0})
-        with _shared._db(root) as db:
-            latest = _shared._rows_for_model_view(db.execute("SELECT project_key,request_id,input_sha256,sample FROM cases WHERE status='gold' AND use_state='active' AND split!='final'").fetchall(), input_view)
+        with shared_root._db(root) as db:
+            latest = shared_cases._rows_for_model_view(db.execute("SELECT project_key,request_id,input_sha256,sample FROM cases WHERE status='gold' AND use_state='active' AND split!='final'").fetchall(), input_view)
             if len(latest) != len(rows):
                 raise ValueError("shared_queue_changed_during_cycle")
-            if pointer_path.exists() and _shared.read_private_json(pointer_path) != current:
+            if pointer_path.exists() and dataset.read_private_json(pointer_path) != current:
                 raise ValueError("shared_pointer_changed")
-            record = {"schema_version": 1, "schema": _shared.SCHEMA,
+            record = {"schema_version": 1, "schema": shared_root.SCHEMA,
                       "cycle_id": cycle_id, "artifact_path": str(artifact),
-                      "artifact_sha256": _shared._hash(artifact), "previous": current or
-                      {"artifact_path": str(incumbent), "artifact_sha256": _shared._hash(incumbent)},
+                      "artifact_sha256": local_cycle._hash(artifact), "previous": current or
+                      {"artifact_path": str(incumbent), "artifact_sha256": local_cycle._hash(incumbent)},
                       "experimental": True,
                       "sourceCases": source_refs,
-                      "validationCases": [_shared._case_reference(row) for row in validation_rows],
+                      "validationCases": [shared_cases._case_reference(row) for row in validation_rows],
                       "trainingProvenance": training_provenance,
                       "model_input_view": input_view}
-            next_batch, cadence_reason = _shared._cadence(
+            next_batch, cadence_reason = _cadence(
                 policy, threshold, fresh_before, fresh_after)
-            strict_metric = _shared._candidate_disjoint_metric(
+            strict_metric = shared_cases._candidate_disjoint_metric(
                 folder, "fresh-incumbent" if len(fresh_holdout) != len(holdout) else "incumbent",
                 "fresh-candidate" if len(fresh_holdout) != len(holdout) else "candidate",
                 fresh_rows,
                 training_keys=(set(selection_fence["trainingProvenance"]["familyKeys"])
                                if selection_fence else set()) | set().union(*(
-                                   _shared._candidate_exposure_keys(row) for row in rows
+                                   shared_cases._candidate_exposure_keys(row) for row in rows
                                    if row[6] == "train")),
                 selection_keys=(set(selection_fence["trainingProvenance"]["selectionFamilyKeys"])
                                 if selection_fence else set()))
@@ -296,7 +284,7 @@ def train_due(root, policy, *, trainer_factory=None):
                        "resources": {"train": train_resources, "incumbent": before_resources,
                                      "candidate": after_resources, "fresh": fresh_resources,
                                      "preflight": report,
-                                     "postflight": _shared.resource_report(policy, detailed=True)},
+                                     "postflight": runtime_api.resource_report(policy, detailed=True)},
                        "trial": True, "next_batch": next_batch,
                        "cadence_reason": cadence_reason,
                        "cadence_trigger": trigger, "due_threshold": due_threshold}
@@ -305,18 +293,18 @@ def train_due(root, policy, *, trainer_factory=None):
                          "model_input_view": input_view,
                          "selection_fence": selection_fence}
             db.execute("UPDATE cycles SET status='evaluated',evidence=? WHERE cycle_id=? AND status='trained'",
-                       (_shared.canonical(evaluated), cycle_id))
-        return _shared._publish_evaluated(root, cycle_id, evaluated, rows)
+                       (store.canonical(evaluated), cycle_id))
+        return shared_queue._publish_evaluated(root, cycle_id, evaluated, rows)
     except Exception as exc:
         from .local_cycle import record_resource_defer
-        deferred = isinstance(exc, _shared.ResourceDeferred)
+        deferred = isinstance(exc, ResourceDeferred)
         if deferred:
             record_resource_defer(root, exc.report, reason=str(exc))
-        with _shared._db(root) as db:
+        with shared_root._db(root) as db:
             # A trained artifact stays pinned across downstream failures.
             # Evaluated publication also resumes without a second training.
             db.execute("UPDATE cycles SET status=?,evidence=?,finished_at=? WHERE cycle_id=? AND status IN ('training','failed','deferred')",
-                       ("deferred" if deferred else "failed", _shared.canonical({"reason": str(exc)[:80],
+                       ("deferred" if deferred else "failed", store.canonical({"reason": str(exc)[:80],
                                    "model_input_view": input_view}), time.time(), cycle_id))
         return {"status": "deferred_resource" if deferred else "failed", "reason": str(exc)[:80], "cycle_id": cycle_id}
 
@@ -325,16 +313,16 @@ def rollback(root):
     path = root / "experimental-checkpoint.json"
     if not path.exists():
         return {"status": "no_experiment"}
-    current = _shared.read_private_json(path)
+    current = dataset.read_private_json(path)
     previous = current.get("previous")
-    if not isinstance(previous, dict) or _shared._hash(previous["artifact_path"]) != previous["artifact_sha256"]:
+    if not isinstance(previous, dict) or local_cycle._hash(previous["artifact_path"]) != previous["artifact_sha256"]:
         raise ValueError("invalid_rollback_target")
     if previous.get("experimental"):
-        _shared._atomic_json(path, previous)
+        _atomic_json(path, previous)
     else:
         path.unlink()
-    _shared._atomic_json(root / "last-rollback.json",
-                 {"schema": _shared.SCHEMA, "cycle_id": current["cycle_id"],
+    _atomic_json(root / "last-rollback.json",
+                 {"schema": shared_root.SCHEMA, "cycle_id": current["cycle_id"],
                   "previous_sha256": previous["artifact_sha256"], "at": time.time()})
     return {"status": "rolled_back", "cycle_id": current["cycle_id"]}
 
@@ -349,29 +337,29 @@ def observe_trial(root, policy, *, trainer_factory=None):
     path = root / "experimental-checkpoint.json"
     if not path.exists():
         return {"status": "no_experiment"}
-    _shared._reconcile_cases(root)
-    preflight = _shared.resource_report(policy, detailed=True)
+    shared_cases._reconcile_cases(root)
+    preflight = runtime_api.resource_report(policy, detailed=True)
     if not preflight["ready"]:
         return {"status": "deferred_resource"}
-    current = _shared.read_private_json(path)
-    if not current.get("experimental") or _shared._hash(current["artifact_path"]) != current["artifact_sha256"]:
+    current = dataset.read_private_json(path)
+    if not current.get("experimental") or local_cycle._hash(current["artifact_path"]) != current["artifact_sha256"]:
         raise ValueError("invalid_experimental_pointer")
-    if not _shared._valid_training_provenance(current):
+    if not shared_cases._valid_training_provenance(current):
         return {"status": "uncertain_training_provenance"}
-    if not _shared.trial_eligible(root, max_seconds=5):
+    if not shared_cases.trial_eligible(root, max_seconds=5):
         return {"status": "source_revoked_before_observation"}
     previous = current["previous"]
-    if _shared._hash(previous["artifact_path"]) != previous["artifact_sha256"]:
+    if local_cycle._hash(previous["artifact_path"]) != previous["artifact_sha256"]:
         raise ValueError("invalid_previous_pointer")
-    provenance_sha = _shared.digest(_shared.canonical(current["trainingProvenance"]))
-    with _shared._db(root) as db:
-        rows = _shared._rows_for_model_view(db.execute("SELECT project_key,request_id,input_sha256,sample,bodies,gold,split,project_root,corpus_fingerprint,family_keys,trained_cycle FROM cases WHERE status='gold' AND use_state='active' AND trained_cycle IS NULL AND split='holdout' ORDER BY captured_at,request_id").fetchall(), current.get('model_input_view'))
+    provenance_sha = contracts.digest(store.canonical(current["trainingProvenance"]))
+    with shared_root._db(root) as db:
+        rows = shared_cases._rows_for_model_view(db.execute("SELECT project_key,request_id,input_sha256,sample,bodies,gold,split,project_root,corpus_fingerprint,family_keys,trained_cycle FROM cases WHERE status='gold' AND use_state='active' AND trained_cycle IS NULL AND split='holdout' ORDER BY captured_at,request_id").fetchall(), current.get('model_input_view'))
         if not rows:
             return {"status": "waiting_new_holdout"}
-        rows_sha = _shared.digest(_shared.canonical([(row[0], row[1], row[2], row[5]) for row in rows]))
-        fingerprint = _shared.digest(_shared.canonical([provenance_sha, rows_sha]))
+        rows_sha = contracts.digest(store.canonical([(row[0], row[1], row[2], row[5]) for row in rows]))
+        fingerprint = contracts.digest(store.canonical([provenance_sha, rows_sha]))
         provenance = current["trainingProvenance"]
-        clean, excluded = _shared._screen_observation(rows,
+        clean, excluded = shared_cases._screen_observation(rows,
             provenance.get("queryFamilyKeys", provenance["familyKeys"]),
             selection_keys=provenance.get(
                 "selectionQueryFamilyKeys", provenance["selectionFamilyKeys"]))
@@ -383,7 +371,7 @@ def observe_trial(root, policy, *, trainer_factory=None):
                     or prior.get("holdout_sha256") != rows_sha):
                 return {"status": "unverified_previous_observation"}
             if prior["status"] == "regressed":
-                _shared.rollback(root)
+                rollback(root)
             return prior
         if len(clean) < 2:
             report = {"status": "insufficient_independent_holdout_families",
@@ -392,29 +380,29 @@ def observe_trial(root, policy, *, trainer_factory=None):
                       "training_provenance_sha256": provenance_sha,
                       "holdout_sha256": rows_sha}
             db.execute("INSERT OR IGNORE INTO observations VALUES (?,?,?)",
-                       (current["cycle_id"], fingerprint, _shared.canonical(report)))
+                       (current["cycle_id"], fingerprint, store.canonical(report)))
             return report
-    cases = [_shared._case(row[:6]) for row in clean]
+    cases = [shared_cases._case(row[:6]) for row in clean]
     if trainer_factory is None:
-        adapter = Path(_shared.__file__).with_name("adapter.py")
-        klass = _shared.VerifiedLayaTrainer if Path(policy["trainerArgv"][1]).resolve() == adapter.resolve() else _shared.LocalTrainer
+        adapter = adapter_path()
+        klass = local_cycle.VerifiedLayaTrainer if Path(policy["trainerArgv"][1]).resolve() == adapter.resolve() else local_cycle.LocalTrainer
         trainer = klass(policy["trainerArgv"], max_seconds=policy["safetySeconds"],
                         max_rss_mib=policy["maxRssMib"],
-                        pressure_probe=lambda **options: _shared.resource_report(policy, admission=False,**options), require_monitor=True)
+                        pressure_probe=lambda **options: runtime_api.resource_report(policy, admission=False,**options), require_monitor=True)
     else:
         trainer = trainer_factory(policy)
     folder = root / "observations" / (current["cycle_id"] + "-" + fingerprint[:16])
     folder.mkdir(parents=True, mode=0o700, exist_ok=True)
     input_view = current.get("model_input_view")
-    before, before_resources = _shared._predict(trainer, folder, Path(previous["artifact_path"]),
+    before, before_resources = shared_queue._predict(trainer, folder, Path(previous["artifact_path"]),
                                         cases, "previous", input_view=input_view)
-    after, after_resources = _shared._predict(trainer, folder, Path(current["artifact_path"]),
+    after, after_resources = shared_queue._predict(trainer, folder, Path(current["artifact_path"]),
                                       cases, "trial", input_view=input_view)
-    if (not _shared.trial_eligible(root, max_seconds=5)
-            or any(not _shared._case_active(root, (row[7], row[1], row[3])) for row in clean)):
+    if (not shared_cases.trial_eligible(root, max_seconds=5)
+            or any(not shared_cases._case_active(root, (row[7], row[1], row[3])) for row in clean)):
         return {"status": "source_revoked_during_observation"}
     regressed = after["exact_rate"] < before["exact_rate"]
-    strict_metric = _shared._candidate_disjoint_metric(
+    strict_metric = shared_cases._candidate_disjoint_metric(
         folder, "previous", "trial", clean,
         training_keys=provenance["familyKeys"],
         selection_keys=provenance["selectionFamilyKeys"])
@@ -427,29 +415,24 @@ def observe_trial(root, policy, *, trainer_factory=None):
               "holdout_sha256": rows_sha,
               "resources": {"previous": before_resources, "trial": after_resources,
                             "preflight": preflight,
-                            "postflight": _shared.resource_report(policy, detailed=True)}}
-    with _shared._db(root) as db:
-        if _shared.read_private_json(path) != current:
+                            "postflight": runtime_api.resource_report(policy, detailed=True)}}
+    with shared_root._db(root) as db:
+        if dataset.read_private_json(path) != current:
             raise ValueError("shared_pointer_changed")
-        latest = _shared._rows_for_model_view(db.execute("SELECT project_key,request_id,input_sha256,sample,bodies,gold,split,project_root FROM cases WHERE status='gold' AND use_state='active' AND trained_cycle IS NULL AND split='holdout' ORDER BY captured_at,request_id").fetchall(), input_view)
-        if _shared.digest(_shared.canonical([(row[0], row[1], row[2], row[5]) for row in latest])) != rows_sha:
+        latest = shared_cases._rows_for_model_view(db.execute("SELECT project_key,request_id,input_sha256,sample,bodies,gold,split,project_root FROM cases WHERE status='gold' AND use_state='active' AND trained_cycle IS NULL AND split='holdout' ORDER BY captured_at,request_id").fetchall(), input_view)
+        if contracts.digest(store.canonical([(row[0], row[1], row[2], row[5]) for row in latest])) != rows_sha:
             return {"status": "holdout_changed_during_observation"}
         db.execute("INSERT OR IGNORE INTO observations VALUES (?,?,?)",
-                   (current["cycle_id"], fingerprint, _shared.canonical(report)))
+                   (current["cycle_id"], fingerprint, store.canonical(report)))
     if regressed:
-        if not _shared.trial_eligible(root, max_seconds=5):
+        if not shared_cases.trial_eligible(root, max_seconds=5):
             uncertain = {"status": "source_revoked_during_observation",
                          "cycle_id": current["cycle_id"],
                          "training_provenance_sha256": provenance_sha,
                          "holdout_sha256": rows_sha}
-            with _shared._db(root) as db:
+            with shared_root._db(root) as db:
                 db.execute("UPDATE observations SET body=? WHERE cycle_id=? AND evidence_sha256=?",
-                           (_shared.canonical(uncertain), current["cycle_id"], fingerprint))
+                           (store.canonical(uncertain), current["cycle_id"], fingerprint))
             return uncertain
-        _shared.rollback(root)
+        rollback(root)
     return report
-
-
-# Bound last: ``shared`` imports this module while it initializes, and a body
-# reads ``_shared`` only when it runs.
-from . import shared as _shared  # noqa: E402

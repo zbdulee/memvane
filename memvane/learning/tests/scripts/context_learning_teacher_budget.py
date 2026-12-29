@@ -3,7 +3,7 @@ from pathlib import Path
 import tempfile
 
 from memvane.learning.context_learning.contracts import request, digest
-from memvane.learning.context_learning.offline import save_label, delete_case
+from memvane.learning.context_learning.offline import save_label
 from memvane.learning.context_learning.store import capture
 from memvane.learning.context_learning.teacher_budget import budgeted_label_request, budgeted_review_request, reserve_teacher
 
@@ -48,7 +48,6 @@ with tempfile.TemporaryDirectory() as temp:
     reject(lambda:reserve_teacher(state,'synthetic-1','creation','create-1',policy))
     reject(lambda:reserve_teacher(state,'synthetic-1','creation','create-2',policy))
     reject(lambda:reserve_teacher(state,'synthetic-1','creation','create-2',dict(policy,max_calls=3)))
-    delete_case(state,'synthetic-1')
     reject(lambda:reserve_teacher(state,'synthetic-2','creation','create-2',policy))
     assert calls==['gpt-6-luna','gpt-6.1-sol']
     print(json.dumps({'project_scope':'passed','creation_review_models':'passed',

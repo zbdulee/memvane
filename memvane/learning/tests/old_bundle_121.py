@@ -36,7 +36,7 @@ from memvane.kernel.memvane_version import plugin_version
 from memvane.learning import default_enrollment, default_teacher_enable as enable
 from memvane.learning.context_learning import adapter, edit_git_migration, general_cohort
 from memvane.learning.context_learning import general_gold_ledger as ledger
-from memvane.learning.context_learning import shared, teacher_consent, teacher_state
+from memvane.learning.context_learning import bundle_adapter, shared_root, teacher_consent, teacher_state
 from memvane.learning.context_learning.contracts import digest
 from memvane.learning.context_learning.inference_identity import file_sha
 from memvane.learning.context_learning.store import canonical
@@ -54,7 +54,7 @@ PROMPT = 'what marker does the emerald heron keep?'
 # This bundle's hook children (hook-serve and the capture children) get the
 # same installed-host stand-ins as this process: synthetic bundle code
 # identity, host listings, the running adapter path and the running bundle
-# (``shared.__file__``). Old bundles only when explicitly requested (``patched=True``).
+# (``bundle_adapter.__file__``). Old bundles only when explicitly requested (``patched=True``).
 SITECUSTOMIZE = '''import json, os
 _raw = os.environ.get('MV121_CHILD')
 if _raw:
@@ -83,19 +83,29 @@ if _raw:
         hosts = ((host_inventory, '_project_listing', listing),
                  (adapter_binding, '_codex_installed', lambda *a: dict(config['codex'])))
         # A bundle that is a whole copy of the code keeps its real identity: only the host CLIs stand in.
+        try:
+            from memvane.learning.context_learning import bundle_adapter
+        except ImportError:
+            bundle_adapter = None
+        adapter_owner = bundle_adapter if hasattr(bundle_adapter, 'running_adapter') else selector_heal
         content = () if config.get('whole_bundle') else (
             (project_scope, '_code_snapshot', snapshot), (project_scope, 'code_identity', code),
             (inference_identity, 'code_identity', code),
-            (selector_heal, 'running_adapter', lambda: running / 'memvane/learning/context_learning/adapter.py'))
+            (adapter_owner, 'running_adapter', lambda: running / 'memvane/learning/context_learning/adapter.py'))
         for target, name, value in (*hosts, *content):
             mock.patch.object(target, name, value).start()
         if config.get('resource_ready'):
             from memvane.learning.context_learning import general_teacher
             ready = {'ready': True, 'available_mib': 10000, 'load_per_cpu': 0.1, 'total_mib': 16384}
-            for mod in (shared, general_teacher):
+            from memvane.runtime import api as runtime_api
+            owner = shared if hasattr(shared, 'resource_report') else runtime_api
+            for mod in (owner, general_teacher):
                 mock.patch.object(mod, 'resource_report', return_value=dict(ready)).start()
         if not config.get('whole_bundle'):
-            shared.__file__ = str(running / 'memvane/learning/context_learning/shared.py')
+            if bundle_adapter is not None:
+                bundle_adapter.__file__ = str(running / 'memvane/learning/context_learning/bundle_adapter.py')
+            else:
+                shared.__file__ = str(running / 'memvane/learning/context_learning/shared.py')
     _apply(json.loads(_raw))
 '''
 BUNDLE_PATHS = ('memvane', 'entry', 'hooks', 'package.json', '.claude-plugin', '.codex-plugin',
@@ -183,8 +193,8 @@ class EnabledInstall(RenewalFixture):
     def setUp(self):
         FixtureCase.setUp(self)
         from memvane.kernel import hook_budget
-        original_shared = shared.__file__
-        self.addCleanup(setattr, shared, '__file__', original_shared)
+        original_bundle_adapter = bundle_adapter.__file__
+        self.addCleanup(setattr, bundle_adapter, '__file__', original_bundle_adapter)
         budget = mock.patch.object(hook_budget, '_deadline', None)
         budget.start()
         self.addCleanup(budget.stop)
@@ -269,7 +279,7 @@ class EnabledInstall(RenewalFixture):
             ('memvane.learning.context_learning.project_scope._code_snapshot', {'side_effect': self.snapshot}),
             ('memvane.learning.context_learning.project_scope.code_identity', {'side_effect': self.code}),
             ('memvane.learning.context_learning.inference_identity.code_identity', {'side_effect': self.code}),
-            ('memvane.learning.context_learning.selector_heal.running_adapter',
+            ('memvane.learning.context_learning.bundle_adapter.running_adapter',
              {'side_effect': lambda: self.running / 'memvane/learning/context_learning/adapter.py'}),
             ('memvane.learning.context_learning.selector_heal.official_runtime',
              {'return_value': (str(self.runtime_file), str(self.model))}),
@@ -297,7 +307,7 @@ class EnabledInstall(RenewalFixture):
         return self.read('shared-policy.json')
 
     def key(self):
-        return shared._project_key(self.project)
+        return shared_root._project_key(self.project)
 
     def namespace_files(self):
         """Every regular file under the namespace (relative path -> bytes), DB files apart."""
@@ -314,9 +324,9 @@ class EnabledInstall(RenewalFixture):
     def rows(self):
         """Every row of the four G-9 tables, in rowid order (a missing table is None)."""
         from memvane.kernel.errors import _query_only_uri
-        if not (self.root / shared.DATABASE_NAME).is_file():
+        if not (self.root / shared_root.DATABASE_NAME).is_file():
             return dict.fromkeys(TABLES)
-        with closing(sqlite3.connect(_query_only_uri(self.root / shared.DATABASE_NAME), uri=True)) as db:
+        with closing(sqlite3.connect(_query_only_uri(self.root / shared_root.DATABASE_NAME), uri=True)) as db:
             db.execute('PRAGMA query_only=ON')
             names = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             return {table: (list(db.execute('SELECT * FROM %s ORDER BY rowid' % table))
@@ -330,7 +340,7 @@ class EnabledInstall(RenewalFixture):
         key = self.key()
         statuses = (('queued', 'queued', 'first_done', 'gold', 'trained') if include_queued
                     else ('first_done', 'gold', 'trained'))
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             general_cohort._tables(db)
             ledger.ensure(db)
             LearningQueue(self.root).schema(db)

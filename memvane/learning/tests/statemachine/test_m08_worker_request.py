@@ -15,7 +15,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from memvane.learning.context_learning import shared
+from memvane.learning.context_learning import shared_root, shared_dispatch, shared_run
 from memvane.learning.context_learning.state_model import ABSENT, M8
 
 REAL_POPEN = subprocess.Popen
@@ -54,31 +54,31 @@ class WorkerRequestTable(unittest.TestCase):
 
     # -- the real writers ----------------------------------------------------------
     def launch(self):
-        with patch.object(shared, '_policy', return_value={'checked': True}), \
-                patch.object(shared, '_safe_root', return_value=self.root), \
-                patch.object(shared, 'telemetry_emit'), \
+        with patch.object(shared_root, '_policy', return_value={'checked': True}), \
+                patch.object(shared_root, '_safe_root', return_value=self.root), \
+                patch.object(shared_run, 'telemetry_emit'), \
                 patch('memvane.runtime.api.request', return_value={'status': 'queued'}):
-            self.assertEqual(shared.launch({}, self.project), {'status': 'queued'})
+            self.assertEqual(shared_run.launch({}, self.project), {'status': 'queued'})
 
     def step(self):
-        answer = shared.learning_worker_step(self.root, self.project, 7, spawn=self.spawn)
+        answer = shared_dispatch.learning_worker_step(self.root, self.project, 7, spawn=self.spawn)
         self.reap()  # The owned child ends: its lease is free for the next step.
         return answer
 
     def child_ends(self, status):
-        request = shared._full_worker_request(self.root)
-        state = shared._full_worker_state(self.root, request['nonce'])
+        request = shared_dispatch._full_worker_request(self.root)
+        state = shared_dispatch._full_worker_state(self.root, request['nonce'])
         with patch('memvane.runtime.api.request', return_value={'status': 'queued'}):
-            return shared._settle_owned(self.root, shared.FULL_WORKER_STATE, state, {'status': status}, self.project)
+            return shared_dispatch._settle_owned(self.root, shared_dispatch.FULL_WORKER_STATE, state, {'status': status}, self.project)
 
     def observed(self):
-        request = shared._full_worker_request(self.root)
+        request = shared_dispatch._full_worker_request(self.root)
         if request is None:
             return ABSENT
-        state = shared._full_worker_state(self.root, request['nonce'])
+        state = shared_dispatch._full_worker_state(self.root, request['nonce'])
         if state['outcome'] is not None:
             return 'acknowledged' if state['acked'] else 'settled'
-        return 'last_start' if state['starts'] >= shared.MAX_FULL_WORKER_STARTS else 'open'
+        return 'last_start' if state['starts'] >= shared_dispatch.MAX_FULL_WORKER_STARTS else 'open'
 
     def build(self, state):
         self.fresh()
@@ -86,7 +86,7 @@ class WorkerRequestTable(unittest.TestCase):
             return
         self.launch()
         if state in ('last_start',):
-            for _ in range(shared.MAX_FULL_WORKER_STARTS):
+            for _ in range(shared_dispatch.MAX_FULL_WORKER_STARTS):
                 self.assertEqual(self.step()['status'], 'started')
         elif state in ('settled', 'acknowledged'):
             self.assertEqual(self.step()['status'], 'started')
@@ -98,10 +98,10 @@ class WorkerRequestTable(unittest.TestCase):
         if event == 'launch':
             self.launch()
         elif state == ABSENT:
-            self.assertEqual(shared._full_step(self.root, self.project, -1, self.spawn), {'status': 'none'})
+            self.assertEqual(shared_dispatch._full_step(self.root, self.project, -1, self.spawn), {'status': 'none'})
         elif event == 'third_start':
             if state == 'open':
-                for _ in range(shared.MAX_FULL_WORKER_STARTS):
+                for _ in range(shared_dispatch.MAX_FULL_WORKER_STARTS):
                     self.step()
         elif event == 'step':
             if state != 'open':
@@ -131,18 +131,18 @@ class WorkerRequestTable(unittest.TestCase):
         for starts in (1, 2):
             self.assertEqual(self.step(), {'status': 'started', 'mode': 'full', 'starts': starts})
             self.assertEqual(self.observed(), 'open')
-        state = json.loads((self.root / shared.FULL_WORKER_STATE).read_text())
+        state = json.loads((self.root / shared_dispatch.FULL_WORKER_STATE).read_text())
         self.assertEqual((state['starts'], state['outcome'], state['acked']), (2, None, False))
 
     def test_an_abandoned_request_says_so_and_a_retry_result_starts_the_count_again(self):
         self.build('last_start')
         self.assertEqual(self.step()['status'], 'abandoned_after_restarts')
-        state = json.loads((self.root / shared.FULL_WORKER_STATE).read_text())
+        state = json.loads((self.root / shared_dispatch.FULL_WORKER_STATE).read_text())
         self.assertEqual((state['outcome'], state['acked']), ('abandoned_after_restarts', True))
         self.build('last_start')
         answer = self.child_ends('deferred_resource')
         self.assertEqual(answer['learning_retry'], {'status': 'durable_wake_pending'})
-        state = json.loads((self.root / shared.FULL_WORKER_STATE).read_text())
+        state = json.loads((self.root / shared_dispatch.FULL_WORKER_STATE).read_text())
         self.assertEqual((state['starts'], state['outcome']), (0, None))
 
 
@@ -153,12 +153,12 @@ class WorkerRequestTable(unittest.TestCase):
         self.build('open')
         emitted, asked = [], []
         def ends(status):
-            request = shared._full_worker_request(self.root)
-            state = shared._full_worker_state(self.root, request['nonce'])
+            request = shared_dispatch._full_worker_request(self.root)
+            state = shared_dispatch._full_worker_state(self.root, request['nonce'])
             with patch('memvane.runtime.api.request', side_effect=lambda *a, **k: asked.append(a) or {'status': 'queued'}), \
                     patch('memvane.diagnostics.api.emit', side_effect=lambda event, **f: emitted.append((event, f))), \
                     patch('memvane.journal.api.select_route', return_value={}):
-                return shared._settle_owned(self.root, shared.FULL_WORKER_STATE, state, {'status': status}, self.project)
+                return shared_dispatch._settle_owned(self.root, shared_dispatch.FULL_WORKER_STATE, state, {'status': status}, self.project)
         # W15 r2 review F-9: retry results of different kinds in a row count together, so a
         # resource deferral or a busy lock in between never starts the count again.
         kinds = ('apply_deferred', 'deferred_resource', 'busy', 'staged_evaluation_deferred')
@@ -377,12 +377,12 @@ class WorkerRequestTable(unittest.TestCase):
         from memvane.learning.context_learning import worker_retry
         self.build('open')
         for status, kept in (('deferred_resource', True), ('deferred_resource', True), ('waiting_fresh_train', False)):
-            request = shared._full_worker_request(self.root)
-            state = shared._full_worker_state(self.root, request['nonce'])
+            request = shared_dispatch._full_worker_request(self.root)
+            state = shared_dispatch._full_worker_state(self.root, request['nonce'])
             if state['outcome'] is not None:
                 break
             with patch('memvane.runtime.api.request', return_value={'status': 'queued'}):
-                shared._settle_owned(self.root, shared.FULL_WORKER_STATE, state, {'status': status}, self.project)
+                shared_dispatch._settle_owned(self.root, shared_dispatch.FULL_WORKER_STATE, state, {'status': status}, self.project)
             self.assertEqual((self.root / worker_retry.NAME).exists(), kept)
 
 if __name__ == '__main__':

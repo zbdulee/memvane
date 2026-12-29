@@ -37,7 +37,6 @@ INVENTORY_SECONDS = 120
 PROJECT_LISTING_SECONDS = 10
 STALE_SECONDS = 7 * 24 * 3600
 CACHE_SCHEMA = 'memvane-host-inventory-v1'
-_EVIDENCE_LIMIT = 4 * 1024 * 1024
 # A failed run is not repeated for SETTLE_SECONDS while the records keep their
 # stamp, so one pass waits for a slow CLI at most once per listing.
 SETTLE_SECONDS = 600
@@ -227,16 +226,6 @@ def _project_codex_selection(account, project):
 
 def _project_codex_root(account, project):
     return _project_codex_selection(account, project)[0]
-
-
-def _file_evidence(path):
-    return route_api.bundle_evidence(Path(path), strict=True, include_dev=True,
-                                     limit=_EVIDENCE_LIMIT, read_fn=os.read)
-
-
-def _node_evidence(path):
-    return route_api.bundle_evidence(Path(path), strict=False, include_dev=True,
-                                     limit=_EVIDENCE_LIMIT, read_fn=os.read)
 
 
 def bundle_markers(roots):

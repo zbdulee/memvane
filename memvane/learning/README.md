@@ -192,16 +192,23 @@ code/executable/manifest/adapter 지문과 기본 승인 체인, 현재 공식 r
 
 구현: `context_learning_auto.py`, `context_learning_cli.py`, `prepare_laya_inference.py`, `project_learning_setup.py`, `project_learning_recovery.py`, `selector_maintenance.py`, `default_teacher_enable.py`, `candidate_close.py`, `case_rotation.py`, `project_inspection.py`.
 
-공유 학습 queue의 기존 진입점은 `context_learning/shared.py`다. 이 모듈은 policy·DB·동의,
-owned worker 자식에서 실행할 학습과 CLI `main`을 두고 역할 모듈의 기존 이름을 다시 내보낸다.
-`shared_cases.py`는 사례 수락·학습 출처·holdout, `shared_queue.py`는 capture queue·상태·후보 채점,
-`shared_train.py`는 학습 주기·학습 실행·되돌리기·trial 관찰, `shared_run.py`는 계측·hook launch·학습 전용
-pass를 맡는다. 이 네 모듈은 공통 이름을 실행 시점에 `shared`에서 읽는다.
+실행 중인 번들의 절대 어댑터 경로는 `context_learning/bundle_adapter.py`의 `running_adapter()`에서 얻는다.
+
+학습 상태 디렉터리 검사와 잠금은 `memvane/kernel/atomic_rename.py`의 `private_state`와 `private_lock`을 사용한다.
+
+학습 전후 자원 관측과 trainer 실행 중 압력 probe는 `memvane.runtime.api.resource_report`를 사용한다.
+
+`context_learning/shared.py`는 CLI `main`과 lease를 상속받은 워커 자식의 진입점을 담당한다.
+`shared_root.py`는 루트 검증, 정책과 동의, 추론 인자, SQLite 스키마와 읽기 전용 검증을 맡는다.
+`shared_cases.py`는 사례 수락·학습 출처·holdout·후보 채점, `shared_queue.py`는 capture queue·상태·후보 예측을
+담당한다. `shared_train.py`는 학습 주기·학습 실행·되돌리기·trial 관찰을 맡고,
+`shared_run.py`는 계측·hook launch·학습 전용 pass·후보 적용을 조율한다.
+호출부는 각 함수의 정의 모듈을 참조한다.
 `shared_dispatch.py`는 전체 워커 요청 기록, 두 실행 모드가 공유하는 lease, 자식 시작과 결과 기록을 맡는다.
 hook은 요청을 기록하고 wake를 예약한다. dispatcher와 자식은 같은 lease 아래에서 상태를 갱신한다.
 
 `context_learning/shared_train_rules.py`는 입력 view와 재개 조건, 학습 주기,
-trainer 요청을 계산한다. `shared_train.py`가 DB와 artifact를 읽고 기록하며
+trainer 요청과 후보 회귀 판정을 계산한다. `shared_train.py`가 DB와 artifact를 읽고 기록하며
 학습 실행을 조율한다. `context_learning/teacher_stream.py`는 teacher의 이벤트를
 검사하고 초기화·응답·완료 상태를 기록한다. `transport.py`는 실행 승인, 자식
 프로세스, stdin/stdout/stderr와 중단·정리를 맡는다.

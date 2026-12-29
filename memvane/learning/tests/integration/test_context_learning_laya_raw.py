@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from memvane.learning.context_learning.contracts import CLASS_ORDER, digest, request
 from memvane.learning.context_learning.store import canonical, capture, database
-from memvane.learning.context_learning.offline import approve_review, build_manifest, delete_case, save_label
+from memvane.learning.context_learning.offline import approve_review, build_manifest, save_label
 from memvane.learning.context_learning.dataset import export_dataset, evaluate_predictions
 from memvane.learning.context_learning.raw import (FORMAT, COMMIT, candidate_pin, tokenization_status,
     export_laya_raw, check_laya_raw, evaluate_laya_predictions, map_laya_predictions, _raw_payloads)
@@ -162,7 +162,11 @@ class Checks(ReviewedDataset, unittest.TestCase):
         with self.assertRaises(ValueError):check_laya_raw(self.state,'fixture-v1',self.revisions)
         with self.assertRaises(ValueError):export_laya_raw(self.state,'fixture-v1',self.revisions)
         path.write_text(original)
-        delete_case(self.state,'r3')
+        # An installed bundle can already contain a revoked manifest.
+        with database(self.state) as db:
+            db.execute("INSERT INTO tombstones VALUES (?)", ('r3',))
+            db.execute("UPDATE manifests SET revoked=1 WHERE version_id=?", ('fixture-v1',))
+            db.execute("DELETE FROM manifest_cases WHERE request_id=?", ('r3',))
         for action in (lambda:check_laya_raw(self.state,'fixture-v1',self.revisions),
                 lambda:export_laya_raw(self.state,'fixture-v1',self.revisions),
                 lambda:evaluate_laya_predictions(self.state,'fixture-v1',self.revisions,good)):

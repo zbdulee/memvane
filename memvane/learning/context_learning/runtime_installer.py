@@ -6,13 +6,11 @@ package-install entry point and must be called explicitly with a hash lock.
 import fcntl
 from contextlib import contextmanager
 import hashlib
-import json
 import os
 from pathlib import Path
 import re
 import stat
 import subprocess
-import time
 import tempfile
 import uuid
 
@@ -289,105 +287,6 @@ def _record_owner(root, adapter_sha, plugin_version):
     _write_pointer(Path(root)/ADAPTER_OWNER,{'schema':'qmd-laya-adapter-owner-v1',
         'version':plugin_version,'adapter_sha256':adapter_sha})
 
-
-def adapter_owner_version(root, pointer):
-    """Plugin version that last proved the pointer's current adapter, if recorded."""
-    path=Path(root)/ADAPTER_OWNER
-    if not path.is_file() or path.is_symlink():
-        return None
-    try:
-        owner=read_private_json(path)
-    except (OSError,ValueError):
-        return None
-    if (not isinstance(owner,dict) or owner.get('adapter_sha256')!=
-            (pointer.get('attestation') or {}).get('adapter_sha256')):
-        return None  # Another writer proved a different adapter since.
-    return owner.get('version')
-
-
-def adapter_refresh_marker(marker_dir, pointer, adapter_sha):
-    """One failed smoke per adapter bytes and exact selected runtime/model."""
-    attestation=pointer.get('attestation') or {}
-    key='\0'.join((adapter_sha,pointer['runtime_identity_sha256'],pointer['executable'],
-                   str(pointer['model_dir']),str(attestation.get('base_model_sha256'))))
-    return Path(marker_dir)/('laya-adapter-refresh-'+hashlib.sha256(key.encode()).hexdigest()[:32]+'.failed.json')
-
-
-def _record_refresh_failure(marker, reason):
-    try:
-        fd=os.open(marker,os.O_WRONLY|os.O_CREAT|os.O_EXCL|getattr(os,'O_NOFOLLOW',0),0o600)
-    except FileExistsError:
-        return
-    with os.fdopen(fd,'w',encoding='utf8') as out:
-        json.dump({'schema':'qmd-laya-adapter-refresh-v1','reason':reason,'at':time.time()},out,sort_keys=True)
-
-
-def reattest_active(root, adapter_path, *, prover=attest_runtime, probe=probe_runtime,
-                    marker_dir=None, plugin_version=None):
-    """Re-attest the selected generation after only the plugin adapter changed.
-
-    Executable, runtime identity, model and one-step rollback stay unchanged.
-    The failure marker is read and written under the activation lock for the
-    exact pointer that was checked; an older host never reverts a newer proof.
-    """
-    root=_private_directory(root)
-    adapter_path=Path(adapter_path)
-    if not adapter_path.is_absolute() or adapter_path.is_symlink() or not adapter_path.is_file():
-        raise ValueError('invalid_compatibility_source_path')
-    with _activation_lock(root):
-        active=root/'active.json'
-        pointer=read_private_json(active)
-        if (not isinstance(pointer,dict) or not {'executable','runtime_identity_sha256',
-            'attestation','model_dir'}<=set(pointer) or not isinstance(pointer['attestation'],dict)):
-            raise ValueError('invalid_managed_pointer')
-        old=pointer['attestation']
-        adapter_sha=_sha_file(adapter_path)
-        marker=adapter_refresh_marker(marker_dir,pointer,adapter_sha) if marker_dir is not None else None
-        if old.get('adapter_sha256')==adapter_sha:
-            # This combination is proved: its old failure record no longer applies.
-            if marker is not None:
-                marker.unlink(missing_ok=True)
-            attested=Path(pointer.get('adapter_path') or '')
-            if (pointer.get('adapter_path')==str(adapter_path) or
-                (attested.is_absolute() and not attested.is_symlink() and attested.is_file()
-                 and _sha_file(attested)==adapter_sha)):
-                return {'status':'current','executable':pointer['executable']}
-            # Same attested bytes at a new plugin path: the proof still holds.
-            pointer['adapter_path']=str(adapter_path)
-            _write_pointer(active,pointer)
-            return {'status':'repointed','executable':pointer['executable']}
-        plugin_version=plugin_version or _installed_plugin_version()
-        owner=adapter_owner_version(root,pointer)
-        recorded,current=_version_key(owner),_version_key(plugin_version)
-        if recorded is not None and current is not None and current<recorded:
-            return {'status':'older_host','executable':pointer['executable'],
-                    'attestedVersion':owner}
-        if marker is not None and (marker.exists() or marker.is_symlink()):
-            return {'status':'failed_previously','executable':pointer['executable']}
-        from memvane.kernel.resource_deferred import ResourceDeferred
-        try:
-            executable=_generation_executable(root,pointer['executable'])
-            inspected=probe(executable,managed_root=root)
-            if (inspected.get('status')!='metadata_compatible' or
-                inspected['runtime_identity_sha256']!=pointer['runtime_identity_sha256']):
-                raise ValueError('managed_runtime_changed')
-            proof=prover(str(executable),str(adapter_path),str(pointer['model_dir']))
-            attestation=proof['attestation']
-            if (proof['probe']['runtime_identity_sha256']!=pointer['runtime_identity_sha256'] or
-                attestation['base_model_sha256']!=old.get('base_model_sha256') or
-                attestation['adapter_sha256']!=adapter_sha or
-                not verify_compatibility(inspected,attestation,attestation['base_model_sha256'])):
-                raise ValueError('managed_compatibility_failed')
-        except ResourceDeferred:
-            raise
-        except (OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as exc:
-            if marker is not None:
-                _record_refresh_failure(marker,str(exc) if isinstance(exc,ValueError) else type(exc).__name__)
-            raise
-        _record_owner(root,adapter_sha,plugin_version)
-        pointer.update(attestation=attestation,adapter_path=str(adapter_path))
-        _write_pointer(active,pointer)
-        return {'status':'reattested','executable':str(executable)}
 
 def rollback_generation(root, adapter_path, model_dir,
                         *, prover=attest_runtime, probe=probe_runtime, plugin_version=None):

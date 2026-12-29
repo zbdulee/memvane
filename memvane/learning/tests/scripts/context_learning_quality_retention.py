@@ -8,7 +8,8 @@ from unittest.mock import patch
 
 
 from memvane.learning.context_learning.contracts import digest, request
-from memvane.learning.context_learning.shared import _db, _selection_fence, train_due
+from memvane.learning.context_learning.shared_train import _selection_fence, train_due
+from memvane.learning.context_learning.shared_root import _db
 from memvane.learning.context_learning.store import canonical
 from memvane.learning.tests.support import REPO
 
@@ -87,11 +88,11 @@ with tempfile.TemporaryDirectory(prefix='qmd-quality-retention-', dir='/tmp') as
                       str(root)], 'safetySeconds': 900, 'maxRssMib': 4096}
         add_cases(root, 0, project_split=scenario == 'project')
         FakeTrainer.calls = []
-        with patch('memvane.learning.context_learning.shared.resource_report',
+        with patch('memvane.runtime.api.resource_report',
                    return_value={'ready': True}), patch(
-                'memvane.learning.context_learning.shared._reconcile_cases', return_value=0), patch(
-                'memvane.learning.context_learning.shared._case_active', return_value=True), patch(
-                'memvane.learning.context_learning.shared.trial_eligible', return_value=True):
+                'memvane.learning.context_learning.shared_cases._reconcile_cases', return_value=0), patch(
+                'memvane.learning.context_learning.shared_cases._case_active', return_value=True), patch(
+                'memvane.learning.context_learning.shared_cases.trial_eligible', return_value=True):
             result = train_due(root, policy,
                 trainer_factory=lambda _: FakeTrainer(scenario))
             expected = 'complete' if scenario == 'improved' else 'retained'
@@ -136,7 +137,7 @@ with tempfile.TemporaryDirectory(prefix='qmd-quality-retention-', dir='/tmp') as
                     if Path(path).name == 'experimental-checkpoint.json' and not crashed[0]:
                         crashed[0] = True
                         raise RuntimeError('fixture_post_pointer_crash')
-                with patch('memvane.learning.context_learning.shared._atomic_json',
+                with patch('memvane.learning.context_learning.shared_queue._atomic_json',
                            side_effect=interrupt_after_pointer):
                     interrupted = train_due(root, policy,
                         trainer_factory=lambda _: FakeTrainer('improved'))

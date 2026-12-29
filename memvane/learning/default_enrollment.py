@@ -7,9 +7,9 @@ import re
 import stat
 from pathlib import Path
 
+from memvane.kernel.atomic_rename import atomic_json as _atomic_json, private_state
 from memvane.learning.context_learning import learning_profile
 from memvane.learning.context_learning.dataset import read_private_json
-from memvane.learning.context_learning.local_cycle import _atomic_json
 from memvane.learning.context_learning.selector_heal import namespace
 
 NAME = 'default-learning.json'
@@ -178,7 +178,7 @@ def _same_default(root, project, policy, row, plan):
 
 
 def _shared_consent_matches(root, project, plan):
-    from memvane.learning.context_learning.shared import _project_key
+    from memvane.learning.context_learning.shared_root import _project_key
     path=Path(root)/'consents'/(_project_key(project)+'.json')
     if not path.exists() and not path.is_symlink():return False
     return read_private_json(path)==plan.get('localConsent')
@@ -394,7 +394,7 @@ def _file_root(project):
 
 def record(project, state, install_id):
     project = Path(project).resolve(strict=True)
-    state = learning_profile.resident._private_state(Path(state))
+    state = private_state(Path(state))
     status = _opted_out(project, learning_profile.effective_settings(project))
     if status is not None:
         return {'status': status}
@@ -678,7 +678,7 @@ def _verify_stripped(project, path, out, root, row):
 
 
 def _prepare_namespace(root, executable, model):
-    from memvane.learning.context_learning import adapter, selector_heal
+    from memvane.learning.context_learning import adapter, bundle_adapter, selector_heal
     from memvane.learning.context_learning.inference_identity import file_sha
     from memvane.learning.context_learning.runtime_setup import learning_state_base
     root = Path(root)
@@ -702,7 +702,7 @@ def _prepare_namespace(root, executable, model):
         raise ValueError('default_learning_base_changed')
     rows = {
         'live-selector.json': {'schema': 'qmd-live-selector-v1',
-                               'trainerArgv': [executable, str(selector_heal.running_adapter()), model],
+                               'trainerArgv': [executable, str(bundle_adapter.running_adapter()), model],
                                'timeoutSeconds': 30, 'maxRssMib': 4096},
         'active-checkpoint.json': {'schema_version': 1, 'artifact_path': str(base), 'artifact_sha256': file_sha(base),
                                    'cycle_id': 'base', 'model_input_view': adapter.EDIT_INPUT_VIEW},
@@ -752,7 +752,7 @@ def _activate_profile(project, root):
 
 
 def prepare(project, state, install_id, *, lease_fd):
-    from memvane.learning.context_learning import selector_heal
+    from memvane.learning.context_learning import bundle_adapter, selector_heal
     choice = record(project, state, install_id)
     if choice['status'] != 'pending_runtime':
         return choice
@@ -766,7 +766,7 @@ def prepare(project, state, install_id, *, lease_fd):
         return choice
     project = Path(project).resolve(strict=True)
     root = default_namespace(project, install_id)
-    policy = {'trainerArgv': [executable, str(selector_heal.running_adapter()), model], 'maxRssMib': 4096}
+    policy = {'trainerArgv': [executable, str(bundle_adapter.running_adapter()), model], 'maxRssMib': 4096}
     reason = selector_heal.pressure(policy)
     if reason is not None:
         raise selector_heal.HealDeferred(reason)

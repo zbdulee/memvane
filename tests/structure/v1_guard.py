@@ -569,7 +569,7 @@ _API_PARTS = ('api', 'types')
 # settings excepted at its exact count: 31 functions, each forwarding to a
 # distinct config, path or lock implementation; the 31st, safe_learning_root,
 # is the file-system test of a learning namespace that the settings reader's
-# local-learning precedence and the learning workers (shared._safe_root,
+# local-learning precedence and the learning workers (shared_root._safe_root,
 # activation, strip) must share, and types.py cannot hold I/O.
 # SkipPaths and its six methods are the source-policy port. for_generation
 # replaces its existing flat wrapper. Validation, policy construction,
@@ -1260,6 +1260,8 @@ def inspect(config, baseline=None, root=ROOT):
     issues = {f'G{i}': [] for i in range(1, 9)}
     stdlib = _stdlib()
     issues['G1'].extend(errors)
+    issues['G1'].extend(f'pinned_path:{path}' for path in config['pinned_paths']
+                        if not (root / path).exists())
     names = {_module_name(path): path for path in trees}
     for src, tree in trees.items():
         for lineno, dst in _import_targets(tree, src, names):

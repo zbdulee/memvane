@@ -13,7 +13,7 @@ from memvane.learning.context_learning import adapter, global_selector_rules, tr
 from memvane.learning.context_learning.dataset import read_private_json
 from memvane.learning.context_learning.local_cycle import VerifiedLayaTrainer, _atomic_json
 from memvane.learning.context_learning.runtime_setup import attest_runtime
-from memvane.learning.context_learning.shared import resource_report
+from memvane.runtime.api import resource_report
 from memvane.runtime.api import admission_policy, coordinator
 
 

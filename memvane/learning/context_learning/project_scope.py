@@ -150,8 +150,8 @@ def _installations(project=None):
 def _local_installations(project):
     """Bind the project-effective host executing this default enrollment."""
     from . import host_inventory
-    from .selector_heal import running_adapter
-    adapter=running_adapter();home=Path.home().resolve();root=adapter.parents[3]
+    from . import bundle_adapter
+    adapter=bundle_adapter.running_adapter();home=Path.home().resolve();root=adapter.parents[3]
     try:
         relative=adapter.relative_to(home).parts
     except ValueError as exc:
@@ -283,8 +283,8 @@ def _binding(project,root,policy,installs,*,local_only=False,policy_disk=None):
     adapters={str(Path(r['root'])/'memvane/learning/context_learning/adapter.py') for r in installed}
     executing_adapters=adapters
     if local_only:
-        from .selector_heal import running_adapter
-        current=(installed if str(running_adapter()) in adapters else
+        from . import bundle_adapter
+        current=(installed if str(bundle_adapter.running_adapter()) in adapters else
                  _installed_binding(_local_installations(project),local_only=True))
         executing_adapters=adapters | {str(Path(r['root'])/'memvane/learning/context_learning/adapter.py') for r in current}
     if (not isinstance(expected.get('trainerArgv'),list) or len(expected['trainerArgv'])!=3

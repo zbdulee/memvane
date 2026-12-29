@@ -5,7 +5,7 @@ import json
 from unittest import mock
 
 from memvane.learning.context_learning import general_gold_ledger as ledger
-from memvane.learning.context_learning import general_teacher, prequential, shared, teacher_state
+from memvane.learning.context_learning import general_teacher, prequential, shared_root, teacher_state
 from memvane.learning.context_learning.automatic_staging import _quality_ready
 from memvane.learning.tests.fake_teacher_cli_121 import TeacherFixture
 
@@ -31,7 +31,7 @@ class SinglePass(TeacherFixture):
         self.scenario('claude', {'answer': 'empty'})
         self.run_pass()
         self.assertEqual(json.loads(self.cases()['a1'][5])['selected_ids'], [])
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             rows = prequential.admitted(db, self.project, self.grant, statuses=('gold',))
         self.assertEqual([row[1][1] for row in rows], ['a1'])
         self.assertEqual(rows[0][0], 'train')
@@ -50,8 +50,8 @@ class SinglePass(TeacherFixture):
         self.assertEqual(result['status'], 'processed')
         self.assertEqual(self.cases()['a1'][:2], ('queued', None))
         self.assertEqual(self.stage('a1'), 'pre_send_rejected')
-        with shared._db(self.root) as db:
-            self.assertEqual(ledger.retries(db, shared._project_key(self.project), 'a1'), 1)
+        with shared_root._db(self.root) as db:
+            self.assertEqual(ledger.retries(db, shared_root._project_key(self.project), 'a1'), 1)
         fake.write_text(good)
         self.run_pass()
         self.assertEqual(self.runs('claude'), 1)
@@ -89,8 +89,8 @@ class SinglePass(TeacherFixture):
         self.assertEqual(self.runs('codex'), 1)
         statuses = [row[0] for row in self.cases().values()]
         self.assertEqual(statuses.count('pending_review'), 0)
-        with shared._db(self.root) as db:
-            self.assertEqual(ledger.retries(db, shared._project_key(self.project), 'a1'), 0)
+        with shared_root._db(self.root) as db:
+            self.assertEqual(ledger.retries(db, shared_root._project_key(self.project), 'a1'), 0)
         self.expire_waits()
         self.scenario('codex', {})
         self.run_pass()
@@ -170,10 +170,10 @@ class SinglePass(TeacherFixture):
         fake.write_text(good.replace(good.splitlines()[0], '#!/nonexistent/interpreter'))
         for attempt in range(1, 6):
             self.run_pass()
-            with shared._db(self.root) as db:
-                self.assertEqual(ledger.retries(db, shared._project_key(self.project), 'a1'), attempt)
+            with shared_root._db(self.root) as db:
+                self.assertEqual(ledger.retries(db, shared_root._project_key(self.project), 'a1'), attempt)
         self.assertEqual(self.cases()['a1'][:2], ('pending_review', 'gold_attempts_exhausted'))
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             columns = db.execute('PRAGMA table_info(project_gold_attempts)').fetchall()
         self.assertEqual(len(columns), 10)
         fake.write_text(good)
@@ -211,10 +211,10 @@ class SinglePass(TeacherFixture):
 
     def test_s12_interrupted_first_running_goes_to_review_without_call(self):
         self.add('a1', status='first_running')
-        with shared._db(self.root) as db:
-            ledger.reserve(db, shared._project_key(self.project), 'a1', 'first', 'a' * 64, None,
+        with shared_root._db(self.root) as db:
+            ledger.reserve(db, shared_root._project_key(self.project), 'a1', 'first', 'a' * 64, None,
                            rearm=True)
-            ledger.transition(db, shared._project_key(self.project), 'a1', 'first', ('reserved',), 'dispatched')
+            ledger.transition(db, shared_root._project_key(self.project), 'a1', 'first', ('reserved',), 'dispatched')
         self.run_pass()
         self.assertEqual(self.cases()['a1'][:2], ('pending_review', 'interrupted_external_attempt'))
         self.assertEqual(self.stage('a1'), 'dispatched_uncertain')
@@ -223,8 +223,8 @@ class SinglePass(TeacherFixture):
 
 class Ledger(TeacherFixture):
     def test_rearm_only_for_refused_or_pre_send_and_never_for_v1(self):
-        key = shared._project_key(self.project)
-        with shared._db(self.root) as db:
+        key = shared_root._project_key(self.project)
+        with shared_root._db(self.root) as db:
             ledger.reserve(db, key, 'r', 'first', 'b' * 64, None, rearm=True)
             ledger.transition(db, key, 'r', 'first', ('reserved',), 'provider_refused')
             with self.assertRaisesRegex(ValueError, 'gold_attempt_already_reserved'):

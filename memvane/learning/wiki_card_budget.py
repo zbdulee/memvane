@@ -118,7 +118,7 @@ def _selection_state(config: dict, project_root: Path):
             from memvane.learning.context_learning.learning_profile import selection_root
             return selection_root(config, project_root)
         if shared.get('trialSelection') is True:
-            from memvane.learning.context_learning.shared import _safe_root
+            from memvane.learning.context_learning.shared_root import _safe_root
             return _safe_root(config, project_root)
     return _private_state(config, Path(project_root), create=False)
 
@@ -175,12 +175,6 @@ def selector_tokenizers(config: dict, project_root) -> list[tuple[str, str]]:
     except Exception:  # noqa: BLE001
         pass
     return found
-
-
-def selector_tokenizer(config: dict, project_root) -> tuple[str, str] | None:
-    """The first usable selector tokenizer, or None."""
-    found = selector_tokenizers(config, project_root)
-    return found[0] if found else None
 
 
 def count_exact_detailed(texts: list[str], tokenizer: tuple[str, str] | None

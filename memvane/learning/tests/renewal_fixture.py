@@ -14,7 +14,7 @@ from unittest import mock
 from tests.support.case import FixtureCase
 from memvane.learning import default_enrollment, project_learning_setup as setup
 from memvane.learning.context_learning import adapter, dataset, host_inventory
-from memvane.learning.context_learning import learning_profile, project_scope, selector_heal, shared
+from memvane.learning.context_learning import bundle_adapter, learning_profile, project_scope, selector_heal
 from memvane.learning.context_learning.inference_identity import file_sha
 from memvane.learning.context_learning.store import canonical
 
@@ -60,7 +60,7 @@ class RenewalFixture(FixtureCase):
     def select(self, host='codex', version='1.0.16', marker='B'):
         self.running=self.bundle(host,version,marker)
         self.host=host
-        shared.__file__=str(self.running/'memvane/learning/context_learning/shared.py')
+        bundle_adapter.__file__=str(self.running/'memvane/learning/context_learning/bundle_adapter.py')
         # Repository identity comes from the production allowlist, in each
         # host's real shape: Codex lists {git, url}, Claude records {github, repo}.
         from memvane.learning.context_learning import adapter_binding
@@ -85,8 +85,8 @@ class RenewalFixture(FixtureCase):
 
     def setUp(self):
         super().setUp()
-        original_shared=shared.__file__
-        self.addCleanup(setattr,shared,'__file__',original_shared)
+        original_bundle_adapter=bundle_adapter.__file__
+        self.addCleanup(setattr,bundle_adapter,'__file__',original_bundle_adapter)
         self.project=self.home/'project'
         self.settings=self.project/'.memvane/settings.json'
         self.write(self.settings,{'name':'fixture'})
@@ -119,7 +119,7 @@ class RenewalFixture(FixtureCase):
             ('memvane.learning.context_learning.project_scope._code_snapshot',{'side_effect':self.snapshot}),
             ('memvane.learning.context_learning.project_scope.code_identity',{'side_effect':self.code}),
             ('memvane.learning.context_learning.inference_identity.code_identity',{'side_effect':self.code}),
-            ('memvane.learning.context_learning.selector_heal.running_adapter',{'side_effect':lambda:self.running/'memvane/learning/context_learning/adapter.py'}),
+            ('memvane.learning.context_learning.bundle_adapter.running_adapter',{'side_effect':lambda:self.running/'memvane/learning/context_learning/adapter.py'}),
             ('memvane.learning.context_learning.selector_heal.official_runtime',{'return_value':(str(self.runtime),str(self.model))}),
             ('memvane.learning.context_learning.selector_heal.pressure',{'return_value':None}),
             ('memvane.learning.context_learning.selector_heal.heal',{'return_value':{'status':'selector_ready'}}),

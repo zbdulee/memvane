@@ -20,8 +20,7 @@ import json
 from unittest import mock
 
 from memvane.learning.context_learning import general_gold_ledger as ledger
-from memvane.learning.context_learning import (case_rotation, edit_git_migration, general_teacher,
-                                               prompt_retirement, seam, shared)
+from memvane.learning.context_learning import case_rotation, edit_git_migration, general_teacher, prompt_retirement, seam, shared_root, shared_queue
 from memvane.learning.context_learning.contracts import digest
 from memvane.learning.context_learning.state_model import ABSENT, M1, M1U, M2
 from memvane.learning.tests.fake_teacher_cli_121 import TeacherFixture, edit_sample
@@ -112,7 +111,7 @@ class TeacherPassTable(ParkMixin, TeacherFixture):
         super().setUp()
         self.install_scope()
         self.spare = 0
-        self.key = shared._project_key(self.project)
+        self.key = shared_root._project_key(self.project)
 
     # -- states, made by the real writers ------------------------------------
     def build(self, state):
@@ -124,7 +123,7 @@ class TeacherPassTable(ParkMixin, TeacherFixture):
         sample, _bodies = self.add(RID)
         if state == 'first_running':
             # A pass that stopped after its claim committed (the two statements of the claim).
-            with shared._db(self.root) as db:
+            with shared_root._db(self.root) as db:
                 ledger.reserve(db, self.key, RID, 'first', digest(json.dumps(sample)), None, rearm=True)
                 db.execute("UPDATE cases SET status='first_running' WHERE request_id=?", (RID,))
         elif state == 'gold':
@@ -147,7 +146,7 @@ class TeacherPassTable(ParkMixin, TeacherFixture):
         elif name == 'launch_deferred':
             self.defer_at = ('reserved',)
         elif name == 'not_sent_fifth_time':
-            with shared._db(self.root) as db:
+            with shared_root._db(self.root) as db:
                 for _ in range(ledger.RETRY_LIMIT - 1):
                     ledger.add_retry(db, self.key, RID)
             with monitor:  # No resource monitor: the call fails before anything is sent.
@@ -162,7 +161,7 @@ class TeacherPassTable(ParkMixin, TeacherFixture):
         elif name == 'input_over_budget':
             self.proposal['maxInputBytes'] = 16
         elif name == 'kept_answer_changed':
-            with shared._db(self.root) as db:
+            with shared_root._db(self.root) as db:
                 db.execute("UPDATE cases SET first='{}' WHERE request_id=? AND status='first_done'", (RID,))
         elif name == 'consent_withdrawn':
             with mock.patch.object(general_teacher, '_consent_file_v2',
@@ -236,14 +235,14 @@ class TeacherPassTable(ParkMixin, TeacherFixture):
             text = '---\ntitle: card\n---\n%s body\n' % candidate['candidate_id']
             candidate['revision_sha256'] = digest(text)
             sources[candidate['candidate_id']] = text
-        with mock.patch.object(shared, '_safe_root', return_value=self.root), \
-                mock.patch.object(shared, '_policy', return_value={}), \
-                mock.patch.object(shared, '_consent', return_value=True):
-            return shared.enqueue({}, self.project, sample, sources)
+        with mock.patch.object(shared_root, '_safe_root', return_value=self.root), \
+                mock.patch.object(shared_root, '_policy', return_value={}), \
+                mock.patch.object(shared_root, '_consent', return_value=True):
+            return shared_queue.enqueue({}, self.project, sample, sources)
 
     def leave_use(self):
         """The case leaves use the way a pass finds its consent or source changed."""
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             db.execute("UPDATE cases SET use_state='historical',error='consent_or_source_changed' "
                        "WHERE request_id=? AND use_state='active'", (RID,))
 
@@ -337,26 +336,26 @@ class TeacherPassTable(ParkMixin, TeacherFixture):
         self.assertEqual(invariants.check(self.home / 'no-namespace'), [])
         sample, _bodies = self.add(RID)
         payload = digest(json.dumps(sample))
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             ledger.ensure(db)
             db.execute("UPDATE cases SET status='first_running' WHERE request_id=?", (RID,))
         self.assertEqual(invariants.check(self.root), ['I-1 a1 first_running with ledger None'])
         self.tearDown_cell()
         self.park()
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             db.execute("UPDATE cases SET first=? WHERE request_id=?",
                        (json.dumps({'choice': {'selected_ids': []}}), RID))
         self.assertEqual(invariants.check(self.root), ['I-2 a1 kept answer does not match the ledger'])
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             db.execute("UPDATE project_gold_attempts SET stage='dispatched_uncertain'")
         self.assertEqual(invariants.check(self.root), ['I-2 a1 first_done with ledger dispatched_uncertain'])
         self.tearDown_cell()
         self.add(RID)
         self.run_pass()
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             db.execute("UPDATE project_gold_attempts SET stage='answer_received'")
         self.assertEqual(invariants.check(self.root), ['I-3 a1 gold with ledger answer_received'])
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             db.execute("UPDATE project_gold_attempts SET stage='committed'")
             db.execute('INSERT INTO project_gold_attempts VALUES (?,?,?,?,?,NULL,NULL,NULL,1,1)',
                        (self.key, 'again', 'first', payload, 'dispatched'))
@@ -364,13 +363,13 @@ class TeacherPassTable(ParkMixin, TeacherFixture):
             db.execute("UPDATE project_gold_attempts SET input_sha256=? WHERE request_id='again'", (sha,))
         self.assertEqual(invariants.check(self.root), ['G-1 input %s asked 2 times' % sha[:12]])
         # A proven non-transmission may be asked again.
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             db.execute("UPDATE project_gold_attempts SET stage='pre_send_rejected' WHERE request_id='again'")
         self.assertEqual(invariants.check(self.root), [])
 
     def tearDown_cell(self):
         """Back to an empty namespace between cells (same fixture, new rows)."""
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             ledger.ensure(db)
             ledger.ensure_retries(db)
             for table in ('cases', 'project_gold_attempts', 'project_gold_retries'):
@@ -390,7 +389,7 @@ class LedgerTable(TeacherFixture):
 
     def setUp(self):
         super().setUp()
-        self.key = shared._project_key(self.project)
+        self.key = shared_root._project_key(self.project)
         from memvane.learning.context_learning import default_teacher
         settle = lambda new: lambda db: default_teacher._settle(db, self.key, RID, new, 'fixture_code')
         move = lambda expected, new: lambda db: ledger.transition(db, self.key, RID, 'first', expected, new)
@@ -410,7 +409,7 @@ class LedgerTable(TeacherFixture):
         }
 
     def at(self, stage):
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             ledger.ensure(db)
             db.execute('DELETE FROM project_gold_attempts')
             if stage != ABSENT:
@@ -418,7 +417,7 @@ class LedgerTable(TeacherFixture):
                            (self.key, RID, 'first', 'a' * 64, stage))
 
     def stage(self):
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             return ledger.stage(db, self.key, RID, 'first') or ABSENT
 
     def test_every_stage_under_every_operation_ends_where_the_model_says(self):
@@ -428,7 +427,7 @@ class LedgerTable(TeacherFixture):
             with self.subTest(stage=stage, event=event):
                 self.at(stage)
                 try:
-                    with shared._db(self.root) as db:
+                    with shared_root._db(self.root) as db:
                         self.operations[event](db)
                 except ValueError as exc:
                     # A refused operation names its conflict and changes nothing.

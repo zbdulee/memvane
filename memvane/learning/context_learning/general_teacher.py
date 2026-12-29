@@ -5,6 +5,7 @@ answers must agree exactly. This does not grant model promotion, and uncertain
 dispatches require human review rather than an automatic paid retry.
 """
 from contextlib import contextmanager
+from memvane.runtime import api as runtime_api
 from memvane.runtime.api import provider_job,provider_call,provider_popen,provider_checkpoint
 from memvane.runtime.types import PreSendDeferred
 from memvane.kernel.resource_deferred import ResourceDeferred
@@ -26,12 +27,18 @@ from . import codex_adapter, general_gold_ledger as ledger
 from .contracts import EDIT_SCHEMA, digest, validate_request
 from .dataset import read_private_json
 from .egress_guard import inspect_payload
-from .shared import _case_active, _db, _policy, _project_key, resource_report
+from .shared_cases import _case_active
+from .shared_root import _db, _policy, _project_key
 from .store import canonical
 from memvane.kernel.process import stop_owned as _stop_owned
 from .transport import _unique_object
 
 CONSENT_NAME='project-teacher-consent.json'
+
+
+def resource_report(policy,**options):
+    """The host sample, looked up at call time like the other workers' samples."""
+    return runtime_api.resource_report(policy,**options)
 
 
 def _process_usage(pid):

@@ -104,20 +104,17 @@ class MeasureChecks(FixtureCase):
         body = '\n' + RARE[0] * 500 + '\n'
         self.assertLessEqual(budget.estimate(body), 700,
                              'a per-character guess would let this body through')
-        tokenizer = budget.selector_tokenizer({}, self.p.root)
+        tokenizer = self.p.tokenizer
         measured = budget.measure_card(card_text(body), tokenizer)
         self.assertEqual((measured['method'], measured['fits'], measured['size']),
                          (budget.METHOD_TOKENIZER, False, fake_count(body)))
-
-    def test_any_user_selector_counts_for_a_project_without_one(self):
-        self.assertEqual(budget.selector_tokenizer({}, self.p.root), self.p.tokenizer)
 
     def test_no_selector_tokenizer_means_unmeasured_not_guessed(self):
         bare = Fixture(self, selector=False, name='bare')
         other_home = self.tmp / 'other-home'
         other_home.mkdir(mode=0o700)
         with patch.dict(os.environ, {'HOME': str(other_home)}):
-            self.assertIsNone(budget.selector_tokenizer({}, bare.root))
+            self.assertEqual(budget.selector_tokenizers({}, bare.root), [])
         measured = budget.measure_card(card_text('\n' + LONG_SUMMARY + '\n'), None)
         self.assertEqual((measured['fits'], measured['size'], measured['method'], measured['reason']),
                          (True, None, budget.METHOD_UNAVAILABLE, 'tokenizer_unavailable'))

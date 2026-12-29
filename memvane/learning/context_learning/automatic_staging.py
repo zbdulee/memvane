@@ -1,6 +1,6 @@
 """Normal-worker local training with no trial or active pointer publication.
 
-This is invoked by shared.train_due under the same worker lock and resource
+This is invoked by shared_train.train_due under the same worker lock and resource
 monitor as the existing scheduler. It uses only v2 authorization cohort rows.
 An insufficient validation cohort leaves a hash-pinned trained artifact staged.
 """
@@ -13,6 +13,7 @@ import time
 
 from memvane.diagnostics.api import telemetry_emit
 
+from .bundle_adapter import adapter_path
 from .automatic_cohort import training_and_validation
 from .contracts import digest
 from .local_cycle import VerifiedLayaTrainer, _hash, ResourceDeferred, record_resource_defer
@@ -52,10 +53,10 @@ def _trainer(policy, factory, *, root=None, control=None, fds=(), coordination_f
         trainer=factory(policy)
         trainer.learning_control=control;trainer.inherited_fds=fds;trainer.coordination_fd=coordination_fd
         return trainer
-    adapter = Path(__file__).with_name('adapter.py').resolve()
+    adapter = adapter_path().resolve()
     if Path(policy['trainerArgv'][1]).resolve() != adapter:
         raise ValueError('invalid_shared_trainer')
-    from .shared import resource_report
+    from memvane.runtime.api import resource_report
     trainer = VerifiedLayaTrainer(policy['trainerArgv'], proof_cache_dir=root,
         deadline=deadline,
         max_seconds=policy['safetySeconds'], max_rss_mib=policy['maxRssMib'],
@@ -82,7 +83,7 @@ def _quality_ready(train, validation, cohort, *, min_nonempty=0):
 def train_due_staged(root, policy, grant, *, trainer_factory=None, coordinator=None):
     from memvane.runtime.api import preparation
     from memvane.runtime.types import WakeRetry
-    from .shared import resource_report
+    from memvane.runtime.api import resource_report
     try:
         with preparation():prepared=_prepare_staged(root,policy,grant)
     except ResourceDeferred as exc:
@@ -156,7 +157,8 @@ def job_family(policy):
 
 
 def _prepare_staged(root,policy,grant):
-    from .shared import _db, _case_active
+    from .shared_cases import _case_active
+    from .shared_root import _db
     from .adapter import EDIT_INPUT_VIEW, model_identity
     from .learning_queue import FINAL_BLOCKS, LearningQueue
     root = Path(root)
@@ -175,7 +177,7 @@ def _prepare_staged(root,policy,grant):
         cohort_train, validation = training_and_validation(db, _project(root, grant), grant)
         frozen=prequential.candidate_job(db,grant) if sequential else None
     if frozen is not None and frozen['id'] in prequential.rejected_cycles(root):frozen=None
-    # The shared case table stops capture at 2,000 rows (``shared.enqueue`` ``queue_full``),
+    # The shared case table stops capture at 2,000 rows (``shared_queue.enqueue`` ``queue_full``),
     # so a default-teacher namespace never reaches this bound.
     if len(cohort_train)>2000 or len(validation)>2000:
         return {'status':'cohort_source_revoked'}
@@ -260,14 +262,14 @@ def _prepare_staged(root,policy,grant):
 
 
 def _train_pinned(root,policy,grant,job,queue,train,validation,cohort_train,*,trainer_factory=None,claim_fd=None,coordination=None,continuation=False):
-    from .shared import _case_active, _db, read_only_validation
+    from .shared_cases import _case_active
+    from .shared_root import _db, read_only_validation
     from .adapter import EDIT_INPUT_VIEW
     from .training_source import stage_authorization, training_cutoff, training_request
     from memvane.runtime.api import admission_policy
     controller,(coord_fd,admission)=coordination
     from .trainer_footprint import record
-    # The policy as configured: the control is part of the training request's identity
-    # (``train-intent.json``), so a measured estimate never changes a job's identity.
+    # The configured policy, not measured estimates: it is part of the job's identity (``train-intent.json``).
     control={'schema':1,'root':str(controller.root),'policy':admission_policy(policy),
              'namespace':queue.scope,'job_id':job['id']}
     fds=tuple(fd for fd in (claim_fd,coord_fd) if fd is not None)
@@ -428,7 +430,9 @@ def _requeue_after_trainer(queue, cycle_id, exc, *, deferred, advanced):
 def _evaluate_staged(root,policy,grant,job,stage,train,validation,cohort_train,*,trainer_factory,coordination):
     from .evaluation_queue import EvaluationQueue
     from memvane.runtime.api import admission_policy
-    from .shared import _db,_predict,_case,_case_active,read_only_validation
+    from .shared_queue import _predict
+    from .shared_cases import _case, _case_active
+    from .shared_root import _db, read_only_validation
     from .adapter import EDIT_INPUT_VIEW
     from .training_source import comparison_holdout
     cycle_id=job['id'];project=_project(root, grant);grant_sha=proposal_sha256(grant)
@@ -477,7 +481,7 @@ def _evaluate_staged(root,policy,grant,job,stage,train,validation,cohort_train,*
 def evaluate_pending(root,policy,cycle_id,*,trainer_factory=None,coordinator=None):
     """Quality-only recovery: never reserves or calls a training operation."""
     from memvane.runtime.api import preparation
-    from .shared import resource_report
+    from memvane.runtime.api import resource_report
     from memvane.runtime.api import coordinator as Coordinator
     try:
         with preparation():prepared=_prepare_evaluation(root,policy,cycle_id)
@@ -501,7 +505,8 @@ def evaluate_pending(root,policy,cycle_id,*,trainer_factory=None,coordinator=Non
 
 
 def _prepare_evaluation(root,policy,cycle_id):
-    from .shared import _db,_case_active,read_only_validation
+    from .shared_cases import _case_active
+    from .shared_root import _db, read_only_validation
     from .learning_queue import LearningQueue
     from .evaluation_queue import EvaluationQueue
     from memvane.runtime.api import coordinator as Coordinator
@@ -551,7 +556,9 @@ def _prepare_evaluation(root,policy,cycle_id):
 
 
 def _evaluate_impl(root,policy,grant,stage,train,validation,cohort_train,*,cycle_id,project,grant_sha,folder,incumbent,trainer_factory,control,fds,coord_fd,quality_epoch,job=None):
-    from .shared import _db,_predict,_case,_case_active,read_only_validation
+    from .shared_queue import _predict
+    from .shared_cases import _case, _case_active
+    from .shared_root import _db, read_only_validation
     from .adapter import EDIT_INPUT_VIEW
     from .training_source import comparison_holdout
     artifact=Path(stage['artifactPath'])

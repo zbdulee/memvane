@@ -23,7 +23,7 @@ from memvane.learning import default_enrollment as enrollment, project_learning_
 from memvane.learning.context_learning import learning_profile as profile, project_scope as scope
 from memvane.learning.context_learning import teacher_consent, teacher_state
 from memvane.learning.context_learning.dataset import read_private_json
-from memvane.learning.context_learning.shared import _project_key
+from memvane.learning.context_learning.shared_root import _project_key
 from memvane.learning.context_learning.store import canonical
 from memvane.learning.context_learning.training_cursor import _sync
 from memvane.learning.project_learning_recovery import _recovery_read, _recovery_target, _restore_bytes

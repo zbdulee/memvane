@@ -14,7 +14,7 @@ from memvane.learning.context_learning import general_gold_ledger as ledger
 from memvane.learning.context_learning.egress_guard import inspect_payload
 from memvane.learning.context_learning.store import canonical
 from memvane.learning.context_learning.contracts import digest, request
-from memvane.learning.context_learning.shared import _db_at, _project_key
+from memvane.learning.context_learning.shared_root import _db_at, _project_key
 
 
 class Checks(unittest.TestCase):

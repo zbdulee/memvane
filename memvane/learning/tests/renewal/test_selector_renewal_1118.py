@@ -6,7 +6,8 @@ import shutil
 from unittest.mock import patch
 
 from memvane.learning import default_renewal, default_renewal_plan as planning, selector_maintenance
-from memvane.learning.context_learning import learning_profile, project_scope, selector_heal, shared
+from memvane.learning.context_learning import bundle_adapter
+from memvane.learning.context_learning import learning_profile, project_scope, selector_heal
 from memvane.learning.tests.integration import global_admission_fixture
 from memvane.learning.tests.renewal_fixture import RenewalFixture
 from tests.support.case import FixtureCase
@@ -18,7 +19,7 @@ SELECTOR_WARM = selector_heal.warm
 FIRST_RELEASE = r'''
 import json, shutil, sys
 from pathlib import Path
-from memvane.learning.context_learning import project_scope, seam, shared, store
+from memvane.learning.context_learning import project_scope, seam, shared as released_shared, store
 from memvane.learning.context_learning.contracts import digest
 from memvane.learning.tests.fake_teacher_cli_121 import edit_sample
 from memvane.learning.tests.integration.test_global_selector import _TwoProjectGlobalFixture
@@ -49,7 +50,7 @@ try:
     cfg = find_project_config(str(case.project))['config']
     assert store.capture(sample, enabled=True, state_dir=seam._private_state(cfg, case.project),
                          compact_sources=sources) == 'stored'
-    assert shared.enqueue(cfg, case.project, sample, sources) == 'queued'
+    assert released_shared.enqueue(cfg, case.project, sample, sources) == 'queued'
     outcome = case.run_project(case.project)
     assert outcome['teacher']['outcomes'] == ['gold'], outcome
     result = {key: str(getattr(case, key)) for key in (
@@ -139,7 +140,7 @@ class HistoricalCacheRenewal(FixtureCase):
         from memvane.journal.api import ledger_read_json
         from memvane.kernel import memvane_version
         from memvane.learning import selector_renewal_observation as observation
-        from memvane.learning.context_learning import global_selector, global_selector_apply, global_selector_read, shared
+        from memvane.learning.context_learning import global_selector, global_selector_apply, global_selector_read
         from memvane.learning.tests.integration.test_global_selector import READY, _RecordingTrainer
         from memvane.runtime.api import coordinator, sync_owner
         from tests.support.fake_provider import FixtureProvider
@@ -162,9 +163,9 @@ class HistoricalCacheRenewal(FixtureCase):
                 patch('memvane.learning.context_learning.host_inventory._project_listing', side_effect=bundle_listing), \
                 patch('memvane.learning.context_learning.adapter_binding._codex_installed',
                       return_value=listing['codex']), \
-                patch.object(selector_heal, 'running_adapter', side_effect=lambda: roots[selected[0]] /
+                patch.object(bundle_adapter, 'running_adapter', side_effect=lambda: roots[selected[0]] /
                              'memvane/learning/context_learning/adapter.py'), \
-                patch.object(shared, '__file__', str(roots[order[0]] / 'memvane/learning/context_learning/shared.py')), \
+                patch.object(bundle_adapter, '__file__', str(roots[order[0]] / 'memvane/learning/context_learning/bundle_adapter.py')), \
                 patch.object(selector_heal, 'official_runtime', return_value=(data['runtime_file'], data['model'])), \
                 patch.object(selector_maintenance, '_heal_and_warm', return_value=None):
             FixtureProvider().install(fixture)

@@ -15,7 +15,7 @@ from pathlib import Path
 import sys
 from unittest import mock
 
-from memvane.learning.context_learning import edit_git_migration, general_teacher, shared
+from memvane.learning.context_learning import edit_git_migration, general_teacher, shared_root
 from memvane.learning.context_learning.contracts import digest, request
 from memvane.learning.context_learning.store import canonical
 from tests.support.case import FixtureCase
@@ -352,22 +352,22 @@ class TeacherFixture(FixtureCase):
             sample, bodies = edit_sample(request_id, host=host, **options)
         if captured_at is None:
             captured_at = 1000 + len(self.cases())
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             db.execute('INSERT INTO cases (project_key,project_root,request_id,input_sha256,sample,'
                        'bodies,corpus_fingerprint,captured_at,split,family_keys,use_state,status) '
                        'VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
-                       (shared._project_key(self.project), str(self.project), request_id,
+                       (shared_root._project_key(self.project), str(self.project), request_id,
                         digest(canonical(sample)), canonical(sample), canonical(bodies), 'corpus',
                         captured_at, 'train', '[]', 'active', status))
         return sample, bodies
 
     def cases(self):
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             return {row[0]: row[1:] for row in db.execute(
                 'SELECT request_id,status,error,use_state,first,second,gold FROM cases')}
 
     def stage(self, request_id):
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             row = db.execute("SELECT stage FROM project_gold_attempts WHERE request_id=?",
                              (request_id,)).fetchone()
         return row[0] if row else None

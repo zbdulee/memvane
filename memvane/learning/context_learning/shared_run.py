@@ -1,8 +1,4 @@
-"""Worker runs: the metered detached run, the hook launch and the training-only pass.
-
-``shared`` re-exports every name here and keeps the patch seams: a body reads
-each name it shares with ``shared`` through that module when it runs.
-"""
+"""Shared learning pass, worker requests, telemetry and candidate application."""
 from __future__ import annotations
 
 import fcntl
@@ -15,7 +11,11 @@ import threading
 import time
 from pathlib import Path
 
-from .shared_dispatch import write_full_worker_request
+from memvane.diagnostics.api import telemetry_emit
+from memvane.kernel.resource_deferred import ResourceDeferred
+from memvane.runtime import api as runtime_api
+
+from . import dataset, shared_cases, shared_dispatch, shared_queue, shared_root, shared_train
 
 
 class _SelfMeter:
@@ -75,9 +75,9 @@ def run(root, *, project=None, sync_config=None, wait_for_lock=False):
     if present(root) or marker:
         if project is None:
             from .learning_profile import NAME
-            project=Path(_shared.read_private_json(root/NAME)['proposal']['projectRoot'])
-        return _shared.run_training_pending(root,project)
-    if _shared._policy(root).get('_runtime_authorization_v2') is True:
+            project=Path(dataset.read_private_json(root/NAME)['proposal']['projectRoot'])
+        return run_training_pending(root,project)
+    if shared_root._policy(root).get('_runtime_authorization_v2') is True:
         # The generic local-review import scans every historical queued row.
         # A v2 normal worker admits fresh ticket cases inside _run_impl only.
         sync_config = None
@@ -90,7 +90,7 @@ def run(root, *, project=None, sync_config=None, wait_for_lock=False):
                       "op": "shared_worker", "runtime_kind": "local_worker",
                       "model_version": os.environ.get("QMD_JOB_MODEL_VERSION") or "base"}
     worker_started = time.monotonic()
-    meter = _shared._SelfMeter() if telemetry_job else None
+    meter = _SelfMeter() if telemetry_job else None
     worker_status = "error"
     before_report = {}
     if telemetry_job:
@@ -99,17 +99,17 @@ def run(root, *, project=None, sync_config=None, wait_for_lock=False):
             queue_wait = max(0.0, (time.time() - queued_at) * 1000)
         except ValueError:
             queue_wait = None
-        _shared.telemetry_emit(telemetry_path, "started", queue_wait_ms=queue_wait,
+        telemetry_emit(telemetry_path, "started", queue_wait_ms=queue_wait,
                            **telemetry_meta)
         meter.start()
     try:
         if telemetry_job:
             try:
-                before_report = _shared.resource_report(_shared._policy(root), detailed=True)
+                before_report = runtime_api.resource_report(shared_root._policy(root), detailed=True)
             except Exception:
                 before_report = {}
-        synced = _shared.sync_reviewed(sync_config, project) if sync_config is not None else None
-        result = _shared._run_impl(root, project=project, wait_for_lock=wait_for_lock)
+        synced = shared_queue.sync_reviewed(sync_config, project) if sync_config is not None else None
+        result = _run_impl(root, project=project, wait_for_lock=wait_for_lock)
         if synced is not None:
             result = {**result, 'synced': synced}
         worker_status = ("error" if result["status"] == "failed" else
@@ -124,10 +124,10 @@ def run(root, *, project=None, sync_config=None, wait_for_lock=False):
         if telemetry_job:
             resources = meter.stop()
             try:
-                after_report = _shared.resource_report(_shared._policy(root), detailed=True)
+                after_report = runtime_api.resource_report(shared_root._policy(root), detailed=True)
             except Exception:
                 after_report = {}
-            _shared.telemetry_emit(telemetry_path, "finished", status=worker_status,
+            telemetry_emit(telemetry_path, "finished", status=worker_status,
                                error_code="worker_failed" if worker_status == "error" else None,
                                resources={**resources, "before": before_report,
                                           "after": after_report},
@@ -137,7 +137,7 @@ def run(root, *, project=None, sync_config=None, wait_for_lock=False):
 
 def _run_impl(root, *, project=None, wait_for_lock=False):
     root = Path(root)
-    policy = _shared._policy(root)
+    policy = shared_root._policy(root)
     automatic_grant = None
     if policy.get('_runtime_authorization_v2') is True:
         from .runtime_authorization import require_operation
@@ -182,16 +182,16 @@ def _run_impl(root, *, project=None, wait_for_lock=False):
         teacher = {"status": "disabled"}
         if automatic_grant is None:
             seen = set()
-            while (root / "experimental-checkpoint.json").exists() and not _shared.trial_eligible(root, max_seconds=5):
-                pointer = _shared.read_private_json(root / "experimental-checkpoint.json")
+            while (root / "experimental-checkpoint.json").exists() and not shared_cases.trial_eligible(root, max_seconds=5):
+                pointer = dataset.read_private_json(root / "experimental-checkpoint.json")
                 if pointer.get("cycle_id") in seen:
                     raise ValueError("shared_rollback_cycle")
                 seen.add(pointer.get("cycle_id"))
-                _shared.rollback(root)
+                shared_train.rollback(root)
         observation = ({'status': 'skipped_staged_authorization'}
                        if automatic_grant is not None else
-                       _shared.observe_trial(root, policy))
-        cycle = _shared.train_due(root, policy)
+                       shared_train.observe_trial(root, policy))
+        cycle = shared_train.train_due(root, policy)
         return {"status": cycle["status"], "observation": observation,
                 "teacher": teacher, "cycle": cycle}
     finally:
@@ -202,7 +202,7 @@ def _run_impl(root, *, project=None, wait_for_lock=False):
 
 def launch(config, project, *, parent_id=None, episode=None,
            after_index=False):
-    root = _shared._safe_root(config, project)
+    root = shared_root._safe_root(config, project)
     if root is None:
         return {"status": "disabled"}
     from . import project_scope
@@ -213,19 +213,19 @@ def launch(config, project, *, parent_id=None, episode=None,
         flags=config.get('contextLearning',{})
         if flags.get('capture') is not True or flags.get('autoCycle') is not True:
             return {'status':'disabled'}
-        try:granted=_shared._policy(root)
+        try:granted=shared_root._policy(root)
         except ValueError as exc:
             # The enable fence: a capture queued under it waits; no worker starts.
             if str(exc)=='project_scope_teacher_enable_pending':return {'status':'teacher_enable_pending'}
             raise
         project_scope.require(root,granted,'local_train')
         from memvane.learning import project_learning_setup
-        if project_learning_setup.synthetic_local_only(root,project,_shared._policy(root)):
+        if project_learning_setup.synthetic_local_only(root,project,shared_root._policy(root)):
             # Editing/capture must not start the expressly manual QA job.
             return {'status':'manual_synthetic_training_required'}
     from .learning_profile import present,SCHEMA
     selected_profile=present(root) or config.get('sharedLearning',{}).get('profile')==SCHEMA
-    policy = _shared._policy(root)
+    policy = shared_root._policy(root)
     # A selected profile's normal worker is training/evaluation only. Let the
     # durable wake own its start, admission and retries instead of spawning a
     # competing detached trainer directly from the hook. General project and
@@ -241,14 +241,14 @@ def launch(config, project, *, parent_id=None, episode=None,
     job_id = "worker:" + secrets.token_hex(12)
     queued_at = time.time()
     pointer_path = root / "experimental-checkpoint.json"
-    version = (_shared.read_private_json(pointer_path).get("cycle_id", "base")
+    version = (dataset.read_private_json(pointer_path).get("cycle_id", "base")
                if pointer_path.exists() else "base")
     metadata = {"job_id": job_id, "parent_id": parent_id,
                 "episode": episode, "op": "shared_worker",
                 "runtime_kind": "local_worker", "model_version": version}
-    _shared.telemetry_emit(root / "job-telemetry.jsonl", "queued",
+    telemetry_emit(root / "job-telemetry.jsonl", "queued",
                        ts=queued_at, **metadata)
-    write_full_worker_request(root, after_index=after_index, job={
+    shared_dispatch.write_full_worker_request(root, after_index=after_index, job={
         "QMD_JOB_ID": job_id, "QMD_JOB_PARENT_ID": parent_id or "",
         "QMD_JOB_EPISODE": str(episode) if episode is not None else "",
         "QMD_JOB_QUEUED_AT": str(queued_at),
@@ -271,12 +271,12 @@ def wake_after_index(project):
     try:
         owner = requested.resolve(strict=True)
         cfg=config.find_project_config(str(owner))['config']
-        enrolled=_shared._safe_root(cfg,owner)
+        enrolled=shared_root._safe_root(cfg,owner)
         from . import project_scope
         if enrolled is None or not project_scope.present(enrolled):
             return {"status": "ignored"}
-        project_scope.require(enrolled,_shared._policy(enrolled),'local_train')
-        return _shared.launch(cfg,owner,after_index=True)
+        project_scope.require(enrolled,shared_root._policy(enrolled),'local_train')
+        return launch(cfg,owner,after_index=True)
     except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
         return {"status": "ignored"}
 
@@ -309,7 +309,7 @@ def _global_handoff(root, project, policy, cfg):
     from memvane.runtime.types import WakeRetry
     try:
         handed = global_selector_handoff.handoff_from_project(root, project)
-    except _shared.ResourceDeferred as exc:
+    except ResourceDeferred as exc:
         retry = WakeRetry.from_resource(exc)
         return {'status': 'deferred_resource', 'reason': retry.reason, 'retryInSeconds': retry.delay}
     details = handed['global']
@@ -331,13 +331,33 @@ def _scoped_precheck(root, project, policy, cfg):
         from .general_teacher import read_weekly_quota
         try:
             read_weekly_quota()
-        except _shared.ResourceDeferred as exc:
+        except ResourceDeferred as exc:
             return {'status': 'deferred_resource', 'reason': str(exc)}
         except ValueError as exc:
             msg = str(exc)
             return {'status': 'deferred_quota',
                     'reason': msg if msg in ('weekly_quota_checkpoint', 'weekly_quota_unavailable') else 'weekly_quota_unavailable'}
     return None
+
+
+def _profile_apply(root,policy,profile,result):
+    if profile and profile['autoApply'] and result['status'] in ('staged_evaluated','already_staged_evaluated'):
+        from .candidate_apply import apply_candidate
+        answer=apply_candidate(root,policy,result['cycle_id'])
+        if (root/shared_root.DATABASE_NAME).exists():
+            from .candidate_close import close_judged
+            from .evaluation_queue import EvaluationQueue
+            queue=EvaluationQueue(root);job=queue.get('evaluate:'+result['cycle_id'])
+            # Both profiles: a judged candidate is closed so no later pass applies it again.
+            if close_judged(root,result['cycle_id'],answer,queue) is None and job is not None:
+                if answer['status']=='apply_deferred':queue.defer(job['id'],'apply_resource')
+                elif answer['status'] in ('applied','already_applied'):queue.finish(job['id'],'completed')
+                elif answer['status']=='apply_blocked':
+                    from .candidate_close import unapplied
+                    unapplied(root,result['cycle_id'],answer,queue,job)
+        return answer
+    return result
+
 
 
 def run_training_pending(root,project):
@@ -347,8 +367,8 @@ def run_training_pending(root,project):
     from memvane.runtime.api import coordination_lock as _lock
     root,project=Path(root),Path(project)
     cfg=config.find_project_config(str(project))['config']
-    if _shared._safe_root(cfg,project)!=root:return {'status':'disabled'}
-    policy=_shared._policy(root)
+    if shared_root._safe_root(cfg,project)!=root:return {'status':'disabled'}
+    policy=shared_root._policy(root)
     if policy.get('_runtime_authorization_v2') is not True:return {'status':'disabled'}
     from memvane.learning import project_learning_setup
     if project_learning_setup.synthetic_local_only(root,project,policy):
@@ -364,7 +384,7 @@ def run_training_pending(root,project):
     profile=None
     if selected_profile:
         try:profile=learning_profile.require(root,policy,'quality_evaluate')
-        except _shared.ResourceDeferred as exc:return {'status':'deferred_resource','reason':str(exc)}
+        except ResourceDeferred as exc:return {'status':'deferred_resource','reason':str(exc)}
         except (OSError,ValueError,KeyError,TypeError):return {'status':'runtime_approval_required'}
     fd=_lock(root/'shared-worker.lock')
     try:
@@ -380,29 +400,29 @@ def run_training_pending(root,project):
                 intent=candidate_apply.read_journal(root)
                 # Resumed first only once its pointer is written; before that nothing is committed.
                 if (intent['phase'] not in ('activated','rejected','intent') and (intent['phase']!='prepared'
-                        or _shared.read_private_json(root/'active-checkpoint.json')!=intent.get('old_pointer'))):
+                        or dataset.read_private_json(root/'active-checkpoint.json')!=intent.get('old_pointer'))):
                     if not profile['autoApply']:return {'status':'apply_blocked','reason':'profile_apply_disabled'}
-                    return _shared._profile_apply(root,policy,profile,{'status':'already_staged_evaluated','cycle_id':intent['cycle_id']})
+                    return _profile_apply(root,policy,profile,{'status':'already_staged_evaluated','cycle_id':intent['cycle_id']})
                 if intent['phase']=='activated':
                     candidate_apply.readable(root);candidate_apply._finish_cycle(root,intent['cycle_id'])
             handed = _global_handoff(root, project, policy, cfg)
             if handed is not None:
                 return handed
-            if (root/_shared.DATABASE_NAME).exists():
+            if (root/shared_root.DATABASE_NAME).exists():
                 # Before the staged selection: carry or close cycles of an earlier approval.
                 from .candidate_close import supersede
                 try:supersede(root,policy,project)
-                except _shared.ResourceDeferred as exc:return {'status':'deferred_resource','reason':str(exc)}
+                except ResourceDeferred as exc:return {'status':'deferred_resource','reason':str(exc)}
         # Existing fixtures without a shared ledger have no evaluation work.
-        if (root/_shared.DATABASE_NAME).exists():
+        if (root/shared_root.DATABASE_NAME).exists():
             from .evaluation_queue import EvaluationQueue
             from .automatic_staging import evaluate_pending
             evaluations=EvaluationQueue(root).pending()
             if evaluations:
                 result=evaluate_pending(root,policy,evaluations[0]['cycle_id'])
-                return _shared._profile_apply(root,policy,profile,result)
+                return _profile_apply(root,policy,profile,result)
             if selected_profile:
-                with _shared._db(root) as db:
+                with shared_root._db(root) as db:
                     from .learning_queue import LearningQueue
                     LearningQueue(root).schema(db)
                     stage=db.execute("SELECT c.cycle_id FROM cycles c JOIN learning_jobs j ON j.job_id=c.cycle_id LEFT JOIN learning_evaluations e ON e.cycle_id=c.cycle_id AND e.namespace=j.namespace WHERE j.namespace=? AND c.status IN ('staged','staged_evaluated') AND (e.status IS NULL OR e.status!='blocked') AND (e.retry_at IS NULL OR e.retry_at<=?) ORDER BY c.started_at DESC LIMIT 1",(EvaluationQueue(root).scope,time.time())).fetchone()
@@ -410,18 +430,13 @@ def run_training_pending(root,project):
                     result=evaluate_pending(root,policy,stage[0])
                     if (result['status'] not in ('staged_waiting_quality_cohort','already_staged_evaluated')
                             or (result['status']=='already_staged_evaluated' and profile['autoApply'])):
-                        return _shared._profile_apply(root,policy,profile,result)
+                        return _profile_apply(root,policy,profile,result)
                     if not profile['localTrain']:return result
         if profile and not profile['localTrain']:return {'status':'disabled'}
         try:
             require_operation(root,policy,'local_train')
             if selected_profile:learning_profile.require(root,policy,'local_train')
-        except _shared.ResourceDeferred as exc:return {'status':'deferred_resource','reason':str(exc)}
+        except ResourceDeferred as exc:return {'status':'deferred_resource','reason':str(exc)}
         except ValueError:return {'status':'runtime_approval_required'}
-        return _shared._profile_apply(root,policy,profile,_shared.train_due(root,policy))
+        return _profile_apply(root,policy,profile,shared_train.train_due(root,policy))
     finally:os.close(fd)
-
-
-# Bound last: ``shared`` imports this module while it initializes, and a body
-# reads ``_shared`` only when it runs.
-from . import shared as _shared  # noqa: E402

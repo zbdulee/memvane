@@ -6,6 +6,7 @@ are row counts, fields and summary lines; no prompt or card text is read back.
 """
 from __future__ import annotations
 
+from memvane.runtime import api as runtime_api
 import argparse
 import json
 import os
@@ -15,9 +16,7 @@ import sys
 from unittest import mock
 
 from memvane.diagnostics import api as diagnostics
-from memvane.learning.context_learning import (default_teacher, edit_git_migration, general_teacher,
-                                               prequential, project_worker, seam, shared,
-                                               teacher_hosts, teacher_isolation, teacher_state)
+from memvane.learning.context_learning import default_teacher, edit_git_migration, general_teacher, prequential, project_worker, seam, shared_root, teacher_hosts, teacher_isolation, teacher_state, compact_input, shared_queue, shared_run
 from memvane.learning.context_learning.contracts import digest, request
 from memvane.learning.context_learning.store import canonical
 from memvane.learning.tests.fake_teacher_cli_121 import BODY, TeacherFixture, edit_sample, sampling
@@ -52,7 +51,7 @@ class StateRoot(TeacherFixture):
 
 class CaseLimit(StateRoot):
     def fill(self, count):
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             db.executemany('INSERT INTO cases (project_key,project_root,request_id,input_sha256,sample,bodies,'
                            'corpus_fingerprint,captured_at,split,family_keys,use_state,status) '
                            "VALUES ('k','/p',?,'s','{}','{}','c',1,'train','[]','active','historical')",
@@ -60,25 +59,25 @@ class CaseLimit(StateRoot):
 
     def enqueue(self):
         sample, bodies = edit_sample('new-case')
-        with mock.patch.object(shared, '_safe_root', return_value=self.root), \
-                mock.patch.object(shared, '_policy', return_value={}), \
-                mock.patch.object(shared, '_consent', return_value=True), \
-                mock.patch.object(shared, 'derive', return_value={'body_text': 'body'}):
-            return shared.enqueue({}, self.project, sample, {cid: {} for cid in bodies})
+        with mock.patch.object(shared_root, '_safe_root', return_value=self.root), \
+                mock.patch.object(shared_root, '_policy', return_value={}), \
+                mock.patch.object(shared_root, '_consent', return_value=True), \
+                mock.patch.object(compact_input, 'derive', return_value={'body_text': 'body'}):
+            return shared_queue.enqueue({}, self.project, sample, {cid: {} for cid in bodies})
 
     def test_t6_1_t6_3_capture_stops_at_the_row_limit_without_deleting(self):
-        self.assertEqual(shared.CASE_LIMIT, 2000)
+        self.assertEqual(shared_queue.CASE_LIMIT, 2000)
         self.fill(1999)
         self.assertNotEqual(self.enqueue(), 'queue_full')
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             db.execute("DELETE FROM cases WHERE request_id='new-case'")
         self.fill_more = self.fill
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             db.execute("INSERT INTO cases (project_key,project_root,request_id,input_sha256,sample,bodies,"
                        "corpus_fingerprint,captured_at,split,family_keys,use_state,status) "
                        "VALUES ('k','/p','fill-last','s','{}','{}','c',1,'train','[]','active','historical')")
         self.assertEqual(self.enqueue(), 'queue_full')
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             self.assertEqual(db.execute('SELECT COUNT(*) FROM cases').fetchone()[0], 2000)
 
     def test_t6_1_only_an_unqueued_shared_status_leaves_one_event_without_text(self):
@@ -87,10 +86,10 @@ class CaseLimit(StateRoot):
         for status, expected in (('queued', 0), ('duplicate', 0), ('queue_full', 1)):
             with self.subTest(status=status), \
                     mock.patch.object(seam, 'capture', return_value='stored'), \
-                    mock.patch.object(shared, '_safe_root', return_value=self.root), \
+                    mock.patch.object(shared_root, '_safe_root', return_value=self.root), \
                     mock.patch.object(edit_git_migration, 'record_fix_time'), \
-                    mock.patch.object(shared, 'enqueue', return_value=status), \
-                    mock.patch.object(shared, 'launch'), \
+                    mock.patch.object(shared_queue, 'enqueue', return_value=status), \
+                    mock.patch.object(shared_run, 'launch'), \
                     mock.patch('memvane.diagnostics.api.emit',
                                side_effect=lambda event, **f: self.emit(event, **{k: v for k, v in f.items()
                                                                                   if k != 'decision'})):
@@ -158,7 +157,7 @@ class Funnel(StateRoot):
             sample, bodies = edit_sample(f'g{index}')
             self.add(f'g{index}', sample=sample, bodies=bodies, status='gold')
             value = {'selected_ids': [], 'input_sha256': digest(canonical(sample))}
-            with shared._db(self.root) as db:
+            with shared_root._db(self.root) as db:
                 db.execute('UPDATE cases SET gold=? WHERE request_id=?', (canonical(value), f'g{index}'))
         recorded = []
         with mock.patch.object(prequential, '_emit', side_effect=lambda p, e, **f: recorded.append(dict(f, event=e))):
@@ -179,7 +178,7 @@ class Funnel(StateRoot):
             self.add(f'b{index}', sample=sample, bodies=bodies, status='gold')
             first = sample['candidates'][0]['candidate_id']
             value = {'selected_ids': [first] if index % 2 else [], 'input_sha256': digest(canonical(sample))}
-            with shared._db(self.root) as db:
+            with shared_root._db(self.root) as db:
                 db.execute('UPDATE cases SET gold=? WHERE request_id=?', (canonical(value), f'b{index}'))
         recorded = []
         with mock.patch.object(prequential, '_emit', side_effect=lambda p, e, **f: recorded.append(dict(f, event=e))):
@@ -233,14 +232,14 @@ class Deferral(StateRoot):
         config = {'contextLearning': {'capture': True, 'autoCycle': True}}
         policy = {'maxLoadPerCpu': .8, 'minAvailableMib': 5120}
         route, emit = self.routed()
-        with route, emit, mock.patch.object(shared, '_safe_root', return_value=self.root), \
-                mock.patch.object(shared, '_policy', return_value=policy), \
+        with route, emit, mock.patch.object(shared_root, '_safe_root', return_value=self.root), \
+                mock.patch.object(shared_root, '_policy', return_value=policy), \
                 mock.patch.object(project_worker, 'setup_ready', return_value=True), \
                 mock.patch.object(project_worker, '_retire_prompt_cases'), \
                 mock.patch.object(project_worker, '_delete_unchecked_edit_cases'), \
-                mock.patch.object(shared, 'resource_report', return_value=report), \
+                mock.patch.object(runtime_api, 'resource_report', return_value=report), \
                 mock.patch('memvane.learning.context_learning.project_scope.require', side_effect=require), \
-                mock.patch.object(shared, 'run_training_pending',
+                mock.patch.object(shared_run, 'run_training_pending',
                                   side_effect=AssertionError('the cycle must not start')):
             return project_worker.run(self.root, self.project, config)
 
@@ -279,12 +278,12 @@ class Deferral(StateRoot):
     def test_w3_a_failed_event_write_does_not_change_the_pass_result(self):
         with mock.patch('memvane.journal.api.select_route', side_effect=OSError('synthetic')):
             config = {'contextLearning': {'capture': True, 'autoCycle': True}}
-            with mock.patch.object(shared, '_safe_root', return_value=self.root), \
-                    mock.patch.object(shared, '_policy', return_value={}), \
+            with mock.patch.object(shared_root, '_safe_root', return_value=self.root), \
+                    mock.patch.object(shared_root, '_policy', return_value={}), \
                     mock.patch.object(project_worker, 'setup_ready', return_value=True), \
                     mock.patch.object(project_worker, '_retire_prompt_cases'), \
                     mock.patch.object(project_worker, '_delete_unchecked_edit_cases'), \
-                    mock.patch.object(shared, 'resource_report', return_value={'ready': False}):
+                    mock.patch.object(runtime_api, 'resource_report', return_value={'ready': False}):
                 answer = project_worker.run(self.root, self.project, config)
         self.assertEqual(answer, {'status': 'deferred_resource', 'resources': {'ready': False}})
         self.assertEqual(self.rows('learning.cycle'), [])
@@ -394,7 +393,7 @@ class OneRowGuard(TeacherFixture):
         self.add('done', status='pending_review', captured_at=3002)
         sample, bodies = edit_sample('tampered')
         self.add('tampered', sample=sample, bodies=bodies, captured_at=3003)
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             db.execute("UPDATE cases SET input_sha256='0' WHERE request_id='tampered'")
             for statuses in (('queued',), ('queued', 'gold', 'pending_review')):
                 full = {row[1] for _, row in prequential.admitted(db, self.project, grant, statuses=statuses)}
@@ -461,13 +460,13 @@ class SmallFixes(StateRoot):
         except (ValueError, KeyError, TypeError):
             sample = None
         if sample is not None:
-            with mock.patch.object(shared, '_safe_root', return_value=self.root), \
-                    mock.patch.object(shared, '_policy', return_value={}), \
-                    mock.patch.object(shared, '_consent', return_value=True):
+            with mock.patch.object(shared_root, '_safe_root', return_value=self.root), \
+                    mock.patch.object(shared_root, '_policy', return_value={}), \
+                    mock.patch.object(shared_root, '_consent', return_value=True):
                 try:
-                    status = shared.enqueue({}, self.project, sample, {'wiki/card0.md': {}})
+                    status = shared_queue.enqueue({}, self.project, sample, {'wiki/card0.md': {}})
                 except (ValueError, KeyError, TypeError):
                     status = 'refused'
             self.assertIn(status, ('ineligible', 'refused'))
-        with shared._db(self.root) as db:
+        with shared_root._db(self.root) as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM cases WHERE request_id='hermes-1'").fetchone()[0], 0)

@@ -573,12 +573,7 @@
       "layer": "adapter",
       "pinned": false
     },
-    "memvane/learning/context_learning/bounded_calibration.py": {
-      "context": "learning",
-      "layer": "adapter",
-      "pinned": false
-    },
-    "memvane/learning/context_learning/calibration.py": {
+    "memvane/learning/context_learning/bundle_adapter.py": {
       "context": "learning",
       "layer": "adapter",
       "pinned": false
@@ -594,11 +589,6 @@
       "pinned": false
     },
     "memvane/learning/context_learning/manual_selection.py": {
-      "context": "learning",
-      "layer": "adapter",
-      "pinned": false
-    },
-    "memvane/learning/context_learning/capabilities.py": {
       "context": "learning",
       "layer": "adapter",
       "pinned": false
@@ -773,11 +763,6 @@
       "layer": "adapter",
       "pinned": false
     },
-    "memvane/learning/context_learning/learning_retry.py": {
-      "context": "learning",
-      "layer": "adapter",
-      "pinned": false
-    },
     "memvane/learning/context_learning/live_select.py": {
       "context": "learning",
       "layer": "adapter",
@@ -789,11 +774,6 @@
       "pinned": false
     },
     "memvane/learning/context_learning/offline.py": {
-      "context": "learning",
-      "layer": "adapter",
-      "pinned": false
-    },
-    "memvane/learning/context_learning/pool.py": {
       "context": "learning",
       "layer": "adapter",
       "pinned": false
@@ -904,6 +884,11 @@
       "pinned": false
     },
     "memvane/learning/context_learning/shared_queue.py": {
+      "context": "learning",
+      "layer": "adapter",
+      "pinned": false
+    },
+    "memvane/learning/context_learning/shared_root.py": {
       "context": "learning",
       "layer": "adapter",
       "pinned": false
@@ -2305,6 +2290,7 @@
     "entry/run.py",
     "entry/setup.py",
     "memvane/__init__.py",
+    "memvane/learning/context_learning/adapter.py",
     "memvane/provider/adapters/local_embed_provider.py",
     "memvane/provider/adapters/laya_local_embed_worker.mjs",
     "memvane/provider/adapters/laya_qmd_chunking.mjs",

@@ -1,4 +1,5 @@
 """Owner-private disposable setup transactions; no model/teacher execution."""
+from memvane.runtime import api as runtime_api
 import importlib.util
 assert importlib.util.find_spec('memvane.learning.project_learning_setup') is not None, 'project learning setup implementation missing'
 import json,os,shutil,sqlite3,tempfile,time,subprocess,sys
@@ -8,7 +9,7 @@ from memvane.learning import project_learning_setup as setup
 from memvane.learning.context_learning import project_scope,learning_profile
 from memvane.learning.context_learning.adapter import MODEL_FILES
 from memvane.learning.context_learning.store import canonical
-from memvane.learning.context_learning.shared import _project_key
+from memvane.learning.context_learning.shared_root import _project_key
 from memvane.learning.context_learning import adapter_binding
 # Execute production imports from the copied installed Codex package, so guards
 # validate an actual approved installation rather than a patched source path.
@@ -315,14 +316,14 @@ with tempfile.TemporaryDirectory(prefix='qmd-learning-setup-',dir='/tmp') as tem
   profile=learning_profile.require(qa_root,qa_policy,'local_train')
   assert profile['localTrain'] and not profile['autoApply']
   expect('profile_scope_changed_or_revoked',lambda:learning_profile.require(qa_root,qa_policy,'apply'))
-  from memvane.learning.context_learning import shared,project_worker,general_teacher
+  from memvane.learning.context_learning import shared_root, project_worker, general_teacher, shared_run
   qa_cfg=json.loads((qa_project/'.memvane/settings.json').read_text())
-  with patch.object(shared,'_safe_root',return_value=qa_root),patch.object(shared,'_policy',return_value={**qa_policy,'_runtime_authorization_v2':True}),\
+  with patch.object(shared_root,'_safe_root',return_value=qa_root),patch.object(shared_root,'_policy',return_value={**qa_policy,'_runtime_authorization_v2':True}),\
        patch.object(general_teacher,'process_pending',side_effect=AssertionError('teacher called')),\
        patch.object(general_teacher,'read_weekly_quota',side_effect=AssertionError('quota called')),\
-       patch.object(shared,'resource_report',return_value={'ready':True}),\
-       patch.object(shared,'run_training_pending',return_value={'status':'waiting_fresh_batch'}):
-   assert shared.launch(qa_cfg,qa_project)['status']=='manual_synthetic_training_required'
+       patch.object(runtime_api,'resource_report',return_value={'ready':True}),\
+       patch.object(shared_run,'run_training_pending',return_value={'status':'waiting_fresh_batch'}):
+   assert shared_run.launch(qa_cfg,qa_project)['status']=='manual_synthetic_training_required'
    worker=project_worker.run(qa_root,qa_project,qa_cfg)
    assert worker['teacher']['status']=='disabled_synthetic_local_only'
    assert worker['status']=='synthetic_training_start_required'

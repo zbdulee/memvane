@@ -9,7 +9,7 @@ from memvane.app import wiring
 from memvane.kernel.resource_deferred import ResourceDeferred
 from memvane.learning import api as learning
 from memvane.learning.context_learning import global_selector as selector
-from memvane.learning.context_learning import shared
+from memvane.learning.context_learning import shared, shared_dispatch, shared_run, shared_train
 from memvane.learning.tests.integration.global_admission_fixture import GlobalWakeFixture
 from memvane.learning.tests.integration.test_global_selector import READY
 from memvane.runtime import api as runtime, runtime_work
@@ -22,12 +22,12 @@ class ProjectAdmission(GlobalWakeFixture):
             return {'status': self.queue.offer(kind, target, delay=delay, now=self.now)}
         with patch.object(runtime, 'request', side_effect=record_wake):
             cfg = settings.find_project_config(str(self.project))['config']
-            self.assertEqual(shared.launch(cfg, self.project)['status'], 'queued')
+            self.assertEqual(shared_run.launch(cfg, self.project)['status'], 'queued')
             row, = self.queue.pending()
-            self.assertEqual(shared.learning_worker_step(self.root, self.project, row['revision'],
+            self.assertEqual(shared_dispatch.learning_worker_step(self.root, self.project, row['revision'],
                                                          spawn=lambda *a, **kw: None)['mode'], 'full')
             self.capture_a()
-            fd = runtime.coordination_lock(self.root/shared.FULL_WORKER_LOCK)
+            fd = runtime.coordination_lock(self.root/shared_dispatch.FULL_WORKER_LOCK)
             # A transient scan alone transfers to the account ledger. Holding
             # the schedule lock keeps this fixture on the project retry path.
             schedule = runtime.coordination_lock(self.selector/'global-schedule.lock')
@@ -38,9 +38,9 @@ class ProjectAdmission(GlobalWakeFixture):
                 os.close(schedule)
             self.assertEqual((result['teacher']['outcomes'], result['learning_retry']['status']),
                              (['gold'], 'training_only_handoff'))
-        request = shared._full_worker_request(self.root)
-        state = shared._full_worker_state(self.root, request['nonce'])
-        self.assertEqual((state['outcome'], state['acked']), (shared.TRAINING_HANDOFF, False))
+        request = shared_dispatch._full_worker_request(self.root)
+        state = shared_dispatch._full_worker_state(self.root, request['nonce'])
+        self.assertEqual((state['outcome'], state['acked']), (shared_dispatch.TRAINING_HANDOFF, False))
         row, = self.queue.pending()
         self.advance(row['due']-self.now)
         return cfg
@@ -54,8 +54,8 @@ class ProjectAdmission(GlobalWakeFixture):
 
         committed = [item['evidence_key'] for item in gold()]
         self.assertGreater(len(committed), 0)
-        with patch.object(shared, 'run', side_effect=AssertionError('teacher ran twice')):
-            handoff = shared.run_training_pending(self.root, self.project)
+        with patch.object(shared_run, 'run', side_effect=AssertionError('teacher ran twice')):
+            handoff = shared_run.run_training_pending(self.root, self.project)
         self.assertEqual(handoff['status'], 'global_selector_scheduled')
         self.assertEqual([item['evidence_key'] for item in gold()], committed)
         self.assertEqual(self.cycle(force_check=True)['status'], 'applied')
@@ -68,13 +68,13 @@ class ProjectAdmission(GlobalWakeFixture):
         with self.project_dispatch(observed) as spawn:
             self.assertEqual(self.project_once(), 1)
             self.assertIn('run-owned-training', spawn.call_args.args[0])
-        fd = runtime.coordination_lock(self.root/shared.FULL_WORKER_LOCK)
+        fd = runtime.coordination_lock(self.root/shared_dispatch.FULL_WORKER_LOCK)
         offer = selector.wake.offer
-        with patch.object(shared, 'resource_report', side_effect=lambda *a, **kw: observed()), \
+        with patch.object(runtime, 'resource_report', side_effect=lambda *a, **kw: observed()), \
                 patch.object(selector.wake, 'offer', side_effect=lambda groot, **options:
                              offer(groot, queue=self.queue)) as scheduled, \
-                patch.object(shared, 'run', side_effect=AssertionError('teacher ran twice')), \
-                patch.object(shared, 'train_due', side_effect=AssertionError('local trainer ran')):
+                patch.object(shared_run, 'run', side_effect=AssertionError('teacher ran twice')), \
+                patch.object(shared_train, 'train_due', side_effect=AssertionError('local trainer ran')):
             result = shared._run_owned_training(self.project, str(fd))
         self.assertEqual(result['status'], 'global_selector_scheduled')
         scheduled.assert_called_once()
@@ -98,11 +98,11 @@ class ProjectAdmission(GlobalWakeFixture):
             fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
             # The teacher pass's own deferral is the first of the run: the child adds three more.
             with patch.object(worker_retry, 'RETRY_RESULT_LIMIT', 4), \
-                    patch.object(shared, 'resource_report', side_effect=lambda *a, **kw: observed()), \
+                    patch.object(runtime, 'resource_report', side_effect=lambda *a, **kw: observed()), \
                     patch.object(runtime, 'request', side_effect=record_wake), \
-                    patch.object(shared, 'train_due', side_effect=AssertionError('local trainer ran')):
+                    patch.object(shared_train, 'train_due', side_effect=AssertionError('local trainer ran')):
                 for _ in range(4):
-                    fd = runtime.coordination_lock(self.root/shared.FULL_WORKER_LOCK)
+                    fd = runtime.coordination_lock(self.root/shared_dispatch.FULL_WORKER_LOCK)
                     results.append(shared._run_owned_training(self.project, str(fd)))
         finally:
             os.close(held)
@@ -110,7 +110,7 @@ class ProjectAdmission(GlobalWakeFixture):
         self.assertEqual([item['global']['reason'] for item in results[:3]], ['global_schedule_busy'] * 3)
         self.assertEqual([('learning_retry' in item) for item in results], [True, True, False, False])
         self.assertEqual(wakes, [('learning', 60)] * 2)
-        state = shared._training_worker_state(self.root)
+        state = shared_dispatch._training_worker_state(self.root)
         self.assertEqual((state['outcome'], state['acked']), ('deferred_resource', False))
         self.assertEqual((len(self.train_calls), [row['kind'] for row in self.queue.pending()].count('global-selector')),
                          (0, 0))
@@ -126,10 +126,10 @@ class ProjectAdmission(GlobalWakeFixture):
         evaluations = evaluation_queue.EvaluationQueue(self.root)
         cycle = 'local-reviewed-cycle'
         job = evaluations.ensure(cycle, 'a'*64, 'b'*64)
-        fd = runtime.coordination_lock(self.root/shared.FULL_WORKER_LOCK)
+        fd = runtime.coordination_lock(self.root/shared_dispatch.FULL_WORKER_LOCK)
         with patch.object(selector, 'delegates_training', return_value=False), \
                 patch.object(runtime, 'coordinator', return_value=self.coord), \
-                patch.object(shared, 'resource_report', side_effect=lambda *a, **kw: observed()), \
+                patch.object(runtime, 'resource_report', side_effect=lambda *a, **kw: observed()), \
                 patch.object(automatic_staging, '_prepare_evaluation', return_value=(self.root, {}, None, job,
                         {}, [], [], [], evaluations, job)), \
                 patch.object(automatic_staging, '_evaluate_staged') as evaluate, \
@@ -180,7 +180,7 @@ class ProjectAdmission(GlobalWakeFixture):
         step = learning.learning_worker_step
         with patch.object(learning, 'ready', return_value=True), \
                 patch.object(learning, 'due_selector_maintenance', return_value={'status': 'none'}), \
-                patch.object(shared, 'resource_report', side_effect=lambda *a, **kw: report()), \
+                patch.object(runtime, 'resource_report', side_effect=lambda *a, **kw: report()), \
                 patch.object(runtime_work, 'Coordinator', return_value=self.coord), \
                 patch.object(runtime_work, 'sample', side_effect=report), \
                 patch.object(learning, 'learning_worker_step', side_effect=lambda *args: step(*args, spawn=spawn)):
@@ -193,13 +193,13 @@ class ProjectAdmission(GlobalWakeFixture):
     def queue_project(self):
         cfg = settings.find_project_config(str(self.project))['config']
         with patch.object(runtime, 'request', side_effect=lambda kind, target: {'status': self.queue.offer(kind, target)}):
-            self.assertEqual(shared.launch(cfg, self.project)['status'], 'queued')
+            self.assertEqual(shared_run.launch(cfg, self.project)['status'], 'queued')
         project, = self.queue.pending()
         return project
 
     def full_starts(self):
-        request = shared._full_worker_request(self.root)
-        return shared._full_worker_state(self.root, request['nonce'])['starts']
+        request = shared_dispatch._full_worker_request(self.root)
+        return shared_dispatch._full_worker_state(self.root, request['nonce'])['starts']
 
     def test_scoped_project_preflight_uses_enrolled_load_limit(self):
         self.queue_project()
@@ -248,7 +248,7 @@ class ProjectAdmission(GlobalWakeFixture):
             self.assertEqual(waiting['attempts'], attempts)
             self.advance(waiting['due']-self.now)
         with self.project_dispatch(lambda: {**READY, 'observed_at_mono': self.tick}) as spawn:
-            with patch.object(shared, 'resource_report', side_effect=ResourceDeferred('learning_deferred_inference')):
+            with patch.object(runtime, 'resource_report', side_effect=ResourceDeferred('learning_deferred_inference')):
                 self.assertEqual(self.project_once(), 1)
             pending, = self.queue.pending()
             self.assertEqual((pending['revision'], pending['attempts'], pending['reason'], pending['status']),

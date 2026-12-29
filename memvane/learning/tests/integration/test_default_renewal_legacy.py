@@ -4,7 +4,7 @@ import shutil
 from unittest import mock
 
 from memvane.learning import default_renewal_plan as planning
-from memvane.learning.context_learning import learning_profile, project_scope, shared
+from memvane.learning.context_learning import learning_profile, project_scope, shared_root
 from memvane.learning.tests.renewal_fixture import RenewalFixture
 
 
@@ -37,7 +37,7 @@ class LegacyRenewal(RenewalFixture):
         # 1.0.15 pin is separately checked against the base Git tree.
         with mock.patch.object(planning,'LEGACY_RELEASE',release):
             self.assertEqual(self.renew()['status'],'renewed')
-        grant=project_scope.require(self.root,shared._policy(self.root),'local_train')
+        grant=project_scope.require(self.root,shared_root._policy(self.root),'local_train')
         self.assertEqual(grant['binding']['hostRegistry']['schema'],'memvane-host-self-v1')
 
     def test_legacy_exact_cache_bytes_and_release_pin_both_apply(self):

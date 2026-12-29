@@ -55,10 +55,9 @@ captured input hash, reviewer ID and reference. `build-manifest` pins reviewed
 pair labels, revisions and train/calibration/validation/evaluation family splits.
 The local selection queue also requires an intact reviewed selection, every
 candidate reviewed, complete captured input text, a complete returned pool for
-v2/v3 samples, and current revision hashes. Deletion revokes dependent manifests
-and removes local labels and request-linked teacher ledger entries; aggregate
-project budget counters remain to prevent deleted calls from reopening spend.
-Deletion does not unlearn weights.
+v2/v3 samples, and current revision hashes. Dataset readers reject revoked
+manifests and tombstoned cases. Aggregate teacher budget counters continue to
+count calls for cases that have a tombstone.
 
 The teacher-facing capture stores at most 2,000 prompt characters and 600
 characters per candidate. For an eligible wiki card, those 600 characters are
@@ -669,7 +668,7 @@ generation and restores the pointer. Old generations are kept, never updated
 in place. Base-model cache reuse is read-only and requires verified hashes;
 mutable trained checkpoints belong to private per-project state. The proposed
 sources are Astral uv's managed Python distribution and `laya==0.3.20` from
-PyPI; `managed_install_plan()` records the proposed exact dependency pins.
+PyPI. The runtime lock pins the staged dependencies.
 Staging installs generations under
 `~/Library/Application Support/memvane/runtimes/laya/generations/`.
 The lock is `memvane/learning/context_learning/locks/laya-macos-arm64-py312.lock` (SHA-256
@@ -688,7 +687,7 @@ The controller has one synchronous model owner and at most eight pending inferen
 
 Projects with the same approved runtime/base/view/head reuse one loaded object. A new head in the same family is prepared separately only with estimated overlap headroom and within the total process RSS policy; first prediction, scope/deadline/response validation and final current-RSS checks precede atomic publication. Failures preserve the incumbent reference; recovered current memory permits incumbent requests again. With no incumbent, a first load stays loaded when its request runs out of time (during revalidation or scoring) and current RSS, checked again at that moment, is observable and within policy, so a later request (validated as its own request, and only for that exact generation) finds the service warm instead of loading again; any other first-load failure publishes nothing. A loaded model that current RSS no longer fits when a request starts is released (the request reports `resource_deferred`) and a later request loads it again. Admission uses current self RSS (macOS task_info, Linux proc self), not historical ru_maxrss. MPS/global memory pressure still matters; footprint estimates are not hard GPU reservations and a catastrophic process failure remains possible. Different runtime/base/view families are rejected while an incumbent is loaded, rather than silently migrating models or allocating several resident bases.
 
-The per-project resident module (`memvane/learning/context_learning/resident.py`) provides compatibility helpers; ordinary selection does not call its launch path.
+`memvane/learning/context_learning/resident.py` holds the wire, admission and memory-footprint helpers of the inference service; it starts no process of its own.
 
 Training compatibility's 24h/five-check rules apply unchanged. Explicit inference preparation uses a currently valid approval anchor, then separately verifies a read-only synthetic load/forward and binds content, code, private namespace/policy/checkpoint, closed runtime generation and device. Unchanged prepared inference has no daily training requirement. Missing/revoked/changed inference evidence fails closed; any evidence file makes the complete binding mandatory. Changed evidence requires a fresh worker, except same-family head preparation/application under the candidate protocol below. Runtime/base/view changes require reviewed preparation and a fresh worker. Learning grants, source/gold authorization and teacher transmission remain separate. Prediction never invokes prepare/smoke/train or renews proof/grants.
 

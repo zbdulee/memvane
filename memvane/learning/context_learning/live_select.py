@@ -13,6 +13,7 @@ import time
 
 from memvane.learning.types import SELECTOR_ADMISSION_SECONDS
 
+from .bundle_adapter import adapter_path
 from .compact_input import derive_for_selection
 from .contracts import digest
 from .dataset import read_private_json
@@ -140,7 +141,7 @@ def choose(state_dir, prompt, rows, *, corpus_fingerprint, deadline=None,
                 or type(policy['maxRssMib']) is not int
                 or not 128 <= policy['maxRssMib'] <= 8192):
             return None, 'invalid_policy', {}
-        adapter = Path(__file__).with_name('adapter.py').resolve()
+        adapter = adapter_path().resolve()
         from .adapter_binding import BindingTimeout, attested_adapter, inference_argv
         argv_started = time.perf_counter()
         try:
@@ -164,7 +165,7 @@ def choose(state_dir, prompt, rows, *, corpus_fingerprint, deadline=None,
             # The ordinary live selector still pins the preserved English
             # base. Edit-view heads are trained against the separately
             # validated multilingual shared policy; mixing bases must fail.
-            from .shared import _policy as shared_policy, inference_argv
+            from .shared_root import _policy as shared_policy, inference_argv
             shared = shared_policy(state)
             if shared.get('modelInputView') != EDIT_INPUT_VIEW:
                 return None, 'invalid_shared_model_input_view', {}

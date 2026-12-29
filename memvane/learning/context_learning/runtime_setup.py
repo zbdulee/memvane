@@ -11,7 +11,6 @@ from pathlib import Path
 import re
 import stat
 import subprocess
-import sys
 import tempfile
 import time
 from urllib.parse import urlparse, unquote
@@ -293,15 +292,3 @@ def choose_runtime(*, mode='managed', managed_root=None, reuse_executable=None,
         return {'status':'managed_pointer_changed'}
     return {'status':'selected','mode':'managed','executable':path,
             'runtime_identity_sha256':probe['runtime_identity_sha256']}
-
-
-def managed_install_plan(root=None):
-    root=Path(root) if root is not None else default_managed_root()
-    return {'status':'plan_only_no_install','default_mode':'managed',
-        'root':str(root),'python':PYTHON_PIN,'package_versions':dict(MANAGED_DEPENDENCIES),
-        'python_distribution':'Astral uv python-build-standalone, staged under plugin-owned root',
-        'laya_distribution':'PyPI laya==0.3.20, isolated wheel install',
-        'interpreter_rule':'resolved interpreter must remain inside immutable generation',
-        'checkpoint_rule':'reuse verified base cache read-only; write trained heads under private project state',
-        'activation':'synthetic tokenizer/inference/one-step-train/reload/selection proof before pointer change',
-        'changes_now':[]}

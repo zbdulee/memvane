@@ -6,9 +6,9 @@ import os
 from pathlib import Path
 import secrets
 import time
+from memvane.kernel.atomic_rename import private_lock, private_state
 from .contracts import digest
 from .store import canonical
-from . import resident
 from .trainer_footprint import OVER_CAP
 
 # A job blocked by repeated trainer failures is queued again this long after
@@ -58,10 +58,10 @@ def semantic_key(row, namespace, family, *, normalize_query=False):
 
 class LearningQueue:
     def __init__(self, root, *, connect=None):
-        self.root = resident._private_state(Path(root))
+        self.root = private_state(Path(root))
         self.scope = digest(str(self.root.resolve()))
         if connect is None:
-            from .shared import _db
+            from .shared_root import _db
             connect = lambda: _db(self.root)
         self.connect = connect
 
@@ -138,7 +138,7 @@ class LearningQueue:
     @contextmanager
     def claim(self, job_id, *, now=None):
         now=time.time() if now is None else now
-        fd=resident._private_lock(self.root/'learning-claim.lock')
+        fd=private_lock(self.root/'learning-claim.lock')
         if os.fstat(fd).st_nlink!=1:
             os.close(fd);raise ValueError('unsafe_learning_claim')
         claimed=False

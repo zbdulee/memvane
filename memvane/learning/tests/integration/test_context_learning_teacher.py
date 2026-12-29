@@ -3,8 +3,7 @@ import json
 import unittest
 
 from memvane.learning.context_learning.contracts import request, digest
-from memvane.learning.context_learning.teacher import prompt, validate_response, require_tool_free_transport
-from memvane.learning.context_learning.capabilities import preflight, CHECKS
+from memvane.learning.context_learning.teacher import prompt, validate_response
 from memvane.learning.context_learning.claude_adapter import argv, inspect_event, startup_metadata, StartupRejected
 
 
@@ -48,19 +47,6 @@ def _check():
   try:inspect_event(event)
   except ValueError:pass
   else:raise AssertionError("unexpected tool/hook/model accepted")
- for host in ('claude','codex'):
-  report=preflight(host);assert report['cli']==host and report['fallback'] is None and len(report['missing'])==5 and not report['provider_enabled']
-  verified={k:{'state':'verified','basis':'synthetic-mock-only'} for k in CHECKS}
-  report=preflight(host,checks=verified);assert report['capabilities_complete'] and not report['provider_enabled'] and report['transport_implemented'] and report['transport_default']=='off-explicit-call-required'
-  verified['tool_catalog_empty']={'state':'unverified','basis':'execution-denied-is-not-catalog-empty'}
-  assert 'tool_catalog_empty' in preflight(host,checks=verified)['missing']
- for host in ('agy','hermes','unknown'):
-  try:preflight(host)
-  except ValueError:pass
-  else:raise AssertionError('silent host fallback')
- try:preflight('codex',checks={'readonly':{'state':'verified','basis':'mock'}})
- except ValueError:pass
- else:raise AssertionError('unknown guarantee accepted')
  sample=request({'prompt':'Synthetic approval question'},[{'candidate_id':'synthetic-a','revision_sha256':digest('source'),'eligible':True,'excerpt':'Approval is required.'}],host='codex',request_id='synthetic-request')
  assert json.loads(prompt(sample))['sample']==sample
  label={'schema_version':2,'request_id':'synthetic-request','candidate_id':'synthetic-a','revision_sha256':digest('source'),'abstain':False,'relevance':'necessary','evidence':'Approval','rationale':{'kind':'support','text':'The excerpt supplies the required approval.','span':{'start':0,'end':8},'scope':'provided-excerpt'}}
@@ -69,11 +55,6 @@ def _check():
   try:validate_response(payload,sample)
   except ValueError:pass
   else:raise AssertionError('invalid response accepted')
- for catalog,isolated in [(None,True),(['apply_patch'],True),([],False)]:
-  try:require_tool_free_transport(verified_tool_catalog=catalog,context_isolated=isolated)
-  except ValueError:pass
-  else:raise AssertionError('unverified transport accepted')
- require_tool_free_transport(verified_tool_catalog=[],context_isolated=True)
 
 
 class TeacherContract(unittest.TestCase):

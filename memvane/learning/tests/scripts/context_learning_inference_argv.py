@@ -6,7 +6,8 @@ import sys
 import tempfile
 from unittest.mock import patch
 
-from memvane.learning.context_learning import shared
+from memvane.learning.context_learning import bundle_adapter
+from memvane.learning.context_learning import shared_root
 from memvane.learning.context_learning.adapter import EDIT_INPUT_VIEW
 from memvane.learning.tests.support import REPO
 
@@ -50,47 +51,47 @@ with tempfile.TemporaryDirectory(prefix='qmd-inference-argv-') as name:
                                   'end': len(text), 'text': text, 'sha256': sha}]}, {}
 
     with patch.object(Path, 'home', return_value=root), \
-            patch.object(shared, '__file__', str(installed / 'shared.py')), \
+            patch.object(bundle_adapter, '__file__', str(installed / 'bundle_adapter.py')), \
             patch('memvane.learning.context_learning.local_cycle.LocalTrainer', SegmentTrainer), \
             patch('memvane.kernel.hook_budget.remaining', return_value=8):
         old = root / 'retired' / 'adapter.py'
         policy = {'trainerArgv': [sys.executable, str(adapter), str(model)],
                   'modelInputView': EDIT_INPUT_VIEW, 'maxRssMib': 512}
         frozen = json.dumps(policy, sort_keys=True)
-        rejected(lambda: shared.inference_argv(policy, 'predict'),
+        rejected(lambda: shared_root.inference_argv(policy, 'predict'),
                  'historical_inference_adapter_unverified')
-        with patch.object(shared, 'REVIEWED_ADAPTER_SHA256', candidate_sha):
+        with patch.object(shared_root, 'REVIEWED_ADAPTER_SHA256', candidate_sha):
             expected = [sys.executable, str(adapter), str(model)]
-            assert shared.inference_argv(policy, 'segment') == expected
-            assert shared.inference_argv(policy, 'predict') == expected
-            rejected(lambda: shared.inference_argv({**policy, 'trainerArgv':
+            assert shared_root.inference_argv(policy, 'segment') == expected
+            assert shared_root.inference_argv(policy, 'predict') == expected
+            rejected(lambda: shared_root.inference_argv({**policy, 'trainerArgv':
                      [sys.executable, str(old), str(model)]}, 'predict'),
                      'historical_inference_adapter_unverified')
-            assert shared.inference_argv({**policy, 'trainerArgv': expected},
+            assert shared_root.inference_argv({**policy, 'trainerArgv': expected},
                                          'segment') == expected
             assert json.dumps(policy, sort_keys=True) == frozen
-            rejected(lambda: shared.inference_argv(policy, 'train'),
+            rejected(lambda: shared_root.inference_argv(policy, 'train'),
                      'invalid_shared_inference_operation')
-            rejected(lambda: shared.inference_argv(policy, 'smoke'),
+            rejected(lambda: shared_root.inference_argv(policy, 'smoke'),
                      'invalid_shared_inference_operation')
-            rejected(lambda: shared.inference_argv({**policy,
+            rejected(lambda: shared_root.inference_argv({**policy,
                      'modelInputView': 'full-candidate-1024-v1'}, 'segment'),
                      'historical_inference_view_unverified')
-            rejected(lambda: shared.inference_argv({**policy,
+            rejected(lambda: shared_root.inference_argv({**policy,
                      'trainerArgv': [sys.executable, str(old.with_name('other.py')),
                                      str(model)]}, 'segment'),
                      'historical_inference_adapter_unverified')
             alias = installed / 'alias.py'
             alias.symlink_to(adapter)
-            rejected(lambda: shared.inference_argv({**policy,
+            rejected(lambda: shared_root.inference_argv({**policy,
                      'trainerArgv': [sys.executable, str(alias), str(model)]}, 'predict'),
                      'historical_inference_adapter_unverified')
             config.write_text(json.dumps({**accepted_config, 'encoder': 'English-only'}))
-            rejected(lambda: shared.inference_argv(policy, 'segment'),
+            rejected(lambda: shared_root.inference_argv(policy, 'segment'),
                      'historical_inference_view_unverified')
             config.write_text(json.dumps(accepted_config))
             adapter.write_text('tampered')
-            rejected(lambda: shared.inference_argv(policy, 'predict'),
+            rejected(lambda: shared_root.inference_argv(policy, 'predict'),
                      'historical_inference_adapter_unverified')
             adapter.unlink()
 

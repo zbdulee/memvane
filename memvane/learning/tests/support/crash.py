@@ -32,7 +32,7 @@ import subprocess
 import sys
 from unittest import mock
 
-from memvane.learning.context_learning import local_cycle, shared, teacher_hosts, teacher_state, training_cursor
+from memvane.learning.context_learning import local_cycle, shared_root, teacher_hosts, teacher_state, training_cursor
 
 KILLED = 137
 # The case whose ledger stage a deferring scope check reads (``ParkMixin``).
@@ -63,7 +63,7 @@ def _counting(exit_at=None, *, leave=None):
     # ``candidate_apply`` binds ``_atomic_json`` by name when it is imported: its own
     # reference is replaced too, or the application's file writes would not be points.
     from memvane.learning.context_learning import candidate_apply
-    opened, replace, invoke = shared._db_at, teacher_state.atomic_json, teacher_hosts.invoke
+    opened, replace, invoke = shared_root._db_at, teacher_state.atomic_json, teacher_hosts.invoke
     files = local_cycle._atomic_json
 
     def wrote():
@@ -107,7 +107,7 @@ def _counting(exit_at=None, *, leave=None):
         wrote()  # The host CLI wrote its answer: nothing of it is recorded yet.
         return result
 
-    with mock.patch.object(shared, '_db_at', database), \
+    with mock.patch.object(shared_root, '_db_at', database), \
             mock.patch.object(teacher_state, 'atomic_json', written(replace)), \
             mock.patch.object(local_cycle, '_atomic_json', written(files)), \
             mock.patch.object(training_cursor, '_atomic_json', written(files)), \
@@ -161,7 +161,7 @@ def _child(spec):
     def scope(*_args, **_kwargs):
         if spec.get('deferAt'):
             try:
-                with shared._db(spec['root']) as db:
+                with shared_root._db(spec['root']) as db:
                     row = db.execute('SELECT stage FROM project_gold_attempts WHERE request_id=?',
                                      (DEFER_RID,)).fetchone()
             except sqlite3.OperationalError:

@@ -1,4 +1,5 @@
 """No live model/process/OS probe; disposable resource and analytical tests."""
+from memvane.runtime import api as runtime_api
 import hashlib
 import json
 import math
@@ -11,7 +12,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from memvane.learning.context_learning import shared, local_cycle, adapter as laya_adapter
+from memvane.learning.context_learning import local_cycle, adapter as laya_adapter
+import os
 from memvane.learning.tests.support.analytical import Optimizer, Scalar, TinyHead
 
 class Accumulation(unittest.TestCase):
@@ -179,11 +181,11 @@ class Memory(unittest.TestCase):
             return subprocess.CompletedProcess(argv, rc, pressure)
         policy = {'maxLoadPerCpu': 1.5, 'minAvailableMib': 1024, 'maxRssMib':4096}
         if adaptive is not None: policy['adaptiveMemory'] = adaptive
-        with patch.object(shared.sys, 'platform', 'darwin'), patch.object(
-                shared.Path, 'is_file', return_value=False), patch.object(
-                shared.subprocess, 'run', side_effect=command), patch.object(
-                shared.os, 'getloadavg', return_value=(0.1, 0, 0)):
-            return shared.resource_report(policy, detailed=True)
+        with patch.object(sys, 'platform', 'darwin'), patch.object(
+                Path, 'is_file', return_value=False), patch.object(
+                subprocess, 'run', side_effect=command), patch.object(
+                os, 'getloadavg', return_value=(0.1, 0, 0)):
+            return runtime_api.resource_report(policy, detailed=True)
 
     def profile(self, **kw):
         return {'device':'cpu', 'fixedMib':1024, 'perPairMib':2048,

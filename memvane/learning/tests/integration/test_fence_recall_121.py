@@ -9,6 +9,7 @@ teacher's ``PATH``.
 """
 from __future__ import annotations
 
+from memvane.runtime import api as runtime_api
 import json
 from pathlib import Path
 import shutil
@@ -17,8 +18,7 @@ import time
 import unittest
 from unittest import mock
 
-from memvane.learning.context_learning import (general_teacher, learning_profile, project_scope,
-                                               shared)
+from memvane.learning.context_learning import general_teacher, learning_profile, project_scope, shared_root, shared, shared_run, shared_train
 from memvane.learning.tests.old_bundle_121 import PROMPT, EnabledInstall, edit_payload
 from tests.support.install_builder import ROOT
 
@@ -70,15 +70,15 @@ class EnableIntentFence(EnabledInstall):
         self.assertEqual(len(self.rows()['cases']), 2)
 
     def test_g3_only_capture_passes_the_fence(self):
-        policy = shared._policy(self.root, capture=True)
+        policy = shared_root._policy(self.root, capture=True)
         self.assertNotIn('_runtime_authorization_v2', policy)
         with self.assertRaisesRegex(ValueError, 'project_scope_teacher_enable_pending'):
-            shared._policy(self.root)
+            shared_root._policy(self.root)
         # Training retry (the worker's cycle and the owned training child), the
         # trainer dispatch and the selector all stay refused.
         with self.assertRaisesRegex(ValueError, 'project_scope_teacher_enable_pending'):
-            shared.run_training_pending(self.root, self.project)
-        self.assertEqual(shared.train_due(self.root, dict(policy, _runtime_authorization_v2=True)),
+            shared_run.run_training_pending(self.root, self.project)
+        self.assertEqual(shared_train.train_due(self.root, dict(policy, _runtime_authorization_v2=True)),
                          {'status': 'runtime_approval_required'})
         with self.assertRaisesRegex(ValueError, 'teacher_enable_pending'):
             learning_profile.selection_enabled(self.root, self.project)
@@ -108,8 +108,8 @@ class TeacherSwitchWorker(EnabledInstall):
                  'memory_pressure': {'level': 'normal', 'system_free_percent': 70}}
         for target, name, value in (
                 (general_teacher, 'process_pending_default', self.teacher),
-                (shared, 'run_training_pending', self.cycle),
-                (shared, 'resource_report', mock.Mock(side_effect=lambda *a, **k:
+                (shared_run, 'run_training_pending', self.cycle),
+                (runtime_api, 'resource_report', mock.Mock(side_effect=lambda *a, **k:
                                                       dict(ready, observed_at_mono=time.monotonic()))),
                 # The teacher reads its own binding of resource_report: without this the
                 # pre-send check samples the machine the test runs on.

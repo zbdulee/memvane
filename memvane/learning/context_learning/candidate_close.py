@@ -2,7 +2,7 @@
 
 A plugin update (renewal) rewrites only the grant's ``binding``, yet the
 approval hash covers the whole grant. ``supersede`` runs before the staged
-selection of ``shared.run_training_pending``: it carries the default
+selection of ``shared_run.run_training_pending``: it carries the default
 teacher's frozen candidate to the current approval when every condition
 holds and closes every other staged cycle of an earlier approval.
 ``close_judged`` closes a candidate the application judged (both profiles).
@@ -60,7 +60,7 @@ def carry_candidate(root, policy, grant, project):
     from .learning_queue import LearningQueue
     from .local_cycle import _hash
     from .runtime_authorization import proposal_sha256, require_operation
-    from .shared import _db
+    from .shared_root import _db
     from .store import canonical
     from .training_source import continued_family, stage_authorization
     if not prequential.default_teacher_grant(grant):
@@ -136,7 +136,7 @@ def close_superseded(root, grant):
     """
     from .evaluation_queue import EvaluationQueue
     from .runtime_authorization import proposal_sha256
-    from .shared import _db
+    from .shared_root import _db
     approval = proposal_sha256(grant)
     queue = EvaluationQueue(root)
     with _db(root) as db:
@@ -182,7 +182,7 @@ def close_judged(root, cycle, answer, queue):
     newer one closed the selection would pick it again. Returns the reason or None.
     """
     from .candidate_apply import JUDGED
-    from .shared import _db
+    from .shared_root import _db
     judged = (answer.get('reason') if answer['status'] == 'apply_blocked' and answer.get('reason') in JUDGED
               else 'candidate_rejected' if cycle in prequential.rejected_cycles(root) else None)
     if judged is None:
@@ -209,7 +209,7 @@ def unapplied(root, cycle, answer, queue, job):
     evaluation closes with the reason so that the next job can be planned.
     """
     from .candidate_apply import FAILURE_LIMIT, INCUMBENT_DAMAGED, STALE
-    from .shared import _db
+    from .shared_root import _db
     reason = str(answer.get('reason') or 'apply_blocked')[:80]
     if 'activationPending' in answer:
         if answer.get('failures') == FAILURE_LIMIT:
@@ -275,7 +275,7 @@ def _count_failure(root, cycle, reason):
     """
     from .dataset import read_private_json
     from .local_cycle import _atomic_json
-    from .shared import _db
+    from .shared_root import _db
     root = Path(root)
     path = root / APPLY_FAILURES
     try:

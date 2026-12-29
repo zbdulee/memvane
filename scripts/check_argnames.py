@@ -20,7 +20,7 @@ ALLOWLIST = {
     ('memvane/learning/context_learning/global_selector_read.py', '_recent_cycles', 'effective_job_status'):
         'The selected row names the cycle status status and the job status job_status.',
     ('memvane/learning/context_learning/seam.py', '_store', 'record_fix_time'):
-        'The marker goes in shared_root and is keyed by the project root.',
+        'The marker goes in the learning root and is keyed by the project root.',
     ('memvane/learning/default_teacher_enable.py', 'restore', '_put'):
         'The old bytes are the replacement and the freshly read data is the CAS input.',
     ('memvane/sync/product_sync_worker.py', '_after_sync', 'drain_after_sync'):

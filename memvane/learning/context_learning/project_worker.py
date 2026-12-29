@@ -179,27 +179,28 @@ def _held_damaged(root, project, policy):
 
 
 def run(root, project, config=None):
-    from . import shared
+    from . import shared_root, shared_run
     from memvane.settings import api as qmd_config
     root,project=Path(root),Path(project).resolve(strict=True)
     config=config if config is not None else qmd_config.find_project_config(str(project))['config']
     flags=config.get('contextLearning',{})
     if (flags.get('capture') is not True or flags.get('autoCycle') is not True
-            or config.get('indexing') is False or shared._safe_root(config,project)!=root):
+            or config.get('indexing') is False or shared_root._safe_root(config,project)!=root):
         return {'status':'disabled'}
     if not setup_ready(root):return {'status':'setup_in_progress'}
     from . import project_scope,general_teacher
     from memvane.learning import project_learning_setup
     from memvane.learning.default_enrollment import profile_kind
     from memvane.runtime.api import coordination_lock as _lock
-    policy=shared._policy(root)
+    from memvane.runtime import api as runtime_api
+    policy=shared_root._policy(root)
     fd=_lock(root/'project-worker.lock')
     try:
         try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
         except BlockingIOError:return {'status':'busy'}
         _retire_prompt_cases(root,project,policy,config)
         _delete_unchecked_edit_cases(root,project,config)
-        report=shared.resource_report(policy,detailed=True,admission=False)
+        report=runtime_api.resource_report(policy,detailed=True,admission=False)
         if not report['ready']:
             _record_admission_deferral(project,policy,report)
             return {'status':'deferred_resource','resources':report}
@@ -254,7 +255,7 @@ def run(root, project, config=None):
                     'teacher':teacher}
         import time
         started=time.time()
-        cycle=shared.run_training_pending(root,project)
+        cycle=shared_run.run_training_pending(root,project)
         if cycle.get('status')=='deferred_resource':
             _record_deferral(root,project,policy,cycle,started)
         elif cycle.get('status') in HELD:

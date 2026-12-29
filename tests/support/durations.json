@@ -264,6 +264,7 @@
  "memvane/resident/tests/integration/test_tick_selector_recovery_1117.py": 0.2,
  "memvane/resident/tests/unit/test_fixture_admission.py": 0.3,
  "memvane/route/tests/integration/test_selected_route.py": 4.5,
+ "memvane/route/tests/unit/test_bundle_evidence.py": 0.2,
  "memvane/route/tests/unit/test_route_values.py": 0.3,
  "memvane/runtime/tests/integration/test_admission_matrix_1117.py": 15.7,
  "memvane/runtime/tests/integration/test_compile_progress_115.py": 4.2,

@@ -58,8 +58,8 @@ def _stage_pending(executable, model_dir):
 
 def _activate_pending(row):
     from memvane.learning.context_learning.runtime_installer import activate_generation
-    from memvane.learning.context_learning.selector_heal import running_adapter
-    return activate_generation(_root(), row['executable'], str(running_adapter()), row['model_dir'],
+    from memvane.learning.context_learning import bundle_adapter
+    return activate_generation(_root(), row['executable'], str(bundle_adapter.running_adapter()), row['model_dir'],
                                expected_pending=row)
 
 

@@ -17,7 +17,7 @@ import subprocess
 import unittest
 from unittest import mock
 
-from memvane.learning.context_learning import edit_git_migration, seam, shared
+from memvane.learning.context_learning import edit_git_migration, seam, shared_root, shared_cases, shared_queue
 from memvane.learning.context_learning.contracts import digest, request
 from memvane.learning.context_learning.store import canonical, capture
 from tests.support.case import FixtureCase
@@ -65,11 +65,11 @@ def git(*args, cwd):
 
 def insert_case(root, project, sample, captured_at, *, key=None):
     bodies = {row['candidate_id']: BODY for row in sample['candidates']}
-    with shared._db(root) as db:
+    with shared_root._db(root) as db:
         db.execute('INSERT INTO cases (project_key,project_root,request_id,input_sha256,sample,'
                    'bodies,corpus_fingerprint,captured_at,split,family_keys,use_state,status) '
                    'VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
-                   (key or shared._project_key(project), str(Path(project).resolve()),
+                   (key or shared_root._project_key(project), str(Path(project).resolve()),
                     sample['request_id'], digest(canonical(sample)), canonical(sample),
                     canonical(bodies), 'corpus', captured_at, 'train', '[]', 'active', 'queued'))
 
@@ -89,7 +89,7 @@ class EditCaseKeepsActive(FixtureCase):
         self.state = self.home / 'private'
         self.state.mkdir(mode=0o700)
         self.cfg = {'collectionPaths': {'wiki': 'wiki'}}
-        for patcher in (mock.patch.object(shared, '_current_config', return_value=self.cfg),
+        for patcher in (mock.patch.object(shared_root, '_current_config', return_value=self.cfg),
                         mock.patch.object(seam, '_private_state', return_value=self.state)):
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -99,15 +99,15 @@ class EditCaseKeepsActive(FixtureCase):
         insert_case(self.root, self.project, sample, 1)
 
     def states(self):
-        with closing(sqlite3.connect(self.root / shared.DATABASE_NAME)) as db:
+        with closing(sqlite3.connect(self.root / shared_root.DATABASE_NAME)) as db:
             return dict(db.execute('SELECT request_id,use_state FROM cases'))
 
     def test_a_changed_card_keeps_a_v5_case_and_demotes_a_prompt_case(self):
         self.add(edit_sample('edit'))
         self.add(prompt_sample('prompt'))
-        self.assertEqual(shared._reconcile_cases(self.root), 0)
+        self.assertEqual(shared_cases._reconcile_cases(self.root), 0)
         (self.project / 'wiki' / 'card1.md').write_text(BODY + ' regenerated', encoding='utf-8')
-        self.assertEqual(shared._reconcile_cases(self.root), 1)
+        self.assertEqual(shared_cases._reconcile_cases(self.root), 1)
         self.assertEqual(self.states(), {'edit': 'active', 'prompt': 'historical'})
 
     def test_a_v5_case_keeps_its_other_checks(self):
@@ -120,16 +120,16 @@ class EditCaseKeepsActive(FixtureCase):
             db.execute('UPDATE samples SET body=? WHERE request_id=?',
                        (canonical(edit_sample('other')), 'mismatch'))
         (self.project / 'wiki' / 'card0.md').unlink()
-        self.assertEqual(shared._reconcile_cases(self.root), 2)
+        self.assertEqual(shared_cases._reconcile_cases(self.root), 2)
         self.assertEqual(self.states(), {'tombstoned': 'historical', 'mismatch': 'historical',
                                          'kept': 'active'})
-        with mock.patch.object(shared, '_current_config', return_value=None):
-            self.assertEqual(shared._reconcile_cases(self.root), 1)
+        with mock.patch.object(shared_root, '_current_config', return_value=None):
+            self.assertEqual(shared_cases._reconcile_cases(self.root), 1)
         self.assertEqual(self.states()['kept'], 'historical')
 
     def test_a_schema_four_case_stays_inactive(self):
         row = (str(self.project), 'v4', json.dumps({'schema_version': 4}))
-        self.assertFalse(shared._case_active(self.root, row, cfg=self.cfg))
+        self.assertFalse(shared_cases._case_active(self.root, row, cfg=self.cfg))
 
 
 class GitIgnoreCheck(FixtureCase):
@@ -207,8 +207,8 @@ class FixTime(FixtureCase):
                                                          project_root)).is_file())
             return 'duplicate'
         config = {'sharedLearning': {'enabled': True}}
-        with mock.patch.object(shared, '_safe_root', return_value=root), \
-                mock.patch.object(shared, 'enqueue', side_effect=enqueue):
+        with mock.patch.object(shared_root, '_safe_root', return_value=root), \
+                mock.patch.object(shared_queue, 'enqueue', side_effect=enqueue):
             self.assertEqual(seam._store(edit_sample('first'), config, project.resolve(), state,
                                          {}, None), 'stored')
             first = marker.read_bytes()
@@ -262,7 +262,7 @@ class Migration(FixtureCase):
             path.chmod(0o600)
 
     def rows(self):
-        with closing(sqlite3.connect(self.root / shared.DATABASE_NAME)) as db:
+        with closing(sqlite3.connect(self.root / shared_root.DATABASE_NAME)) as db:
             cases = sorted(row[0] for row in db.execute('SELECT request_id FROM cases'))
         with closing(sqlite3.connect(self.state / 'learning.sqlite3')) as db:
             private = sorted(row[0] for row in db.execute('SELECT request_id FROM samples'))
@@ -322,7 +322,7 @@ class Migration(FixtureCase):
                 marker = json.loads(self.marker(project).read_text())
                 self.assertEqual((marker['status'], marker['count']), ('not_affected', 0))
                 self.assertEqual(emit.call_args.kwargs['outcome'], 'edit_cases_kept')
-                with closing(sqlite3.connect(self.root / shared.DATABASE_NAME)) as db:
+                with closing(sqlite3.connect(self.root / shared_root.DATABASE_NAME)) as db:
                     db.execute('DELETE FROM cases')
                     db.commit()
                 with closing(sqlite3.connect(self.state / 'learning.sqlite3')) as db:
