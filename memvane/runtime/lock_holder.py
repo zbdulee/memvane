@@ -6,8 +6,8 @@ before closing. A missing, torn, foreign or stale record only makes the holder
 ``unknown``; nothing here takes, waits for or refuses a lock, and nothing raises.
 
 Contenders are short separate processes, so the first busy observation lives
-beside the lock (``<lock>.busy.json``) in ``time.monotonic`` seconds, which every
-process of one boot shares. ``<lock>.busy.reported`` is created exclusively, so
+beside the lock (``<lock>.busy.json``) in ``uptime`` seconds, which every process of
+one boot shares. ``<lock>.busy.reported`` is created exclusively, so
 one hold yields one ``lock.stall`` event in the account runtime log.
 """
 from __future__ import annotations
@@ -33,6 +33,13 @@ REFRESH_SECONDS = 60
 _KIND = re.compile(r'[a-z][a-z-]{0,31}\Z')
 _VERSION = re.compile(r'[0-9A-Za-z.+-]{1,40}\Z')
 _HELD = {}
+# ``time.monotonic`` of macOS Python 3.9 counts from the start of its own process.
+_CLOCK = getattr(time, 'CLOCK_UPTIME_RAW', time.CLOCK_MONOTONIC)
+
+
+def uptime():
+    """Awake seconds since boot, the same in every process and Python version."""
+    return time.clock_gettime(_CLOCK)
 
 
 @lru_cache(maxsize=1)
@@ -56,7 +63,7 @@ def _write(fd, row):
 def take(fd, kind):
     """Record this process as the holder of the lock ``fd`` just acquired."""
     row = {'v': 1, 'pid': os.getpid(), 'kind': kind, 'at': round(time.time(), 3),
-           'mono': time.monotonic(), 'version': _version()}
+           'up': uptime(), 'version': _version()}
     _HELD[fd] = row
     _write(fd, row)
 
@@ -73,7 +80,7 @@ def close(fd):
     """Close a lock descriptor, first marking the lock released if ``take`` ran on it."""
     row = _HELD.pop(fd, None)
     if row is not None and row['pid'] == os.getpid():
-        _write(fd, {'v': 1, 'free': True, 'mono': time.monotonic()})
+        _write(fd, {'v': 1, 'free': True, 'up': uptime()})
     os.close(fd)
 
 
@@ -87,16 +94,16 @@ def _read(fd):
         row = json.loads(os.pread(fd, RECORD_BYTES, 0))
     except (OSError, ValueError):
         return None
-    if not isinstance(row, dict) or row.get('v') != 1 or not _seconds(row.get('mono')):
+    if not isinstance(row, dict) or row.get('v') != 1 or not _seconds(row.get('up')):
         return None
     if row.get('free') is True:
-        return {'mono': row['mono']}
+        return {'up': row['up']}
     version = row.get('version')
     if (type(row.get('pid')) is not int or not 1 < row['pid'] < 2**31 or not _seconds(row.get('at'))
             or not isinstance(row.get('kind'), str) or not _KIND.match(row['kind'])
             or not (version is None or isinstance(version, str) and _VERSION.match(version))):
         return None
-    return {key: row.get(key) for key in ('pid', 'kind', 'at', 'mono', 'version')}
+    return {key: row.get(key) for key in ('pid', 'kind', 'at', 'up', 'version')}
 
 
 def _exists(row):
@@ -134,7 +141,7 @@ def _proved_alive(row, now, probe):
         return False
     age = probe(row['pid'])
     # A process younger than the hold reused the number of a dead holder.
-    return None if age is None else age + 2 >= now - row['mono']
+    return None if age is None else age + 2 >= now - row['up']
 
 
 def _fields(row, now, first, probe):
@@ -145,7 +152,7 @@ def _fields(row, now, first, probe):
     alive = _proved_alive(row, now, probe)
     since = datetime.fromtimestamp(row['at'], timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
     if alive:
-        fields.update(holder='recorded', heldSeconds=round(now - row['mono']))
+        fields.update(holder='recorded', heldSeconds=round(now - row['up']))
     # A dead process is only the last one recorded, never the current holder.
     prefix = 'holder' if alive else 'last'
     return {**fields, 'alive': alive, prefix + 'Pid': row['pid'], prefix + 'Kind': row['kind'],
@@ -182,11 +189,11 @@ def _report(root, lock, fields):
 
 def _observe(root, lock, fd, clock, probe):
     now, row = clock(), _read(fd)
-    if row is not None and row['mono'] > now:
+    if row is not None and row['up'] > now:
         row = None  # Written before the last reboot.
-    if row is not None and now - row['mono'] < REFRESH_SECONDS:
+    if row is not None and now - row['up'] < REFRESH_SECONDS:
         return  # The lock changed hands or was free that recently.
-    key = '' if row is None else '%s:%r' % (row.get('pid', 'free'), row['mono'])
+    key = '' if row is None else '%s:%r' % (row.get('pid', 'free'), row['up'])
     path = root / (lock + '.busy.json')
     seen = _streak(path)
     # Only a live recorded holder proves one hold across a long unobserved gap.
@@ -202,7 +209,7 @@ def _observe(root, lock, fd, clock, probe):
         _report(root, lock, _fields(row, now, seen['first'], probe))
 
 
-def observe(root, lock, fd, *, clock=time.monotonic, probe=process_age):
+def observe(root, lock, fd, *, clock=uptime, probe=process_age):
     """Note that a contender found ``lock`` (open as ``fd``) held; report a long hold once."""
     try:
         _observe(Path(root), lock, fd, clock, probe)

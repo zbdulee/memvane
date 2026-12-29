@@ -32,7 +32,7 @@ class LockCase(FixtureCase):
         self.root = self.tmp / 'state'
         self.root.mkdir(mode=0o700)
         self.path = self.root / 'compute.lock'
-        self.start = time.monotonic()
+        self.start = lock_holder.uptime()
 
     def events(self):
         log = self.root / 'events.jsonl'
@@ -203,7 +203,7 @@ class Observation(LockCase):
         lock_holder.take(fd, 'inference')
         self.look(100)
         before = self.streak()
-        # The monotonic clock of the new boot is below every stored one.
+        # The clock of the new boot is below every stored one.
         self.start = 0
         self.look(50)
         after = self.streak()
@@ -258,9 +258,18 @@ class Observation(LockCase):
         self.stall()
         self.assertEqual({path.name: path.stat().st_mode & 0o777 for path in self.root.glob('compute*')},
                          {'compute.lock': 0o600, 'compute.busy.json': 0o600, 'compute.busy.reported': 0o600})
-        self.assertEqual(set(self.record()), {'v', 'pid', 'kind', 'at', 'mono', 'version'})
+        self.assertEqual(set(self.record()), {'v', 'pid', 'kind', 'at', 'up', 'version'})
         self.assertNotIn('/', self.path.read_text())
         lock_holder.close(fd)
+
+    def test_every_process_and_python_reads_one_clock(self):
+        code = 'from memvane.runtime import lock_holder; print(lock_holder.uptime())'
+        for python in {sys.executable, '/usr/bin/python3'}:
+            if os.path.exists(python):
+                before = lock_holder.uptime()
+                shown = subprocess.run([python, '-B', '-c', code], capture_output=True, text=True, timeout=30, check=True)
+                self.assertLessEqual(before, float(shown.stdout))
+                self.assertLessEqual(float(shown.stdout), lock_holder.uptime())
 
     def test_process_age_of_a_live_and_an_exited_process(self):
         self.assertGreaterEqual(lock_holder.process_age(os.getpid()), 0)
@@ -283,7 +292,7 @@ class Holders(LockCase):
             with self.subTest(kind=kind):
                 with lane():
                     self.assertEqual((self.record()['kind'], self.record()['pid']), (kind, os.getpid()))
-                self.assertEqual(set(self.record()), {'v', 'free', 'mono'})
+                self.assertEqual(set(self.record()), {'v', 'free', 'up'})
         self.assertEqual(lock_holder._HELD, {})
 
     def test_other_gates_carry_no_record(self):
@@ -335,8 +344,8 @@ class Holders(LockCase):
         runtime_work.drain(queue, execute=execute, ready=lambda: True, clock=lambda: 0,
                            wall=lambda: 100, sleep=lambda _: None, max_runs=2)
         self.assertEqual([row['kind'] for row in seen], ['laya-sync', 'laya-compile'])
-        self.assertEqual(len({(row['pid'], row['mono']) for row in seen}), 1)
-        self.assertEqual(set(self.record('runtime-worker.lock')), {'v', 'free', 'mono'})
+        self.assertEqual(len({(row['pid'], row['up']) for row in seen}), 1)
+        self.assertEqual(set(self.record('runtime-worker.lock')), {'v', 'free', 'up'})
 
     def test_real_contenders_of_both_locks_start_a_count_each(self):
         queue = runtime_work.WakeQueue(self.root)
