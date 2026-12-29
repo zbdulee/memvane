@@ -61,6 +61,7 @@ With `--slo` the script prints service-level lines for the window (24 hours unle
 - `failed`: failed or refused rows that name no reason.
 - `learning`: stored cases, teacher answers and cycle outcomes in the window, since when the cycle has been put off, and cycle rows that name no reason.
 - `identity`: whether the device number recorded in the install's route is the current one. A moved number is expected after some restarts and is shown, not judged.
+- `locks` (text output only, shown, no target, one line for the account): records of the worker lease and compute lock that were at least 10 minutes old when another process found the lock busy, from the account runtime log. A long sync or compile also counts. `n` counts each record once. The `last*` values repeat what the last such record said, not who holds the lock now: `lastPidAlive=False` means a child process inherited the lock or the recorded process is gone, and a reused pid can show `True`.
 
 The summary also prints, per install, `sync owner:`, `sync linked:` and `learning contention:` lines with the fields of the `owner`, `linked` and `contention` lines above (a line with nothing to report is left out).
 

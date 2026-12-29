@@ -18,7 +18,7 @@ from memvane.kernel.errors import _query_only_uri
 from memvane.kernel.resource_deferred import ResourceDeferred
 from memvane.kernel.atomic_rename import atomic_json as _atomic_json, canonical_json_bytes
 from memvane.runtime.private_json import read_private_json
-from . import recovery_state
+from . import lock_holder,recovery_state
 from .runtime_lease import private_state
 # Re-exported: the same object as the neutral runtime_lease primitive.
 from memvane.runtime.runtime_lease import coordination_lock as _lock
@@ -328,7 +328,7 @@ class Coordinator:
         yield None
 
     @contextmanager
-    def _gate(self,name,*,deadline=None):
+    def _gate(self,name,*,deadline=None,kind=None):
         fd=_lock(self.root/name)
         token=None
         try:
@@ -337,8 +337,10 @@ class Coordinator:
                 except BlockingIOError:
                     # The gate that was held (``provider``, ``control``, ``trainer``,
                     # ``compute``) rides in the report for the deferral's record.
-                    if deadline is None:raise ResourceDeferred('learning_compute_busy',{'gate':_gate_name(name)})
-                    if time.monotonic()>=deadline:raise ResourceDeferred('learning_inference_deadline',{'gate':_gate_name(name)})
+                    if deadline is None or time.monotonic()>=deadline:
+                        if name=='compute.lock':lock_holder.observe(self.root,'compute',fd)
+                        raise ResourceDeferred('learning_compute_busy' if deadline is None else 'learning_inference_deadline',
+                                               {'gate':_gate_name(name)})
                     time.sleep(min(.005,max(0,deadline-time.monotonic())))
             if name=='compute.lock':
                 # Recheck AFTER acquisition: startup may have won the race
@@ -346,10 +348,11 @@ class Coordinator:
                 self.startup_barrier()
                 token=_COMPUTE_OWNER.set({'pid':os.getpid(),'root':str(self.root),'fd':fd,'deadline':deadline,
                     'foreground':deadline is not None or self.owned_inference() is not None})
+                lock_holder.take(fd,kind)
             yield fd
         finally:
             if token is not None:_COMPUTE_OWNER.reset(token)
-            os.close(fd)
+            (lock_holder.close if name=='compute.lock' else os.close)(fd)
 
     def demand(self):
         base=os.fspath(self.root)
@@ -408,7 +411,7 @@ class Coordinator:
 
     @contextmanager
     def inference_compute(self,deadline):
-        with self._gate('compute.lock',deadline=deadline):yield
+        with self._gate('compute.lock',deadline=deadline,kind='apply' if deadline is None else 'inference'):yield
 
     @contextmanager
     def preparation_step(self,policy,report):
@@ -418,7 +421,7 @@ class Coordinator:
             self.startup_barrier()
             result=self._admit(policy,report,latch_name=None)
             if not result['ready']:raise ResourceDeferred('learning_deferred_resource',result)
-            gate=self._gate('compute.lock');gate.__enter__()
+            gate=self._gate('compute.lock',kind='preparation');gate.__enter__()
         try:yield result
         finally:gate.__exit__(None,None,None)
 
@@ -448,7 +451,7 @@ class Coordinator:
                                   latch_name=None if preparation else 'resource-recovery.json')
             if not admission['ready']:raise ResourceDeferred('learning_deferred_resource',admission)
             # Grab under control mutex, then release mutex during one update.
-            gate=self._gate('compute.lock')
+            gate=self._gate('compute.lock',kind='preparation' if preparation else 'step')
             fd=gate.__enter__()
         try:yield (admission,fd) if with_fd else admission
         finally:gate.__exit__(None,None,None)
@@ -466,7 +469,7 @@ class Coordinator:
             if lane!='startup' and self.demand():raise ResourceDeferred('learning_deferred_inference')
             admission=self._admit(policy,report,latch_name=None)
             if not admission['ready']:raise ResourceDeferred('learning_deferred_resource',admission)
-            gate=self._gate('provider.lock' if lane=='provider' else 'compute.lock')
+            gate=self._gate('provider.lock') if lane=='provider' else self._gate('compute.lock',kind='startup')
             fd=gate.__enter__()
         try:yield fd
         finally:gate.__exit__(None,None,None)

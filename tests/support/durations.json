@@ -273,6 +273,7 @@
  "memvane/runtime/tests/integration/test_index_admission_119.py": 0.3,
  "memvane/runtime/tests/integration/test_learning_wake_bundle.py": 0.4,
  "memvane/runtime/tests/integration/test_live_write_guard.py": 0.4,
+ "memvane/runtime/tests/integration/test_lock_holder.py": 0.8,
  "memvane/runtime/tests/integration/test_other_host_wakes.py": 0.5,
  "memvane/runtime/tests/integration/test_retired_wake_kinds.py": 0.3,
  "memvane/runtime/tests/integration/test_runtime_entrypoints.py": 0.5,

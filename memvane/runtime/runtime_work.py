@@ -46,7 +46,7 @@ sys.dont_write_bytecode = True
 
 from memvane.kernel.resource_deferred import ResourceDeferred
 from memvane.kernel.bundle_paths import plugin_root
-from memvane.runtime import host_bundle
+from memvane.runtime import host_bundle,lock_holder
 from memvane.runtime.host_bundle import entry_argv
 # Neutral lease primitives: importing this module never loads context_learning.
 from memvane.runtime.runtime_lease import atomic_json as _atomic_json,coordination_lock as _lock,private_state as _private_state
@@ -333,6 +333,7 @@ def drain(queue,*,execute,on_drop=None,on_stall=None,initial_build=None,ready=No
     try:
         try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
         except BlockingIOError:return {'status':'busy','runs':0}
+        lock_holder.take(fd,'worker')
         with queue.connect() as db:
             for kind in wake_policy.KINDS:
                 db.execute("UPDATE wakes SET status='pending' WHERE status='running' AND kind=?",(kind,))
@@ -370,6 +371,7 @@ def drain(queue,*,execute,on_drop=None,on_stall=None,initial_build=None,ready=No
             # dispatcher dies, then closes it on completion. Other handlers
             # and the persistent row schema remain unchanged.
             served={**row,'leaseFd':fd} if row['kind'] in ('laya-sync','laya-compile') else row
+            lock_holder.label(fd,row['kind'])
             try:done=execute(served);error=None
             except Exception as exc:done=False;error=exc
             runs+=1
@@ -393,7 +395,7 @@ def drain(queue,*,execute,on_drop=None,on_stall=None,initial_build=None,ready=No
                 if step.get('stalled'):_record_stall(queue.root,row,waiting,step,wall(),on_stall=on_stall)
                 _settle_row(db,queue.root,row,step,error,wall())
         return {'status':'pending' if queue.pending() else 'drained','runs':runs}
-    finally:os.close(fd)
+    finally:lock_holder.close(fd)
 
 
 FAILURE_DETAIL_FILE='runtime-wake-failures.json'
@@ -559,7 +561,8 @@ def _wake(queue=None, *, background=False):
     fd=_lock(queue.root/'runtime-worker.lock')
     try:
         try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        except BlockingIOError:return 'busy'
+        except BlockingIOError:
+            lock_holder.observe(queue.root,'runtime-worker',fd);return 'busy'
         try:argv=entry_argv('runtime-work','worker',str(fd), background=background)
         except ValueError:return 'unavailable'
         try:

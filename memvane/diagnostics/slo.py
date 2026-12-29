@@ -19,6 +19,8 @@ import os
 import re
 from pathlib import Path
 
+from memvane.diagnostics.types import STALL_KINDS, STALL_SECONDS
+
 FLOOR = 20
 SYNC_FLOOR = 5
 # Prompt recall ``ms`` targets (p50, p95). The large pair, and the large
@@ -501,6 +503,8 @@ def _deferral_waits(rows, window, matches, now):
 
 _LEARNING_CODE = re.compile(r'learning_[a-z_]{1,60}')
 _GATE_CODE = re.compile(r'gate_(provider|control|trainer|compute)\b')
+_STAMP = re.compile(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,6})?Z', re.ASCII)
+_STALL_FIELDS = ('lock', 'recordedPid', 'recordedKind', 'recordedSince', 'heldSeconds', 'pidAlive', 'ts')
 _OWNER_BUSY = re.compile(r'(?:^|:)owner_busy(?::|$)')
 
 
@@ -711,6 +715,34 @@ def _identity(state_root):
     if stored is None:
         return _line('identity', 'no-data')
     return _line('identity', 'shown', storedDevice=stored, liveDevice=live, moved=stored != live)
+
+
+def _stall(row):
+    """Whether every field of a ``lock.stall`` row has the type, form and range its writer gives it."""
+    lock = row.get('lock')
+    return (row.get('event') == 'lock.stall' and isinstance(lock, str)
+            and row.get('recordedKind') in STALL_KINDS.get(lock, ())
+            and all(type(row.get(name)) is int and least <= row[name] < 2**31
+                    for name, least in (('recordedPid', 2), ('heldSeconds', STALL_SECONDS)))
+            and type(row.get('recordedUptime')) is float and math.isfinite(row['recordedUptime'])
+            and all(isinstance(row.get(name), str) and _STAMP.fullmatch(row[name]) and _ts({'ts': row[name]})
+                    for name in ('recordedSince', 'ts'))
+            and type(row.get('pidAlive')) is bool)
+
+
+def lock_line(rows, hours, *, now=None):
+    """Old lock records that contenders met, from the account runtime log.
+
+    A record is one hold: its events count once and its newest event is the one shown.
+    """
+    floor_time = (now or datetime.now(timezone.utc)) - timedelta(hours=hours)
+    stalls, last = {}, None
+    for row in rows:
+        if _stall(row) and _ts(row) >= floor_time:
+            # The boot clock tells two holds apart that a stepped-back wall clock starts in the same second.
+            stalls[row['lock'], row['recordedPid'], row['recordedSince'], row['recordedUptime']] = last = row
+    return _line('locks', 'shown', len(stalls), **({'locks': dict(Counter(key[0] for key in stalls))} if stalls else {}),
+                 **{'last' + name[0].upper() + name[1:]: last[name] for name in _STALL_FIELDS if last})
 
 
 def lines(rows, hours, *, state_root=None, now=None):

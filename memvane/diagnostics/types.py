@@ -20,3 +20,12 @@ REASON_COUNT_MISMATCH = 'count_mismatch'
 MEASURE_REASONS = (REASON_SPAWN_FAILED, REASON_TIMEOUT, REASON_RUNTIME_ERROR, REASON_EXIT,
                    REASON_INPUT_UNENCODABLE, REASON_OUTPUT_UNDECODABLE,
                    REASON_OUTPUT_NOT_JSON, REASON_OUTPUT_SHAPE, REASON_COUNT_MISMATCH)
+
+# The locks a ``lock.stall`` event names and the kinds their holders record
+# (``memvane/runtime/lock_holder.py`` writes them, ``slo.lock_line`` reads them).
+STALL_KINDS = {
+    'compute': ('inference', 'apply', 'preparation', 'step', 'startup'),
+    'runtime-worker': ('worker', 'laya-sync', 'laya-compile', 'learning', 'global-selector', 'auto'),
+}
+# The age, in awake seconds, at which a holder record becomes an event.
+STALL_SECONDS = 600
