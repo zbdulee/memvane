@@ -446,13 +446,13 @@ class CodexPinnedSourceRenewal(RenewalFixture):
         before=selection(self.project,host='codex')
         self.pin('1.0.15')
         self.assertEqual(before,selection(self.project,host='codex'))
-        self.assertTrue(project_scope.require(self.root,shared._policy(self.root),'local_train'))
+        self.assertTrue(project_scope.require(self.root,shared_root._policy(self.root),'local_train'))
 
     def test_unpinned_grant_renews_into_a_pinned_update(self):
         self.select()
         self.pin('1.0.16')
         self.assertEqual(self.renew()['status'],'renewed')
-        grant=project_scope.require(self.root,shared._policy(self.root),'local_train')
+        grant=project_scope.require(self.root,shared_root._policy(self.root),'local_train')
         self.assertEqual(grant['binding']['hostRegistry']['marketplace']['source'],OFFICIAL_CODEX)
 
     def test_listing_with_and_without_ref_is_official_only_for_the_repository(self):
