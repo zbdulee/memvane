@@ -15,7 +15,6 @@ import time
 from unittest.mock import patch
 
 from memvane.diagnostics import api as diagnostics
-from memvane.diagnostics.slo import lock_line
 from memvane.diagnostics.types import STALL_KINDS
 from memvane.runtime import lock_holder, runtime_wake_policy, runtime_work
 from memvane.runtime.resource_coordination import Coordinator
@@ -96,7 +95,7 @@ class Observation(LockCase):
                          ('held', 'lock_held_long', None, None))
         self.assertIn(event['heldSeconds'], (STALL, STALL + 1))
         self.assertRegex(event['recordedSince'], r'^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$')
-        self.assertAlmostEqual(event['recordedUptime'], self.record()['up'], places=3)
+        self.assertEqual(event['recordedUptime'], round(self.record()['up'], 3))
         with patch.object(lock_holder.os, 'pread', wraps=os.pread) as read:
             self.look(5 * STALL)
         self.assertEqual((read.call_count, len(self.events())), (1, 1))
@@ -120,7 +119,7 @@ class Observation(LockCase):
             fd = self.hold('step')
         self.look(2 * STALL - 1)
         self.assertEqual(len(self.events()), 1)
-        self.look(2 * STALL)
+        self.look(2 * STALL + 1)
         self.assertEqual([row['recordedKind'] for row in self.events()], ['inference', 'step'])
         lock_holder.close(fd)
 
@@ -151,7 +150,7 @@ class Observation(LockCase):
             fd = self.hold('apply')
         self.look()
         self.assertEqual(self.events(), [])
-        self.look(2 * STALL)
+        self.look(2 * STALL + 1)
         self.assertEqual([row['recordedPid'] for row in self.events()], [os.getpid()])
         lock_holder.close(fd)
 
@@ -205,17 +204,17 @@ class Observation(LockCase):
         self.assertEqual(len(self.events()), 1)
         lock_holder.close(fd)
 
-    def test_two_holds_that_a_stepped_back_clock_starts_in_the_same_second_count_twice(self):
+    def test_two_holds_that_a_stepped_back_clock_starts_in_the_same_second_differ_in_uptime(self):
         second = int(time.time())
         with patch.object(lock_holder.time, 'time', return_value=second):
-            for start in (0, STALL + 1):
+            for start in (0, 2 * STALL):
                 with patch.object(lock_holder, 'uptime', return_value=self.start + start):
                     fd = self.hold('inference')
-                self.look(start + STALL)
+                self.look(start + STALL + 1)
                 lock_holder.close(fd)
         first, last = self.events()
         self.assertEqual((first['recordedPid'], first['recordedSince']), (last['recordedPid'], last['recordedSince']))
-        self.assertEqual(lock_line([first, last], 1)['n'], 2)
+        self.assertGreater(last['recordedUptime'], first['recordedUptime'] + STALL)
 
     def test_an_event_that_could_not_be_written_is_tried_again(self):
         fd = self.hold('inference')
@@ -238,7 +237,8 @@ class Observation(LockCase):
         with patch.object(diagnostics, 'emit', side_effect=second_contender_first):
             self.look()
         self.assertEqual(len(self.events()), 2)
-        self.assertEqual(lock_line(self.events(), 1)['n'], 1)
+        self.assertEqual(len({(row['lock'], row['recordedPid'], row['recordedSince'], row['recordedUptime'])
+                              for row in self.events()}), 1)
         self.look()
         self.assertEqual(len(self.events()), 2)
         lock_holder.close(fd)

@@ -662,8 +662,9 @@ class Skill(FixtureCase):
                    {'recordedSince': '2026-13-32T25:61:61Z'}, {'recordedSince': '２０２６-12-23T22:03:04Z'},
                    {'heldSeconds': 599}, {'recordedUptime': 5000}, {'recordedUptime': None},
                    {'pidAlive': 'yes'}, {'recordedKind': 'step'}]
-        # The first hold is reported again after the other one: the line shows its newest event.
-        for change in ({}, {'lock': 'compute', 'recordedKind': 'step'}, {'heldSeconds': 721}, *hostile):
+        # The second starts in the first one's second after the wall clock stepped back. The first is then
+        # reported again: the line shows its newest event.
+        for change in ({}, {'recordedUptime': 6200.25}, {'lock': 'compute', 'recordedKind': 'step'}, {'heldSeconds': 721}, *hostile):
             self.assertTrue(diagnostics.emit('lock.stall', outcome='held', reason='lock_held_long', install=None,
                                              state_root=runtime, host='worker', session=None, **{**hold, **change}))
         log = runtime / 'events.jsonl'
@@ -671,7 +672,7 @@ class Skill(FixtureCase):
         with open(log, 'a', encoding='utf-8') as handle:
             handle.write(json.dumps(bad) + '\n')
         self.assertRegex(view().splitlines()[-1],
-                         r'^  slo locks: shown n=2 locks=\S+ lastLock=runtime-worker lastRecordedPid=4242 '
+                         r'^  slo locks: shown n=3 locks=\S+ lastLock=runtime-worker lastRecordedPid=4242 '
                          r'lastRecordedKind=laya-sync lastRecordedSince=2026-12-23T22:03:04Z lastHeldSeconds=721 '
                          r'lastPidAlive=\w+ lastTs=[-0-9T:.]+Z$')
         self.assertEqual(view('--json'), plain)

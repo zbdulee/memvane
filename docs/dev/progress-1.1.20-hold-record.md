@@ -29,7 +29,7 @@
 | 재부팅 앞의 기록, `up`이 미래 | 0 | `test_a_record_from_before_a_reboot_lies_in_the_future` |
 | 찢기거나 형식이 다른 기록 | 0 | `test_a_torn_or_foreign_record_gives_no_event` |
 | 벽시계가 하루 앞뒤로 이동 | 나이에 영향 없음 | `test_a_wall_clock_jump_neither_makes_nor_hides_an_event` |
-| 벽시계가 되돌아가 두 보유가 같은 초에 시작 | 2, 두 건으로 셈 | `test_two_holds_that_a_stepped_back_clock_starts_in_the_same_second_count_twice` |
+| 벽시계가 되돌아가 두 보유가 같은 초에 시작 | 2, 두 건으로 셈 | `test_two_holds_that_a_stepped_back_clock_starts_in_the_same_second_differ_in_uptime`, `tests/skills/logs_slo.py` |
 | 이벤트 쓰기 실패 | 다음 거절에서 다시 | `test_an_event_that_could_not_be_written_is_tried_again` |
 | 두 경합자가 동시에 보고 | 2, 기록 하나로 셈 | `test_two_contenders_at_once_may_repeat_the_same_record`, `tests/skills/logs_slo.py` |
 | 획득·닫기 때 시계나 쓰기 실패 | 0, descriptor는 닫힘 | `test_a_failing_clock_leaves_no_record_and_the_descriptor_closed` |
