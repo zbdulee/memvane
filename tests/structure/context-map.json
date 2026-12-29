@@ -1248,6 +1248,7 @@
       "layer": "adapter",
       "pinned": false
     },
+    "memvane/runtime/lock_holder.py": {"context": "runtime", "layer": "adapter", "pinned": false},
     "memvane/runtime/recovery_state.py": {"context": "runtime", "layer": "adapter", "pinned": false},
     "memvane/runtime/resource_controls.py": {
       "context": "runtime",
