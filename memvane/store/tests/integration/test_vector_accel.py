@@ -56,59 +56,45 @@ class AcceleratedStoreChecks(support.VectorCase):
                       'vectorReadMs', 'vectorUnpackMs', 'vectorDotMs'):
             self.assertTrue(math.isfinite(stats[field]) and stats[field] >= 0, field)
 
-    def test_row_cap_rejects_before_vector_read_and_keeps_all_lexical_candidates(self):
+    def test_row_cap_rejects_before_vector_read(self):
         store, _h, _m, _r, p, _g, pin = self.ready_many(4)
         accel = importlib.import_module('memvane.store.view.view_accel_search')
-        lexical = store.search(pin, 'hello', 10)
         queries = []
         store._db.set_trace_callback(queries.append)
         self.addCleanup(store._db.set_trace_callback, None)
         with mock.patch.object(accel, 'MAX_ROWS', 3):
-            answer = store.search_hybrid(pin, 'hello', [1., 0.], 10, profile_id=p)
-        # No arena covers these sets: the store read they need is over the bound until one does.
-        self.assertEqual(answer['semantic_status'], 'deferred_cache_building')
-        self.assertEqual(answer['lexical'], lexical)
-        self.assertEqual(len(answer['lexical']), 3)  # The seed card has no "hello" token.
-        self.assertEqual(answer['semantic'], [])
+            answer = self.refused(store.search_exact, pin, [1., 0.], 10, profile_id=p)
+        self.assertEqual(answer.reason, 'vector_cache_building')
         self.assertFalse(any('FROM vectors ' in q for q in queries))
         with mock.patch.object(accel, 'MAX_ROWS', 3), \
                 mock.patch.dict('os.environ', {'MEMVANE_VECTOR_ACCEL': 'store'}):
-            switched = store.search_hybrid(pin, 'hello', [1., 0.], 10, profile_id=p)
-        self.assertEqual(switched['semantic_status'], 'deferred_work_budget')
-        self.assertEqual(switched['lexical'], lexical)
+            switched = self.refused(store.search_exact, pin, [1., 0.], 10, profile_id=p)
+        self.assertEqual(switched.reason, 'vector_work_exceeded')
         with mock.patch.object(accel, 'MAX_ROWS', 4):
             self.assertEqual(len(store.search_exact(pin, [1., 0.], 10, profile_id=p)), 4)
         with mock.patch.object(accel, 'MAX_BYTES', 4 * 2 * 4 - 1):
             self.assertEqual(self.refused(store.search_exact, pin, [1., 0.], 10,
                                          profile_id=p).reason, 'vector_cache_building')
 
-    def test_semantic_deadline_preserves_lexical_candidates(self):
+    def test_semantic_deadline_refuses_exact_search(self):
         store, _h, _m, _r, p, _g, pin = self.ready_many(4)
         from memvane.store.view import vector_accel
         from memvane.store.blob.blob_values import BlobStoreError
-        lexical = store.search(pin, 'hello', 10)
         native = vector_accel.kernel()
         self.assertIsNotNone(native)
         with mock.patch.object(native, 'scores', side_effect=BlobStoreError('vector_deadline_exceeded')):
-            result = store.search_hybrid(pin, 'hello', [1., 0.], 10, profile_id=p)
-        self.assertEqual(result['semantic_status'], 'deferred_deadline')
-        self.assertEqual(result['lexical'], lexical)
-        self.assertEqual(len(result['lexical']), 3)
-        self.assertEqual(result['semantic'], [])
+            result = self.refused(store.search_exact, pin, [1., 0.], 10, profile_id=p)
+        self.assertEqual(result.reason, 'vector_deadline_exceeded')
 
-    def test_load_and_native_allocation_failures_preserve_lexical_candidates(self):
+    def test_load_and_native_allocation_failures_refuse_exact_search(self):
         store, _h, _m, _r, p, _g, pin = self.ready_many(4)
         from memvane.store.view import vector_accel, view_accel_search
-        lexical = store.search(pin, 'hello', 10)
         native = vector_accel.kernel()
         for failure in (mock.patch.object(view_accel_search, '_load', side_effect=MemoryError),
                         mock.patch.object(native, 'scores', side_effect=MemoryError)):
             with failure:
-                result = store.search_hybrid(pin, 'hello', [1., 0.], 10, profile_id=p)
-            self.assertEqual(result['semantic_status'], 'deferred_work_budget')
-            self.assertEqual(result['lexical'], lexical)
-            self.assertEqual(len(result['lexical']), 3)
-            self.assertEqual(result['semantic'], [])
+                result = self.refused(store.search_exact, pin, [1., 0.], 10, profile_id=p)
+            self.assertEqual(result.reason, 'vector_work_exceeded')
 
     def test_unavailable_kernel_and_switch_retain_python_work_cap(self):
         store, _h, _m, _r, p, _g, pin = self.ready_many(4)

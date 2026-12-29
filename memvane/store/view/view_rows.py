@@ -1,4 +1,4 @@
-"""Row-format generations: per-view card intervals, one head FTS, rollback deltas.
+"""Row-format generations: per-view card intervals, one head FTS, change deltas.
 
 A publication writes only the changed card rows, the matching head FTS rows,
 one sealed generation row and its deltas, then moves the head by CAS, all in
@@ -113,7 +113,6 @@ def _card_source_key(row):
     return (row['card_path'].encode('utf8'), row['source_path'].encode('utf8'))
 
 
-_SOURCE_DOMAINS = (_SOURCE_DOMAIN, _CARD_SOURCE_DOMAIN)
 _ACC_KEYS = ('bytes', 'count', 'sum')
 
 
@@ -128,21 +127,6 @@ def member_acc(cards, sources=(), card_sources=()):
     for row in card_sources:
         source = acc_update(source, _CARD_SOURCE_DOMAIN, _card_source_value(row))
     return dict(acc, sources=source)
-
-
-def members_update(members, domain, row, sign=1):
-    """Add or remove one row in the accumulator its domain belongs to."""
-    if domain in _SOURCE_DOMAINS:
-        return dict(members, sources=acc_update(members['sources'], domain, row, sign))
-    return dict(acc_update({k: members[k] for k in _ACC_KEYS}, domain, row, sign), sources=members['sources'])
-
-
-def members_value(text):
-    members = v.parse_canonical(text)
-    v.exact(members, _ACC_KEYS + ('sources',))
-    _acc_checked({k: members[k] for k in _ACC_KEYS})
-    _acc_checked(members['sources'])
-    return members
 
 
 def members_digest(members):
@@ -172,7 +156,7 @@ def fts_acc(rows):
 
 
 def deferred_physical(prior_physical, gen_id):
-    """The physical value a rollback seals when it defers the FTS physical digest."""
+    """The physical value a stored rollback generation seals in place of the FTS physical digest."""
     return v.digest('memvane-row-physical-deferred-v1', dict(prior=prior_physical, gen_id=gen_id))
 
 
@@ -429,7 +413,7 @@ class RowsMixin:
 
     @staticmethod
     def _apply_card_source_delta(db, view_id, ordinal, old, new):
-        """Close and/or open one card source interval and record its rollback delta."""
+        """Close and/or open one card source interval and record its change delta."""
         row = old if old is not None else new
         for value in (old, new):
             if value is not None:
@@ -491,7 +475,7 @@ class RowsMixin:
 
     @staticmethod
     def _apply_source_delta(db, view_id, ordinal, old, new):
-        """Close and/or open one source interval and record its rollback delta."""
+        """Close and/or open one source interval and record its change delta."""
         row = old if old is not None else new
         current = db.execute('SELECT path,observation_id FROM s_sources WHERE view_id=? AND path=? AND gen_to IS NULL',
                              (view_id, row['path'])).fetchone()
@@ -763,16 +747,14 @@ class RowsMixin:
         return dict(view_id=handle.view_id, gen_id=written['gen_id'], epoch=written['epoch'],
                     incarnation=self._incarnation)
 
-    def _rows_write(self, db, head, generation, deltas, rows, before_commit, deadline, *, rollback=None,
+    def _rows_write(self, db, head, generation, deltas, rows, before_commit, deadline, *,
                     commit=None, source_deltas=(), card_source_deltas=()):
         """Changed card rows, their head FTS rows, the sealed generation and the head CAS.
 
         Runs inside the caller's write transaction and commits it under the
         view's FTS capability; any failure rolls the whole publication back.
         A publication proves the full head FTS, runs the FTS5 integrity check
-        and seals the physical digest. A rollback (``rollback`` = the head and
-        prior generation rows) updates the head accumulators from the delta
-        only, must reach the prior's accumulators and seals the deferral value.
+        and seals the physical digest.
         """
         from memvane.store.view import view_store as store_module
         view_id = generation['view_id']
@@ -793,7 +775,7 @@ class RowsMixin:
         sequence = db.execute("SELECT seq FROM sqlite_sequence WHERE name='s_generations'").fetchone()
         ordinal = (0 if sequence is None else sequence[0]) + 1
         changes = []
-        text_changes = []  # (domain, fts row, sign) for the rollback accumulator
+        text_changes = []  # (fts row, sign) for the FTS accumulator
         for old, new in deltas:
             _expired(deadline)
             old_fts, new_fts = self._card_fts_row(old, deadline), self._card_fts_row(new, deadline)
@@ -804,38 +786,21 @@ class RowsMixin:
             if head.ordinal is None:
                 fts.create_head(db, view_id)
             fts.apply_mapped_head_changes(db, view_id, changes, deadline=deadline)
-            if rollback is None:
-                fts.verify_head_index(db, view_id)
-                self._fts_guard.freeze_head()
-                if rows is None:
-                    physical, text_acc = store_module._fts_delta(self, db, view_id, head, text_changes, deadline)
-                else:
-                    _, physical = fts.head_proof(db, view_id, rows, deadline, logical=False)
-                    text_acc = fts_acc(rows)
-                members = member_acc(self._rows_open_after(db, view_id, deltas), final_sources,
-                                     final_card_sources)
+            fts.verify_head_index(db, view_id)
+            self._fts_guard.freeze_head()
+            if rows is None:
+                physical, text_acc = store_module._fts_delta(self, db, view_id, head, text_changes, deadline)
             else:
-                current, prior = rollback
-                members, text_acc = members_value(current['member_acc']), acc_value(current['fts_acc'])
-                for domain, value, pairs in ((_CARD_DOMAIN, _card_value, deltas),
-                                             (_SOURCE_DOMAIN, _source_value, source_deltas),
-                                             (_CARD_SOURCE_DOMAIN, _card_source_value, card_source_deltas)):
-                    for old, new in pairs:
-                        if old is not None:
-                            members = members_update(members, domain, value(old), -1)
-                        if new is not None:
-                            members = members_update(members, domain, value(new))
-                for row, sign in text_changes:
-                    text_acc = acc_update(text_acc, _FTS_DOMAIN, row, sign)
-                if (members, text_acc) != (members_value(prior['member_acc']), acc_value(prior['fts_acc'])):
-                    v.fail('rollback_fts_mismatch')
-                physical = deferred_physical(current['physical_fts_digest'], generation['gen_id'])
+                _, physical = fts.head_proof(db, view_id, rows, deadline, logical=False)
+                text_acc = fts_acc(rows)
+            members = member_acc(self._rows_open_after(db, view_id, deltas), final_sources,
+                                 final_card_sources)
             generation = dict(generation, ordinal=ordinal, member_acc=v.canonical(members),
                               fts_acc=v.canonical(text_acc), member_digest=members_digest(members),
                               source_digest=members_source_digest(members),
                               logical_fts_digest=acc_digest('fts', text_acc), physical_fts_digest=physical)
-            if rollback is None and (generation['member_digest'] != generation.pop('expected_member_digest')
-                                     or generation['source_digest'] != generation.pop('expected_source_digest')):
+            if (generation['member_digest'] != generation.pop('expected_member_digest')
+                    or generation['source_digest'] != generation.pop('expected_source_digest')):
                 v.fail('generation_rows_mismatch')
             generation['seal_digest'] = seal_digest(_seal_fields(self._incarnation, generation))
             columns = tuple(generation)
@@ -875,73 +840,6 @@ class RowsMixin:
         if row is None or not row['eligible'] or 'fts_path' in v.parse_canonical(row['metadata_json']):
             return None
         return self._rows_fts_rows([row], deadline=deadline)[0]
-
-    def _rows_rollback(self, handle, *, expected_head, deadline):
-        """A new generation that applies the head's deltas in reverse.
-
-        The result must reproduce the prior generation's logical members and
-        FTS corpus; its physical FTS bytes are sealed anew. The caller holds
-        the owner proof and its explicit approval.
-        """
-        from memvane.store.view import view_store as store_module
-        _deadline_value(deadline)
-        self._require_write()
-        entry = self._check(handle)
-        base = vals.expected_head(expected_head, handle.view_id, self._incarnation)
-        self._observe(entry, deadline=deadline)
-        with self._session(write=True) as db:
-            head = self._rows_head_row(db, handle.view_id)
-            if (head.gen_id, head.epoch) != (base['gen_id'], base['epoch']) or head.gen_id is None:
-                v.fail('view_head_conflict')
-            current = db.execute('SELECT * FROM s_generations WHERE view_id=? AND ordinal=?',
-                                 (handle.view_id, head.ordinal)).fetchone()
-            current = dict(current)
-            # Only the head and prior seal rows are re-checked: a rollback never re-reads the corpus.
-            if seal_digest(_seal_fields(self._incarnation, current)) != current['seal_digest']:
-                v.fail('generation_seal_mismatch')
-            if current['prior_ordinal'] is None:
-                v.fail('rollback_prior_missing')
-            prior = db.execute('SELECT * FROM s_generations WHERE view_id=? AND ordinal=?',
-                               (handle.view_id, current['prior_ordinal'])).fetchone()
-            if prior is None:
-                v.fail('rollback_prior_missing')
-            prior = dict(prior)
-            if seal_digest(_seal_fields(self._incarnation, prior)) != prior['seal_digest']:
-                v.fail('generation_seal_mismatch')
-            deltas, source_deltas, card_source_deltas = [], [], []
-            for rel, old_json, new_json in db.execute(
-                    'SELECT rel,old_json,new_json FROM s_deltas WHERE view_id=? AND ordinal=? '
-                    'ORDER BY rel,key_json DESC', (handle.view_id, head.ordinal)).fetchall():
-                if rel not in ('card', 'source', 'card_source'):
-                    v.fail('row_format_unsupported')
-                old = None if old_json is None else v.parse_canonical(old_json)
-                new = None if new_json is None else v.parse_canonical(new_json)
-                fields = dict(card=CARD_FIELDS, source=('path', 'observation_id'),
-                              card_source=CARD_SOURCE_FIELDS)[rel]
-                for value in (old, new):
-                    if value is not None:
-                        v.exact(value, fields)
-                dict(card=deltas, source=source_deltas,
-                     card_source=card_source_deltas)[rel].append((new, old))
-            generation = dict(gen_id=vals.gen_id(uuid.uuid4().hex, v.digest('memvane-row-rollback-v1', dict(
-                                  view_id=handle.view_id, head=head.gen_id, prior=prior['gen_id']))),
-                              view_id=handle.view_id, epoch=head.epoch + 1, prior_ordinal=head.ordinal,
-                              kind='rollback',
-                              capture_json=prior['capture_json'], policy_digest=prior['policy_digest'],
-                              skip_digest=prior['skip_digest'], recipe_id=prior['recipe_id'],
-                              profile_id=prior['profile_id'], coverage=prior['coverage'])
-
-            def before_commit(db):
-                job = db.execute("SELECT job_id FROM s_stage_jobs WHERE view_id=? AND state<>'abandon'",
-                                 (handle.view_id,)).fetchone()
-                if job is not None:
-                    store_module._stage_mark_abandon(db, job[0])
-
-            written = self._rows_write(db, head, generation, deltas, None, before_commit, deadline,
-                                       rollback=(current, prior),
-                                       source_deltas=source_deltas, card_source_deltas=card_source_deltas)
-        return dict(view_id=handle.view_id, gen_id=written['gen_id'], epoch=written['epoch'],
-                    incarnation=self._incarnation)
 
     def _rows_collect(self, handle, *, limit, deadline):
         """Delete at most ``limit`` rows per relation no longer visible in the head or its prior.
@@ -1045,7 +943,7 @@ class RowsMixin:
                 spec = self._attestation(row['trust_digest'], cache=checked)
                 if spec['blob_sha'] != row['blob_sha'] or spec['policy_digest'] != handle.policy_digest:
                     v.fail('card_trust_mismatch')
-        # A rollback generation defers the physical digest to the next publication.
+        # A stored rollback generation left the physical digest to the next publication.
         deferred = None
         if generation['kind'] == 'rollback':
             prior = db.execute('SELECT physical_fts_digest FROM s_generations WHERE view_id=? AND ordinal=?',
@@ -1413,12 +1311,6 @@ class RowsMixin:
                 sql += ' LIMIT ?'
                 args.append(limit)
             return [(row[0], row[1]) for row in db.execute(sql, args).fetchall()]
-
-    def _eligible_count(self, gen_id):
-        with self._joined_session() as db:
-            view_id, ordinal = self._generation_rows_at(db, gen_id)
-            return db.execute('SELECT COUNT(*) FROM s_cards WHERE view_id=? AND eligible=1 AND gen_from<=? '
-                              'AND (gen_to IS NULL OR gen_to>?)', (view_id, ordinal, ordinal)).fetchone()[0]
 
     def _eligible_member_after(self, gen_id, after):
         """``(path, blob_sha, title)`` of the first eligible card after ``after`` in binary order, or None."""

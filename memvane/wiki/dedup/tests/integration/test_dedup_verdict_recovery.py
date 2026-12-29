@@ -637,7 +637,8 @@ class DedupVerdictRecovery(FixtureCase):
         # Once cooldown expires and ledger writes succeed, pair settles cleanly.
         with pipeline.open_pipeline(self.root) as store:
             store.clear_cooldown('dedup_judge', 'global')
-        self._service_once()
+        with mock.patch('time.time', return_value=self._queued_row()['payload']['judgeDue'] + 1):
+            self._service_once()
         self.assertEqual(self._dedup_calls(fake), 2)
         self.assertFalse(self.beta.exists())
         self.assertIn('beta-token', self.alpha.read_text(encoding='utf-8'))

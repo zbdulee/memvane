@@ -154,15 +154,16 @@ class GenerationChecks(GenerationCase):
         self.assertEqual(self.refused(store.head,h).reason,'view_head_invalid')
         self.refused(store.publish_generation,h,a,expected_head=base)
 
-    def test_12b_publish_after_a_rollback_moved_the_head_is_a_head_conflict(self):
+    def test_12b_publish_after_another_publish_moved_the_head_is_a_head_conflict(self):
         store,_,h=self.seeded();first,empty=self.prepared(store,h)
         one=store.publish_generation(h,first,expected_head=empty)
         two=store.publish_generation(h,store.prepare_generation(h,self.snapshot(store,h,scan_id='2'*32),
                                                                  expected_head=one),expected_head=one)
         late=store.prepare_generation(h,self.snapshot(store,h,scan_id='3'*32),expected_head=two)
-        back=store.rollback_generation(h,expected_head=two)
+        next_gen=store.prepare_generation(h,self.snapshot(store,h,scan_id='4'*32),expected_head=two)
+        advanced=store.publish_generation(h,next_gen,expected_head=two)
         self.assertEqual(self.refused(store.publish_generation,h,late,expected_head=two).reason,'view_head_conflict')
-        self.assertEqual(store.head(h),back)
+        self.assertEqual(store.head(h),advanced)
         self.assertEqual(self.generations(store),3)
 
     def test_13_other_view_publication_never_changes_its_neighbor(self):

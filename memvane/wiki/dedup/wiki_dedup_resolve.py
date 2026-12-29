@@ -296,7 +296,7 @@ def pair_missing(wiki_root: Path, entry: dict) -> bool:
 
 def resolve_entry(root: Path, wiki_root: Path, compile_dir: Path, entry: dict, action: str,
                   delete_rel: str | None, *, laya_bound=None, reviewed=None,
-                  review_meta: dict | None = None) -> dict:
+                  review_meta: dict | None = None, defer_sync=False) -> dict:
     # Match compiler/verifier/retirement lock order. Queueing a wake performs
     # journal proof checks, so do it only after both card locks are released.
     with cp.card_write_lock(root), workspace_files.mutation_lock(root):
@@ -305,6 +305,8 @@ def resolve_entry(root: Path, wiki_root: Path, compile_dir: Path, entry: dict, a
         result = _resolve_entry_locked(root, wiki_root, compile_dir, entry, action,
                                        delete_rel, laya_bound=laya_bound, reviewed=reviewed,
                                        review_meta=review_meta)
+    if defer_sync:
+        return result
     sync_needed = result.pop('_syncAfterMutation', False)
     if laya_bound is not None and sync_needed:
         wiki_selected_laya.request_sync(root, laya_bound)

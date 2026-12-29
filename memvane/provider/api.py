@@ -132,8 +132,8 @@ def default_embed_model_uri():
 
 
 def runtime_file_sha256(path):
-    """The provider hasher's sha256 of one attested runtime file, cached by file identity
-    in this process and, for a file in a Laya generation, in that runtime's digest cache."""
+    """The provider hasher's sha256 of one attested runtime file, cached by file identity:
+    in that runtime's digest cache for a file in a Laya generation, else in this process."""
     from memvane.provider.adapters.local_embed_provider import _hash_file
     from memvane.provider.runtime_digests import cache_for, digest
     cache = cache_for(path)

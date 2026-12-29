@@ -18,7 +18,7 @@ card bodies. Record a run with the
 
 | ID | Check | Evidence |
 |---|---|---|
-| P1 static | Every host manifest, the marketplace entries and `teacher_model_tiers.RELEASE` carry the version of `package.json` (a test asserts it). The old-bundle compatibility tags are the three previous releases. Document links resolve. When a provider file changed, the known worker/provider SHA pair table holds the previous release. Every external address the product downloads from is pinned and listed (structure tests). The teacher tier table was compared with each host's model documentation (a person records the date). | guard run ids of the manifest and structure tests |
+| P1 static | Every host manifest, the marketplace entries and `teacher_model_tiers.RELEASE` carry the version of `package.json`, and the plugin source `ref` of `.agents/plugins/marketplace.json` is `v` followed by that version (a test asserts both). The old-bundle compatibility tags are the three previous releases. Document links resolve. When the sealed worker or provider adapter changed, the known-pair table holds the worker/provider SHA pair and embedding identity of the previous release. Every external address the product downloads from is pinned and listed (structure tests). The teacher tier table was compared with each host's model documentation (a person records the date). | guard run ids of the manifest and structure tests |
 | P2 focused | The changed domains and what they affect, on Python 3.13 and on `/usr/bin/python3` (3.9). | guard run ids |
 | P5 real model | The resident embedding smoke below. When the learning cycle path changed, also the real-model learning check. A guard refusal or stop is not a pass. | guard run id |
 | P6 independent review | A review of the final patch with no blocking finding. | review document |
@@ -49,63 +49,112 @@ update follows. None of these steps waits for CI. The update unit is the
 whole account: the Codex plugin is not per project, and the per-user resident
 runs the highest installed version.
 
-### 1.1.18 release note
+### Codex release tag
+
+The plugin source of `.agents/plugins/marketplace.json` names the release tag
+in `ref`, so Codex installs the tagged tree and not the default branch head.
+The release commit bumps `ref` together with the version. The order is: merge
+the release commit, then push the tag on it, with nothing in between.
+
+- Between the merge and the tag push the default branch names a tag that does
+  not exist. `codex plugin marketplace upgrade` and `codex plugin add` fail
+  there with `git checkout v<version> failed`. An installed bundle stays as it
+  is, and a new install is not possible until the tag exists.
+- After the tag is pushed, update each Codex install with the upgrade followed
+  by `codex plugin add memvane@memvane-marketplace`. The upgrade alone answers
+  `already up to date` when the install already read the release commit
+  inside the window; `plugin add` clones the `ref` again.
+- A same-version re-release moves the tag. Codex clones the `ref` again only
+  on `plugin add`, or when an upgrade (Codex also upgrades at startup) finds a
+  new head on the default branch. Moving the tag alone changes no install, so
+  run `plugin add` on every install to check. The new bytes carry the same
+  version number: the code identity changes, and what is bound to the old
+  identity (Selector receipts, learning authority) no longer matches.
+
+A default branch commit without a tag change makes Codex clone the tagged tree
+again. An install that already holds the tagged tree keeps the same bytes. One
+installed from the default branch since that tag goes back to the tagged code.
+
+The Claude marketplace entry is `./`, the marketplace clone itself, and has no
+such pin. A new install or a reinstall between releases takes the default
+branch head under the last release's version number. `claude plugin update`
+keeps an installed bundle of the same version.
+
+### 1.1.19 release note
 
 User-visible changes:
 
-- The wiki extraction prompt asks the model not to follow instructions
-  written inside a source document and to put the conclusion or current
-  value in the first sentence of the summary. It allows an absence statement
-  only as "this document does not state it" for a complete source, and asks
-  for none when the source is truncated. The review and duplicate-check
-  prompts ask the model to treat their input as data, not as instructions.
-- The account-wide Selector takes over new project labels on its own
-  schedule and trains to completion. A project whose learning namespace has
-  an unsettled renewal sits out that pass while the other projects train.
-- When no model is configured for Hermes wiki generation, MemVane passes the
-  provider and model of the active Hermes profile. When it cannot get a valid
-  provider and model pair from the profile, Hermes uses its default model and
-  the reason is logged. The activation question names the generation model
-  when its name is known. See [settings](settings.md).
-- The dashboard's hidden-checkout toggle states when a missing main checkout
-  is unregistered (24 hours after it first disappears, after two observations
-  at least 60 seconds apart) and when its index is cleaned up.
-- The wiki ledger records each card's life and the image transitions inside
-  it. A new life at a path whose earlier life is proved does not reuse that
-  life's review verdict. A closed review whose job ended without a returned
-  answer and that is not waiting for its engine environment gets one
-  correction review or closes with a recorded reason, and does not stay
-  deferred with the same input on the next pass. A review whose CLI is
-  missing waits with no paid call until the engine environment changes. The
-  ledger rules are in the [wiki pipeline README](../memvane/wiki/pipeline/README.md).
+- When the first index of a newly onboarded project is due, it goes ahead of
+  the other due work. After three counted failures it returns to the normal
+  order, and gets its place back when its backlog reaches a new low. One
+  pass is no longer limited to 64 cards, and running work is not
+  interrupted. The build status shows the kind and count of the work ahead.
+  A project that agreed to diagnostics can read why a first index failed
+  through `memvane:logs`.
+- When semantic search did not run or was deferred, recall can retry a
+  keyword search that found nothing word by word within the search deadline.
+  It does not retry when only cards already shown in the session were found.
+- The duplicate check over a large wiki continues where it stopped, skips
+  cards whose content did not change and stops when it is done. Before
+  each paid duplicate verdict the time of the next try is recorded, 600
+  seconds ahead by default and doubled on each further try up to 3 hours, so
+  a verdict that could not be saved is not asked again at once.
+- The background processes share one result of the host's plugin list, so a
+  list command that does not answer is not waited for by each of them.
+- While the project's Git or `skipPaths` policy cannot be read, a waiting
+  review stays as it is with no paid call, and continues once the policy is
+  readable. A retroactive review plan leaves out cards of excluded sources.
+- A review resumed by an engine environment change has an upper limit of paid
+  calls. A review that ends without an answer gets one correction review or
+  closes with a reason per cause, depending on the evidence.
+- Codex runs for the wiki are read-only with the shell, web search and other
+  tools turned off by configuration. The tools that remain are listed in the
+  [wiki engines README](../memvane/wiki/engines/README.md).
+- The weekly, session and spend limit messages of Claude pause that engine's
+  queue until the reset time, or until a backed-off recheck when the message
+  has no readable reset time.
+- A wiki lint counts broken or ambiguous `related` links, duplicate
+  identities and unreadable cards with no paid call, and the dashboard
+  Overview shows the counts. See the
+  [wiki lifecycle README](../memvane/wiki/lifecycle/README.md#위키-lint).
+- On macOS the index of a project folder moved within the volume of the
+  install state, the Trash included, is kept. When the index was already
+  cleaned up, the project can be onboarded again at its new path. The
+  conditions are in the [install README](../memvane/install/README.md).
+- The dashboard has one light theme and a one-column Overview. On a wide
+  window the Wiki page shows the card list on the left and the card on the
+  right.
+- While only the same unsettled renewals remain, an account-wide Selector
+  check that trains nothing is held for 24 hours.
+- Checking the sealed embedding runtime takes less CPU time.
 
 Upgrade notes:
 
-- The prompt change queues no new extraction, review or duplicate check. A
-  waiting automatic re-review runs once with the new prompt only when its
-  stored input differs by a verified earlier-release template; otherwise it
-  stops before any paid call. See the [wiki verify README](../memvane/wiki/verify/README.md#판정).
-- A learning namespace that recorded an earlier install or plugin cache is
-  renewed to the current official default learning profile with its existing
-  permissions, when the renewal can prove it. A renewal that needs the
-  owner's approval is recorded as `renewal_reapproval_required` and that
-  namespace stays out of training until the owner's setup or the next plugin
-  version. A renewal stopped while learning is turned off gets its previous
-  pair back, and turning learning on again in the same version renews it.
-  The conditions are in the [learning README](../memvane/learning/README.md).
-- On the first pass after the update the wiki compile owner recovers
-  interrupted card work and then converts the 1.1.17 card images that have
-  publish evidence and no card-life record yet, in batches under an exclusive
-  fence.
-  The pass reports `upgrade_owner_active` while a 1.1.17 owner or provider
-  still holds the fence, and `card_recovery_pending` while a publish or
-  deletion cannot be recovered yet; both retry on the next pass. The image
-  conversion does not rewrite queues or earlier verdicts. No manual step is
-  needed.
-- Installations with older hooks or workers still running after the update are unsupported.
+- No index rebuild or new extraction is needed. The embedding provider, the
+  worker and the embedding identity are unchanged.
+- The Codex marketplace entry names the release tag. Update a Codex install
+  with the marketplace upgrade followed by
+  `codex plugin add memvane@memvane-marketplace`
+  ([Codex release tag](#codex-release-tag)). `plugin add` also enables an
+  install that was disabled.
+- Installations with older hooks or workers still running after the update
+  are unsupported. 1.1.18 refuses a cleanup record that carries the new
+  reason `project_relocated`.
 
 Known limitations:
 
+- The recall, indexing and learning of a moved project stay stopped until the
+  folder is moved back or the project is onboarded again. Linux keeps the
+  index only for a rename inside the same parent folder, and a move to
+  another volume is not detected on any system.
+- A paid duplicate verdict is lost when the index work holds the owner lock
+  right after the call. The pair is judged again after its interval.
+- When the Git policy cannot be read while a changed source of a project
+  with `skipPaths` is compiled, that compile can end without writing the
+  card, and an extraction already paid for can be discarded. Once the policy
+  is readable, editing the source or a manual recompile tries again.
+- A review whose policy read fails right after an index request can wait
+  until the next session.
 - A waiting review stays deferred for the rest of a bundle version when a
   dependency outside the environment hash, such as a wrapper interpreter,
   recovers after the first recheck.
@@ -115,29 +164,20 @@ Known limitations:
 - A process stopped after a paid review response and before the verdict is
   saved can make one more call. A rerun after the CLI rejects the effort
   option can discard one paid response.
-- The account-wide Selector's schedule has open edges: while a newer version
-  owns a renewal and no other project can train, it repeats an empty pass
-  every three hours (no paid call, no trainer); a sweep target with no renewal verdict can pull the next check
-  to the current time on timer ticks; an open job of an unsettled namespace
-  can delay another namespace's next scan by up to a day. A batch trained
-  for other projects waits as `apply_deferred` while an apply journal of an
-  unsettled namespace is open, and checks its contributors again before it
-  applies. See [ROADMAP](ROADMAP.md#전역-selector-일정의-남은-경계).
-- A Hermes profile `config.yaml` that is a symbolic link is refused, and
-  generation uses the Hermes default model.
 - One card revision can take up to 4 paid review calls per engine when the
   verifier CLI environment keeps changing and calls keep failing, and up to
-  16 when transport failures are mixed in. The count starts again after a
+  16 when transport failures are mixed in. These limits hold for a review
+  history that starts under 1.1.19; a review 1.1.18 already resumed can be
+  resumed once more after the update. The count starts again after a
   manual review, after a missing card returns, and after retention removes
-  the closed review jobs (`TERMINAL_RETENTION_NS`). A review resumed by an
-  environment change under 1.1.18 can add one more resumed review after the
-  update.
+  the closed review jobs (`TERMINAL_RETENTION_NS`).
 - `review_no_unreturned_entry` means no unreturned entry was found in the
-  remaining records, not that none happened. A review with no job row left
-  (`TERMINAL_RETENTION_NS`) closes as `review_evidence_missing`.
-- Retained card-life transition and lineage rows accumulate with no pruning,
-  and an old life's receipts stay unsettled while a new life at the same path
-  is alive.
+  remaining records, not that none happened.
+- A batch the account-wide Selector trained for other projects waits while an
+  apply journal of an unsettled namespace is open. See the [learning README](../memvane/learning/README.md).
+- When no model is configured for Hermes wiki generation and the profile
+  `config.yaml` is a symbolic link, generation uses the Hermes default model.
+- Retained card-life transition and lineage rows accumulate with no pruning.
 
 ## After the release
 
@@ -188,8 +228,8 @@ account that holds the disk images and their mount points) and `NAME` (the
 fixture image name). `AGED` is the private record directory on the
 operator's machine and `NEW` the commit of the release under test. `PREV` is
 the commit of the bundle the fixture's install got at preparation: the
-marketplace serves its default branch, so between releases that is the
-branch head at install time, and its `plugin.json` version is the last
+Claude marketplace entry serves the default branch, so between releases that
+is the branch head at install time, and its `plugin.json` version is the last
 release's.
 
 `aged-volume` reads each volume as `attached` (hdiutil lists that image at

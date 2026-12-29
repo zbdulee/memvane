@@ -1,0 +1,13 @@
+[environment]
+python-version = "3.9"
+
+[src]
+include = ["memvane", "entry", "hermes_adapter"]
+exclude = ["**/tests/**", "memvane/_vendor/**"]
+respect-ignore-files = false
+
+[rules]
+all = "ignore"
+missing-argument = "error"
+too-many-positional-arguments = "error"
+unknown-argument = "error"

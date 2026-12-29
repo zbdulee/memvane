@@ -305,14 +305,16 @@ class ContentIdentityTests(unittest.TestCase):
             path = str(pathlib.Path(root) / 'fts.sqlite')
             view = 'a' * 64
             db = sqlite3.connect(path, cached_statements=0)
+            db.execute(next(ddl for ddl in view_schema.row_statements()
+                            if ddl.startswith('CREATE TABLE s_head_fts_map ')))
             db.execute('CREATE TABLE seals(physical TEXT)')
             guard = view_fts.ConnectionGuard(db)
             name = view_fts.head_table(view)
             db.execute('BEGIN')
             with guard.view_head(view):
-                db.execute(view_fts.head_ddl(view))
-                db.execute(f'INSERT INTO {name}(filepath,title,body,path_key) VALUES (?,?,?,?)',
-                           ('a.md', 'A', 'before', 'a.md'))
+                view_fts.create_head(db, view)
+                row = dict(filepath='a.md', title='A', body='before', path_key='a.md')
+                view_fts.apply_mapped_head_changes(db, view, [dict(old=None, new=row)])
                 db.commit()
             original = view_fts.head_storage_digest(db, view)
             db.close()
@@ -326,65 +328,13 @@ class ContentIdentityTests(unittest.TestCase):
                 body = db.execute(f'SELECT body FROM {name}').fetchone()[0]
                 seal = db.execute('SELECT physical FROM seals').fetchall()
                 physical = view_fts.head_storage_digest(db, view)
+                self.assertTrue(view_fts.head_map_matches(db, view, 1))
                 if phase == 'before-commit':
                     self.assertEqual((body, seal, physical), ('before', [], original))
                 else:
                     self.assertEqual(body, 'after')
                     self.assertEqual(seal, [(physical,)])
                 db.close()
-
-    def test_head_fts_applies_only_checked_deltas_and_rolls_back_conflict(self):
-        db = sqlite3.connect(':memory:', cached_statements=0)
-        self.addCleanup(db.close)
-        guard = view_fts.ConnectionGuard(db)
-        view = 'a' * 64
-        name = view_fts.head_table(view)
-        old = dict(filepath='a.md', title='A', body='alpha', path_key='a.md')
-        keep = dict(filepath='b.md', title='B', body='beta', path_key='b.md')
-        new = dict(old, body='changed')
-        db.execute('BEGIN')
-        with guard.view_head(view):
-            db.execute(view_fts.head_ddl(view))
-            for row in (old, keep):
-                db.execute(f'INSERT INTO {name}(filepath,title,body,path_key) VALUES (?,?,?,?)', tuple(row.values()))
-            db.commit()
-        db.execute('BEGIN')
-        with guard.view_head(view):
-            view_fts.apply_head_changes(db, view, [dict(old=old, new=new)])
-            db.commit()
-        rows = [tuple(row) for row in db.execute(f'SELECT filepath,title,body,path_key FROM {name} ORDER BY path_key')]
-        self.assertEqual(rows, [tuple(new.values()), tuple(keep.values())])
-        db.execute('BEGIN')
-        with guard.view_head(view):
-            with self.assertRaises(v.BlobStoreError):
-                view_fts.apply_head_changes(db, view, [dict(old=new, new=old), dict(old=dict(keep, body='wrong'), new=None)])
-            db.commit()
-        rows = [tuple(row) for row in db.execute(f'SELECT filepath,title,body,path_key FROM {name} ORDER BY path_key')]
-        self.assertEqual(rows, [tuple(new.values()), tuple(keep.values())])
-
-    def test_head_delta_looks_up_many_paths_with_one_corpus_scan(self):
-        db = sqlite3.connect(':memory:', cached_statements=0)
-        self.addCleanup(db.close)
-        guard = view_fts.ConnectionGuard(db)
-        view = 'a' * 64
-        name = view_fts.head_table(view)
-        rows = [dict(filepath=f'{i}.md', title='A', body='old', path_key=f'{i}.md') for i in range(5)]
-        db.execute('BEGIN')
-        with guard.view_head(view):
-            db.execute(view_fts.head_ddl(view))
-            for row in rows:
-                db.execute(f'INSERT INTO {name}(filepath,title,body,path_key) VALUES (?,?,?,?)', tuple(row.values()))
-            db.commit()
-        trace = []
-        db.set_trace_callback(trace.append)
-        db.execute('BEGIN')
-        with guard.view_head(view):
-            view_fts.apply_head_changes(db, view, [dict(old=row, new=dict(row, body='new')) for row in rows[:2]])
-            db.commit()
-        scans = [sql for sql in trace if sql.lower().startswith('select rowid,path_key from wiki_fts_h_')]
-        self.assertEqual(len(scans), 1, trace)
-        self.assertFalse(any('where path_key=' in sql.lower() for sql in trace), trace)
-        self.assertEqual(db.execute(f'SELECT COUNT(*) FROM {name} WHERE body=?', ('new',)).fetchone()[0], 2)
 
     def test_view_head_fts_capability_is_scoped_and_commits_with_metadata(self):
         db = sqlite3.connect(':memory:', cached_statements=0)
@@ -712,7 +662,7 @@ def fts_crash_child(path, phase):
     old = dict(filepath='a.md', title='A', body='before', path_key='a.md')
     db.execute('BEGIN')
     with guard.view_head(view):
-        view_fts.apply_head_changes(db, view, [dict(old=old, new=dict(old, body='after'))])
+        view_fts.apply_mapped_head_changes(db, view, [dict(old=old, new=dict(old, body='after'))])
         db.execute('SAVEPOINT fts_flush')
         db.execute('RELEASE fts_flush')
         view_fts.verify_head_index(db, view)

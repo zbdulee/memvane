@@ -1228,6 +1228,11 @@
       "layer": "adapter",
       "pinned": false
     },
+    "memvane/runtime/host_inventory.py": {
+      "context": "runtime",
+      "layer": "adapter",
+      "pinned": false
+    },
     "memvane/runtime/memory_policy.py": {
       "context": "runtime",
       "layer": "adapter",
@@ -1675,11 +1680,6 @@
       "layer": "adapter",
       "pinned": false
     },
-    "memvane/wiki/compile/wiki_compile_defaults.py": {
-      "context": "wiki/compile",
-      "layer": "adapter",
-      "pinned": false
-    },
     "memvane/wiki/compile/wiki_compile_retrieval.py": {
       "context": "wiki/compile",
       "layer": "adapter",
@@ -1711,6 +1711,11 @@
       "pinned": false
     },
     "memvane/wiki/dedup/api.py": {
+      "context": "wiki/dedup",
+      "layer": "adapter",
+      "pinned": false
+    },
+    "memvane/wiki/dedup/sweep_state.py": {
       "context": "wiki/dedup",
       "layer": "adapter",
       "pinned": false
@@ -1791,11 +1796,6 @@
       "pinned": false
     },
     "memvane/wiki/engines/extractors/lib.py": {
-      "context": "wiki/engines",
-      "layer": "adapter",
-      "pinned": false
-    },
-    "memvane/wiki/engines/qa_model_budget.py": {
       "context": "wiki/engines",
       "layer": "adapter",
       "pinned": false

@@ -28,7 +28,6 @@ retention·GC는 이 API에 없다.
 | `pin_view(handle)` | 현재 게시 세대와 seal에 묶인 store 발급 `ViewPin` |
 | `search(pin, fts_query, limit, *, path_prefixes=None, excluded_paths=None, deadline_seconds=2)` | 고정한 세대의 lexical 결과 목록 |
 | `search_exact(pin, query_vector, limit, *, profile_id, max_float_work=4000000, deadline_seconds=2, path_prefixes=None, excluded_paths=None)` | 고정한 세대의 exact cosine 결과 목록 |
-| `search_hybrid(pin, fts_query, query_vector, limit, *, profile_id=None, max_float_work=4000000, deadline_seconds=2, path_prefixes=None, excluded_paths=None)` | 같은 pin의 `{lexical, semantic, semantic_status}` |
 | `release(pin)` | 해당 pin 해제 |
 | `verify_views()` | 형식 4에서 `row_format_unsupported`로 거절 |
 | `close()` | 연결 종료 및 모든 handle·pin 무효화 |
@@ -199,18 +198,7 @@ recall의 semantic 단계는 최대 2초(프롬프트·편집 recall 공통, 남
 사용 경로와 비용을 나타낸다. 기존 `vectorReadMs`·`vectorUnpackMs`·`vectorDotMs`도
 함께 기록한다.
 
-`search_hybrid`는 같은 pin에서 lexical·semantic의 정렬된 두 목록을 반환하며
-순위 융합을 하지 않는다. `profile_id=None`이면 pin에 봉인된 profile을 사용한다.
-`query_vector=None`이면 lexical 결과와 빈 semantic 목록, `provider_absent` 상태를
-반환한다. query가 있어도 lexical-only 세대이면 `lexical_only`다.
-semantic 검색 성공은 `complete`, 명시적 work 예산 초과는 `deferred_work_budget`,
-vector arena가 덮지 못한 set의 store 읽기가 상한을 넘으면 `deferred_cache_building`,
-semantic 시간 초과는 `deferred_deadline`이며 이미 완료한 lexical 결과를 유지한다.
-잘못된 profile·query·pin, seal/set 손상과 checkout 변경은 semantic defer로 숨기지 않고 거절한다.
-
-검색 deadline은 기본 2초, 유한한 `0 < seconds <= 30`이다. hybrid는 호출 시작부터
-입력·pin 확인과 lexical·semantic 전체에 하나의 예산을 적용하고 각 단계에는 남은
-시간만 전달한다. lexical 완료 전에 시간이 소진되면 결과 없이 거절한다.
+검색 deadline은 기본 2초, 유한한 `0 < seconds <= 30`이다.
 이 검색 예산은 callback fill의 기본 30초·최대 300초와 별개다.
 
 결과는 `path, blob_sha, body, display_title, score, view_id, gen_id`와
@@ -260,7 +248,7 @@ lexical 결과만 쓴다.
 | query UTF-8 / 결과 limit | 4,096 bytes / 1–100 |
 | path prefixes / excluded paths | 32 / 256 |
 | 검색 deadline | 기본 2초, 최대 30초 |
-| exact/hybrid float work | 기본 4,000,000, 명시적인 양의 정수 |
+| exact float work | 기본 4,000,000, 명시적인 양의 정수 |
 | pin / handle registry | 128 / 4,096; handle 초과 시 가장 오래된 발급 기록 제거 |
 | pin·세대 전체 검증 deadline / SQL busy | 30초 / 2초 |
 

@@ -389,3 +389,55 @@ class ProviderRecovery(FixtureCase):
             profile.write_text(json.dumps({'oauthAccount': {'accountUuid': 'new-account'}}))
             engines_api.refresh_provider_auth(root)
             self.assertEqual(set(engines_api.provider_limits(root)), {'codex'})
+
+
+class ClaudeLimitBannerTests(unittest.TestCase):
+    """Only an account-wide limit printed by a failed CLI gates the engine."""
+
+    def test_account_limit_banners_are_limits(self):
+        from memvane.wiki.engines import execution
+
+        for name in ('limit', 'usage limit', 'session limit', 'weekly limit', '5-hour limit',
+                     'monthly spend limit', "org's monthly usage limit", 'org’s monthly spend limit'):
+            with self.subTest(name=name):
+                for line in (f"You've hit your {name}", f'Error: You’ve hit your {name} · resets 1pm (UTC)'):
+                    self.assertEqual(execution.extract_limit('claude', line, '')['code'], 'usage_limit_reached')
+
+    def test_model_fast_mode_and_quoted_text_are_not_limits(self):
+        from memvane.wiki.engines import execution
+
+        for line in ("You've hit your Opus limit · resets 1pm (UTC)", "You've hit your Sonnet limit",
+                     "You've hit your fast limit", "You've hit your channel's monthly spend limit.",
+                     "You've hit your weekly limitation", "You've hit your weekly spend limit",
+                     "The card says You've hit your weekly limit", '- "You\'ve hit your session limit"'):
+            with self.subTest(line=line):
+                self.assertIsNone(execution.extract_limit('claude', line, ''))
+        self.assertIsNone(execution.extract_limit('codex', "You've hit your weekly limit", ''))
+
+    def test_successful_answer_quoting_a_banner_is_not_a_limit(self):
+        from memvane.wiki.engines import execution
+
+        answer = json.dumps({'candidates': []}) + "\nYou've hit your weekly limit"
+        response = SimpleNamespace(returncode=0, stdout=answer, stderr='')
+        with mock.patch('memvane.runtime.api.provider_run', return_value=response):
+            _, reason, _ = execution.run_extractor(['/synthetic'], {'engine': 'claude'}, 1, Path('.'))
+        self.assertEqual(reason, 'invalid_extractor_json')
+
+    def test_banner_reset_names_a_time_a_date_or_a_weekday(self):
+        from memvane.wiki.engines import execution
+
+        now = datetime(2026, 12, 28, 10, tzinfo=timezone.utc)  # a Monday
+        cases = {'1pm': (12, 28, 13), '9:30am': (12, 29, 9), 'Dec 31, 1pm': (12, 31, 13),
+                 'Dec 31 at 1pm': (12, 31, 13), 'Jan 2, 2027, 12am': (1, 2, 0), 'Jan 2 at 12am': (1, 2, 0),
+                 'Thu 12:00am': (12, 31, 0), 'Mon 1pm': (12, 28, 13), 'Mon 9am': (1, 4, 9),
+                 'Thursday at 1pm': (12, 31, 13)}
+        with mock.patch.object(time, 'time', return_value=now.timestamp()):
+            for label, (month, day, hour) in cases.items():
+                with self.subTest(label=label):
+                    found = execution.extract_limit(
+                        'claude', f"You've hit your weekly limit · resets {label} (UTC)", '')
+                    due = datetime.fromtimestamp(found['resetAt'], timezone.utc)
+                    self.assertEqual((due.month, due.day, due.hour), (month, day, hour))
+                    self.assertEqual(execution._limit_fields(found), found)
+            unparsed = execution.extract_limit('claude', "You've hit your monthly spend limit · resets Jan 1", '')
+        self.assertEqual(unparsed, {'code': 'usage_limit_reached'})

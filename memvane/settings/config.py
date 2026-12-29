@@ -390,30 +390,6 @@ def collection_role_map(value, collections):
     return normalized
 
 
-def invalid_role_collections(value, collections):
-    """`collectionRoles`에서 **role 값이 미지**라 fail-closed된 collection 이름 목록.
-
-    그 컬렉션은 인덱싱·recall·compile에서 전부 빠지므로(값을 못 읽었으니 의도대로
-    동작시킬 수 없다) 그 사실이 사용자에게 닿아야 한다. 이 함수의 결과가
-    SessionStart notice의 입력이다(`core/update.sh`) — fail-closed의 **종점**이고,
-    없으면 색인 안 되는 상태가 조용히 지속된다. collection에 없는 키·비문자열 키는
-    role 오타가 아니라 무관한 항목이므로 세지 않는다.
-
-    raw settings(`"sourse"`)와 normalize된 config(`"invalid"` 센티널) 양쪽에서 같은
-    답을 낸다 — 센티널도 `COLLECTION_ROLES` 밖이라 자동으로 걸린다.
-    """
-    if not isinstance(value, dict):
-        return []
-    allowed_collections = set(collections)
-    return sorted(
-        key
-        for key, item in value.items()
-        if isinstance(key, str)
-        and key in allowed_collections
-        and (not isinstance(item, str) or item not in COLLECTION_ROLES)
-    )
-
-
 def collection_role(roles, collection):
     """collection의 유효 role.
 

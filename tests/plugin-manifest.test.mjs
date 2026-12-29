@@ -66,3 +66,10 @@ test('모든 매니페스트와 teacher tier 표의 버전이 package.json과 �
     '.agents/plugins/marketplace.json': version, 'teacher_model_tiers.RELEASE': version,
   });
 });
+
+// Without a ref Codex installs the default branch head under the released version number.
+test('Codex marketplace plugin source — 이 버전의 릴리스 태그에 고정', () => {
+  const version = read('package.json').version;
+  const [{ source }] = read('.agents/plugins/marketplace.json').plugins;
+  assert.deepEqual(source, { source: 'url', url: 'https://github.com/zbdulee/memvane', ref: `v${version}` });
+});

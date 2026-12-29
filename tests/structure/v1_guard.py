@@ -266,6 +266,9 @@ _TEST_G1_EXCEPTIONS = {
     ('memvane/wiki/verify/tests/integration/test_automatic_recheck.py', 'memvane.wiki.pipeline.publish._write_temp'): 'interrupt discard preparation before creating the temporary image',
     ('memvane/wiki/verify/tests/integration/test_automatic_recheck.py', 'memvane.wiki.pipeline.publish._exchange'): 'interrupt pass publication on either side of the real exchange',
     ('memvane/wiki/verify/tests/integration/test_automatic_recheck.py', 'memvane.sync.product_sync_worker'): 'compare sync wake offers with verify ownership and receipts',
+    ('memvane/wiki/verify/tests/integration/test_retroactive_recheck.py', 'memvane.sync.product_sync_worker'): 'count sync wake offers while the Git policy is unreadable',
+    ('memvane/wiki/verify/tests/integration/test_retroactive_recheck.py', 'memvane.wiki.compile.selected_execution'): 'count compile rewakes while the Git policy is unreadable',
+    ('memvane/wiki/compile/tests/receipts/test_superseded_revision.py', 'memvane.sync.product_sync_worker'): 'count sync wake offers for supersession that waits for a held review',
     # Receipt fixtures come from the real compile worker and extraction job (no hand-made rows).
     ('tests/support/source_receipts.py', 'memvane.wiki.compile.job_extraction'): 'real source extraction receipt writer',
     ('tests/support/source_receipts.py', 'memvane.wiki.compile.wiki_compile_worker'): 'real compile worker drives the receipt writer',
