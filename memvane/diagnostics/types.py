@@ -27,3 +27,5 @@ STALL_KINDS = {
     'compute': ('inference', 'apply', 'preparation', 'step', 'startup'),
     'runtime-worker': ('worker', 'laya-sync', 'laya-compile', 'learning', 'global-selector', 'auto'),
 }
+# The age, in awake seconds, at which a holder record becomes an event.
+STALL_SECONDS = 600

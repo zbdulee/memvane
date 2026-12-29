@@ -15,12 +15,11 @@ import math
 import os
 import time
 
-from memvane.diagnostics.types import STALL_KINDS
+from memvane.diagnostics.types import STALL_KINDS, STALL_SECONDS
 
 RECORD_BYTES = 256
 # A second region, written by contenders: the key of the last reported record.
 MARK_BYTES = 64
-STALL_SECONDS = 600
 _HELD = {}
 # ``time.monotonic`` of macOS Python 3.9 counts from the start of its own process.
 _CLOCK = getattr(time, 'CLOCK_UPTIME_RAW', time.CLOCK_MONOTONIC)
@@ -100,7 +99,7 @@ def _observe(root, lock, fd, clock):
     from memvane.diagnostics.api import emit
     fields = {'lock': lock, 'recordedPid': row['pid'], 'recordedKind': row['kind'],
               'recordedSince': datetime.fromtimestamp(row['at'], timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
-              'heldSeconds': int(held), 'pidAlive': _alive(row['pid'])}
+              'recordedUptime': row['up'], 'heldSeconds': int(held), 'pidAlive': _alive(row['pid'])}
     if os.pread(fd, size, 0) != raw:
         return  # The holder changed, or another contender reported this record.
     if emit('lock.stall', outcome='held', reason='lock_held_long', state_root=root,

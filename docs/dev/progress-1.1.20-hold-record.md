@@ -8,8 +8,8 @@
 - `up`은 부팅 뒤 깨어 있던 초(`lock_holder.uptime`, macOS `CLOCK_UPTIME_RAW`, Linux `CLOCK_MONOTONIC`)다. macOS 시스템 Python 3.9의 `time.monotonic`은 자기 프로세스 시작부터 세므로 프로세스 사이에 쓸 수 없다.
 - 거절된 경합자는 `pread` 한 번으로 기록과 표시를 함께 읽는다. 기록이 없거나, 해제 표시거나, `up`이 미래거나, `STALL_SECONDS`(600초)보다 젊거나, 이미 표시된 기록이면 끝난다.
 - 그 밖에는 이벤트를 쓰기 직전에 다시 읽어 바뀌었으면 버리고, `lock.stall`을 쓴 뒤 다음 64바이트에 `pid:up`을 표시한다. 이벤트 쓰기가 실패하면 표시하지 않아 다음 거절이 다시 시도한다.
-- 이벤트는 적힌 것을 옮길 뿐 보유자를 증명하지 않는다. 필드는 `lock`, `recordedPid`, `recordedKind`, `recordedSince`, `heldSeconds`, `pidAlive`(`kill 0`)다. 잠금이 계정 단위라 계정 runtime 로그(`<runtime root>/events.jsonl`, `resident.selector`와 같은 파일)에 쓴다.
-- 읽는 쪽은 (`lock`, `recordedPid`, `recordedSince`)로 센다. 한 프로세스가 같은 잠금에서 보고되는 두 보유의 시작은 깨어 있던 시간으로 600초 이상 떨어지므로, 벽시계가 되돌아가지 않는 한 `up`으로 세는 것과 같다.
+- 이벤트는 적힌 것을 옮길 뿐 보유자를 증명하지 않는다. 필드는 `lock`, `recordedPid`, `recordedKind`, `recordedSince`, `recordedUptime`(기록의 `up`), `heldSeconds`, `pidAlive`(`kill 0`)다. 잠금이 계정 단위라 계정 runtime 로그(`<runtime root>/events.jsonl`, `resident.selector`와 같은 파일)에 쓴다.
+- 읽는 쪽은 (`lock`, `recordedPid`, `recordedSince`, `recordedUptime`)으로 센다. 벽시계가 되돌아가 두 보유의 시작이 같은 초로 적혀도 `up`이 다르므로 따로 센다. `last*`는 로그에서 마지막에 나온 이벤트의 값이다. 시각이 실제 날짜가 아니거나 `heldSeconds`가 600보다 작은 행은 버린다.
 
 ## 상태표
 
@@ -29,6 +29,7 @@
 | 재부팅 앞의 기록, `up`이 미래 | 0 | `test_a_record_from_before_a_reboot_lies_in_the_future` |
 | 찢기거나 형식이 다른 기록 | 0 | `test_a_torn_or_foreign_record_gives_no_event` |
 | 벽시계가 하루 앞뒤로 이동 | 나이에 영향 없음 | `test_a_wall_clock_jump_neither_makes_nor_hides_an_event` |
+| 벽시계가 되돌아가 두 보유가 같은 초에 시작 | 2, 두 건으로 셈 | `test_two_holds_that_a_stepped_back_clock_starts_in_the_same_second_count_twice` |
 | 이벤트 쓰기 실패 | 다음 거절에서 다시 | `test_an_event_that_could_not_be_written_is_tried_again` |
 | 두 경합자가 동시에 보고 | 2, 기록 하나로 셈 | `test_two_contenders_at_once_may_repeat_the_same_record`, `tests/skills/logs_slo.py` |
 | 획득·닫기 때 시계나 쓰기 실패 | 0, descriptor는 닫힘 | `test_a_failing_clock_leaves_no_record_and_the_descriptor_closed` |
@@ -43,8 +44,6 @@
 - 부모가 정상으로 닫은 뒤에도 물려받은 descriptor가 잠금을 쥐면 해제 표시가 남아 이벤트가 없다.
 - 두 번째 읽기 뒤에 600초 넘게 멈췄다 재개한 경합자는 그 사이 보고된 다음 보유의 표시를 덮을 수 있고, 그 보유가 한 번 더 보고된다.
 - 기록 쓰기가 중간에 끊겨 앞 기록의 조각과 유효한 JSON을 이루면 섞인 값이 옮겨진다.
-- 벽시계가 되돌아가 같은 프로세스의 두 보유가 같은 초에 시작한 것으로 적히면 읽는 쪽은 한 건으로 센다.
-- `locks` 줄의 `last*`는 가장 늦게 처음 나온 기록의 값이다. 앞선 기록의 이벤트가 뒤에 되풀이돼도 바뀌지 않는다. 읽는 쪽은 시각의 자릿수만 확인하고 `heldSeconds`의 600초 하한은 확인하지 않는다.
 - 경합자가 없으면 이벤트가 없다. `drain`의 `busy` 답은 관측하지 않고 `_wake`가 관측한다.
 - 시계가 잠자기 시간을 빼므로 `heldSeconds`는 깨어 있던 시간이다.
 

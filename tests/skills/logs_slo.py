@@ -655,13 +655,21 @@ class Skill(FixtureCase):
         runtime = service_root(create=True)
         self.assertIn('slo locks: shown n=0\n', view())
         hold = {'lock': 'runtime-worker', 'recordedPid': 4242, 'recordedKind': 'laya-sync',
-                'recordedSince': '2026-12-23T22:03:04Z', 'heldSeconds': 720, 'pidAlive': True}
+                'recordedSince': '2026-12-23T22:03:04Z', 'recordedUptime': 5000.25, 'heldSeconds': 720,
+                'pidAlive': True}
         hostile = [{'lock': '/private/x'}, {'lock': ['compute']}, {'recordedKind': 'free text'}, {'recordedPid': '7'},
                    {'recordedPid': True}, {'heldSeconds': 1.5}, {'recordedSince': '2026-12-23T22:03:04Z\n'},
+                   {'recordedSince': '2026-13-32T25:61:61Z'}, {'recordedSince': '２０２６-12-23T22:03:04Z'},
+                   {'heldSeconds': 599}, {'recordedUptime': 5000}, {'recordedUptime': None},
                    {'pidAlive': 'yes'}, {'recordedKind': 'step'}]
-        for change in ({'lock': 'compute', 'recordedKind': 'step'}, {}, {'heldSeconds': 721}, *hostile):
+        # The first hold is reported again after the other one: the line shows its newest event.
+        for change in ({}, {'lock': 'compute', 'recordedKind': 'step'}, {'heldSeconds': 721}, *hostile):
             self.assertTrue(diagnostics.emit('lock.stall', outcome='held', reason='lock_held_long', install=None,
                                              state_root=runtime, host='worker', session=None, **{**hold, **change}))
+        log = runtime / 'events.jsonl'
+        bad = {**json.loads(log.read_text('utf-8').splitlines()[0]), 'recordedPid': 9, 'ts': '2026-99-99T99:99:99Z'}
+        with open(log, 'a', encoding='utf-8') as handle:
+            handle.write(json.dumps(bad) + '\n')
         self.assertRegex(view().splitlines()[-1],
                          r'^  slo locks: shown n=2 locks=\S+ lastLock=runtime-worker lastRecordedPid=4242 '
                          r'lastRecordedKind=laya-sync lastRecordedSince=2026-12-23T22:03:04Z lastHeldSeconds=721 '
