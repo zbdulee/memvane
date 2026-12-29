@@ -407,11 +407,9 @@ class EnabledInstall(RenewalFixture):
         env.update(PATH='%s:/usr/bin:/bin' % self.bin, PYTHONDONTWRITEBYTECODE='1')
         if patched:
             stub = self.tmp / 'stub'
-            stub.mkdir(mode=0o700, exist_ok=True)
-            startup = stub / 'sitecustomize.py'
-            # A world staged by a released writer holds that release's copy, which patches its module names.
-            if not startup.is_file() or startup.read_text(encoding='utf8') != SITECUSTOMIZE:
-                startup.write_text(SITECUSTOMIZE, encoding='utf8')
+            if not stub.is_dir():
+                stub.mkdir(mode=0o700)
+                (stub / 'sitecustomize.py').write_text(SITECUSTOMIZE, encoding='utf8')
             env.update(PYTHONPATH='%s:%s' % (stub, bundle), MV121_CHILD=json.dumps({
                 'home': str(self.home), 'running': str(self.running), 'codex': self.codex,
                 'claude': self.claude, 'resource_ready': resource_ready,

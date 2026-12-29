@@ -510,7 +510,7 @@ claimed. Missing observations/cleanup continue to defer; no OS guard is disabled
 
 `resource_platform.py` owns OS observations, `resource_controls.py` library
 controls, and `memvane/runtime/memory_policy.py` the additive memory admission
-used by the Coordinator. `shared.resource_report` keeps an injectable path,
+used by the Coordinator. `memvane.runtime.api.resource_report` keeps an injectable path,
 subprocess and clock boundary and one shared query deadline. The development
 guard's memory-pressure threshold is separate.
 

@@ -4,7 +4,7 @@
 
 개발 가드의 명시적 보정은 `memvane.runtime.api`의 보정 창 로드, 자원 판정, 보정 해시를 사용한다. 짧은 검사 제한, 시작 전 거절, 진행 기록 이후의 중단은 기존 가드의 결과 처리 경로를 따른다.
 
-학습 worker와 개발 가드는 `memvane.runtime.api.resource_report`로 자원 관측을 요청한다. 일반 teacher는 이 API를 직접 import하고 기본 teacher는 일반 teacher의 바인딩을 사용한다.
+학습 worker와 개발 가드는 `memvane.runtime.api.resource_report`로 자원 관측을 요청한다. 일반 teacher는 호출할 때마다 이 API를 찾는 `general_teacher.resource_report`를 쓰고 기본 teacher도 같은 함수를 사용한다.
 
 학습 상태 디렉터리 검사와 잠금의 구현은 `memvane.kernel.atomic_rename`에 있다.
 
