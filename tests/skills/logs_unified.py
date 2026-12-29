@@ -163,9 +163,12 @@ class UnifiedLogs(FixtureCase):
             self.assertIn('root=' + target['root'], line)
         for name in ('hook', 'sync', 'failed', 'identity'):
             self.assertEqual(out.count(f'  slo {name}: '), 9, name)
+        self.assertEqual(out.count('  slo locks: '), 1)
+        self.assertIn('slo account (last 1e+06h)', out)
         self.assert_no_raw(out)
         code, out, err = self.run_logs('--all', '--slo', '--hours', '1000000', '--json')
         self.assertEqual(code, 0, err)
+        self.assertEqual([row['sloAccount']['line'] for row in self.json_rows(out) if 'sloAccount' in row], ['locks'])
         rows = [row['slo'] for row in self.json_rows(out) if 'slo' in row]
         self.assertEqual(sorted({row['install'] for row in rows}),
                          ['install-synthetic-%d' % i for i in range(9)])

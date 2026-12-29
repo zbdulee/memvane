@@ -636,7 +636,7 @@ class Skill(FixtureCase):
         self.assertEqual(sorted((p.name, p.lstat().st_mtime_ns) for p in self.state.iterdir()), before)
         code, out, err = self.run_logs('--state-root', str(self.state), '--slo', '--json')
         self.assertEqual(code, 0, err)
-        rows = [json.loads(line)['slo'] for line in out.splitlines()]
+        rows = [json.loads(line)['slo'] for line in out.splitlines() if 'sloAccount' not in line]
         self.assertEqual(rows[0], {'line': 'install', 'status': 'shown', 'size': 'unknown'})
         self.assertEqual(rows[1], {'line': 'hook', 'status': 'ok', 'n': 20, 'p50': 100, 'p95': 100,
                                    'targetP50': 700, 'targetP95': 1200})
@@ -656,7 +656,7 @@ class Skill(FixtureCase):
                                              state_root=runtime, host='worker', **fields))
         code, out, err = self.run_logs('--state-root', str(self.state), '--slo', '--json')
         self.assertEqual((code, err), (0, ''))
-        line = json.loads(out.splitlines()[-1])['slo']
+        line = json.loads(out.splitlines()[-1])['sloAccount']
         self.assertRegex(line.pop('lastAt'), r'Z$')
         self.assertEqual(line, {'line': 'locks', 'status': 'shown', 'n': 2, 'unknownHolder': 1,
                                 'locks': {'compute': 1, 'runtime-worker': 1}, 'lastLock': 'runtime-worker',

@@ -272,7 +272,8 @@ def _slo(rows, args, view):
             print('  ' + line)
     line = _account_locks(args.hours)
     if args.json:
-        print(_json_line({'slo': line}))
+        # Its own key: every ``slo`` row of a unified view names an install.
+        print(_json_line({'sloAccount': line}))
         return
     if unified:
         print(f'slo account (last {args.hours:g}h)')
