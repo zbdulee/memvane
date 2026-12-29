@@ -250,6 +250,13 @@ starts one handoff contender (`runtime-worker-handoff.lock`, at most 180
 seconds). The contender releases that lock as soon as it holds the worker
 lease. A child already running is not interrupted.
 
+The holders of `runtime-worker.lock` and `compute.lock` record their pid, kind,
+start time and plugin version inside the lock file (`lock_holder.py`). The
+flock stays the only authority. When contenders keep finding one hold for 10
+minutes, one `lock.stall` event goes to the account runtime log
+(`events.jsonl` beside the queue), and `memvane:logs --slo` shows it as the
+`locks` line. Nothing stops, times out or replaces the holder.
+
 Learning retries recheck `learning.ready`. The runtime dispatcher starts at most one owned learning child
 per private learning root and returns immediately, so `laya-sync` wakes
 can progress while the child runs. A general/legacy full request is persisted
