@@ -1,4 +1,4 @@
-"""The holder record of the worker lease and compute.lock, and the one stall event per hold.
+"""The holder record of the worker lease and compute.lock, and the event about an old one.
 
 Each case is a row of the state table in docs/dev/progress-1.1.20-hold-record.md.
 Records come from the product writer (``take``/``label``/``close``); a holder of an
@@ -8,18 +8,21 @@ import errno
 import fcntl
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
 from unittest.mock import patch
 
 from memvane.diagnostics import api as diagnostics
-from memvane.runtime import lock_holder, runtime_work
+from memvane.diagnostics.types import STALL_KINDS
+from memvane.runtime import lock_holder, runtime_wake_policy, runtime_work
 from memvane.runtime.resource_coordination import Coordinator
 from memvane.runtime.types import ResourceDeferred
 from tests.support.case import FixtureCase
 
-STALL, REFRESH = lock_holder.STALL_SECONDS, lock_holder.REFRESH_SECONDS
+STALL = lock_holder.STALL_SECONDS
+RECORD = {'pid', 'kind', 'at', 'up'}
 REPORT = {'ready': True, 'observed_at_mono': 0., 'total_mib': 16000, 'available_mib': 12000,
           'load_per_cpu': .1, 'query_status': {'memory_pressure': 'ok'},
           'memory_pressure': {'level': 'normal', 'system_free_percent': 70}}
@@ -41,224 +44,216 @@ class LockCase(FixtureCase):
         return rows
 
     def record(self, name='compute.lock'):
-        return json.loads((self.root / name).read_bytes())
+        return json.loads((self.root / name).read_bytes()[:lock_holder.RECORD_BYTES])
 
 
 class Observation(LockCase):
-    def hold(self):
-        """A lock held the way every version holds it; the record is the caller's."""
+    def hold(self, kind=None):
+        """Take the lock; without a kind the holder records nothing, as v1.1.19 does."""
         fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600)
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if kind is not None:
+            lock_holder.take(fd, kind)
         return fd
 
-    def look(self, offset, age=10**6):
+    def look(self, offset=STALL + 1):
         """One contender ``offset`` seconds after the test started."""
         fd = os.open(self.path, os.O_RDWR)
         try:
             with self.assertRaises(BlockingIOError):
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            lock_holder.observe(self.root, 'compute', fd, clock=lambda: self.start + offset, probe=lambda _pid: age)
+            lock_holder.observe(self.root, 'compute', fd, clock=lambda: self.start + offset)
         finally:
             os.close(fd)
 
-    def stall(self, begin=100, **kwargs):
-        for offset in range(begin, begin + STALL + 1, REFRESH):
-            self.look(offset, **kwargs)
-
-    def dead_holder(self):
-        """The lock is still held, but the process that recorded itself has exited."""
+    def child(self, kind, *, then=''):
+        """Another process that records itself on a lock this test also has open."""
         fd = self.hold()
-        subprocess.run([sys.executable, '-B', '-c', 'import sys\nfrom memvane.runtime import lock_holder\n'
-                        "lock_holder.take(int(sys.argv[1]), 'laya-sync')", str(fd)],
-                       pass_fds=(fd,), check=True, timeout=30)
-        return fd
+        code = ('import os,signal,sys\nfrom memvane.runtime import lock_holder\n'
+                'lock_holder.take(int(sys.argv[1]), sys.argv[2])\n' + then)
+        process = subprocess.Popen([sys.executable, '-B', '-c', code, str(fd), kind], pass_fds=(fd,))
+        return fd, process.pid, process.wait(timeout=30)
 
-    def streak(self):
-        return json.loads((self.root / 'compute.busy.json').read_text())
-
-    def test_a_young_hold_leaves_no_trace(self):
-        fd = self.hold()
-        lock_holder.take(fd, 'inference')
-        self.look(REFRESH - 1)
-        self.assertEqual(sorted(path.name for path in self.root.iterdir()), ['compute.lock'])
+    def test_a_refusal_reads_once_and_writes_nothing_unless_the_record_is_old(self):
+        fd = self.hold('inference')
+        before = self.path.read_bytes()
+        for offset in (-1, 0, STALL - 1):
+            with patch.object(lock_holder.os, 'pread', wraps=os.pread) as read:
+                self.look(offset)
+            self.assertEqual(read.call_count, 1)
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual([path.name for path in self.root.iterdir()], ['compute.lock'])
         lock_holder.close(fd)
 
-    def test_a_recorded_live_holder_is_reported_once(self):
-        fd = self.hold()
-        lock_holder.take(fd, 'inference')
-        self.stall(begin=100)
+    def test_an_old_record_is_reported_once(self):
+        fd = self.hold('inference')
+        self.look()
         event, = self.events()
-        self.assertEqual((event['lock'], event['holder'], event['holderPid'], event['holderKind'], event['alive']),
-                         ('compute', 'recorded', os.getpid(), 'inference', True))
-        self.assertEqual((event['busySeconds'], event['outcome'], event['reason']), (STALL, 'held', 'lock_held_long'))
-        self.assertIn(event['heldSeconds'], (STALL + 99, STALL + 100))
-        self.assertRegex(event['holderSince'], r'^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$')
-        self.stall(begin=800)
+        self.assertEqual((event['lock'], event['recordedPid'], event['recordedKind'], event['pidAlive']),
+                         ('compute', os.getpid(), 'inference', True))
+        self.assertEqual((event['outcome'], event['reason'], event['install'], event['session']),
+                         ('held', 'lock_held_long', None, None))
+        self.assertIn(event['heldSeconds'], (STALL, STALL + 1))
+        self.assertRegex(event['recordedSince'], r'^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$')
+        with patch.object(lock_holder.os, 'pread', wraps=os.pread) as read:
+            self.look(5 * STALL)
+        self.assertEqual((read.call_count, len(self.events())), (1, 1))
+        lock_holder.close(fd)
+
+    def test_a_new_label_keeps_the_hold_and_its_mark(self):
+        fd = self.hold('inference')
+        self.look()
+        lock_holder.label(fd, 'step')
+        self.assertEqual(self.record()['kind'], 'step')
+        self.look(STALL + 9)
         self.assertEqual(len(self.events()), 1)
         lock_holder.close(fd)
 
-    def test_nothing_is_reported_before_the_limit(self):
-        fd = self.hold()
-        lock_holder.take(fd, 'inference')
-        for offset in range(100, 100 + STALL, REFRESH):
-            self.look(offset)
+    def test_the_next_hold_counts_from_its_own_record_and_gets_its_own_event(self):
+        lock_holder.close(self.hold('inference'))
+        fd = self.hold('inference')
+        self.look()
+        lock_holder.close(fd)
+        with patch.object(lock_holder, 'uptime', return_value=self.start + STALL):
+            fd = self.hold('step')
+        self.look(2 * STALL - 1)
+        self.assertEqual(len(self.events()), 1)
+        self.look(2 * STALL)
+        self.assertEqual([row['recordedKind'] for row in self.events()], ['inference', 'step'])
+        lock_holder.close(fd)
+
+    def test_a_holder_that_changes_between_the_two_reads_is_not_reported(self):
+        fd = self.hold('inference')
+
+        def change(_pid):
+            lock_holder.label(fd, 'step')
+            return True
+        with patch.object(lock_holder, '_alive', side_effect=change):
+            self.look()
         self.assertEqual(self.events(), [])
         lock_holder.close(fd)
 
-    def test_a_new_holder_starts_the_count_over_and_gets_its_own_event(self):
-        fd = self.hold()
-        lock_holder.take(fd, 'inference')
-        self.look(100)
-        self.look(400)
+    def test_an_inherited_descriptor_keeps_the_lock_after_the_recorded_process(self):
+        fd, pid, code = self.child('inference')
+        self.assertEqual(code, 0)
+        self.look()
+        event, = self.events()
+        self.assertEqual((event['recordedPid'], event['recordedKind'], event['pidAlive']), (pid, 'inference', False))
         lock_holder.close(fd)
-        fd = self.hold()
-        lock_holder.take(fd, 'step')
-        self.look(100 + STALL)
+
+    def test_the_record_of_a_killed_holder_is_replaced_by_the_next_one(self):
+        fd, _pid, code = self.child('step', then='os.kill(os.getpid(), signal.SIGKILL)')
+        self.assertEqual((code, self.record()['kind']), (-signal.SIGKILL, 'step'))
+        os.close(fd)
+        with patch.object(lock_holder, 'uptime', return_value=self.start + STALL):
+            fd = self.hold('apply')
+        self.look()
         self.assertEqual(self.events(), [])
-        self.stall(begin=100 + STALL)
-        self.assertEqual([row['holderKind'] for row in self.events()], ['step'])
-        lock_holder.close(fd)
-        fd = self.hold()
-        lock_holder.take(fd, 'startup')
-        self.stall(begin=2000)
-        self.assertEqual([row['holderKind'] for row in self.events()], ['step', 'startup'])
+        self.look(2 * STALL)
+        self.assertEqual([row['recordedPid'] for row in self.events()], [os.getpid()])
         lock_holder.close(fd)
 
-    def test_a_dead_recorded_holder_is_unknown_and_only_the_last_one_seen(self):
-        fd = self.dead_holder()
-        self.stall()
-        event, = self.events()
-        self.assertEqual((event['holder'], event['alive'], event['lastKind']), ('unknown', False, 'laya-sync'))
-        self.assertNotIn('holderPid', event)
-        self.assertEqual(event['heldSeconds'], STALL)
-        os.close(fd)
-
-    def test_a_reused_pid_is_not_the_holder(self):
-        fd = self.hold()
-        lock_holder.take(fd, 'inference')
-        self.stall(age=30)
-        event, = self.events()
-        self.assertEqual((event['holder'], event['alive'], event['lastPid']), ('unknown', False, os.getpid()))
-        lock_holder.close(fd)
-
-    def test_an_unproved_process_is_unknown_without_a_verdict(self):
-        fd = self.hold()
-        lock_holder.take(fd, 'inference')
-        self.stall(age=None)
-        event, = self.events()
-        self.assertEqual((event['holder'], event['lastPid']), ('unknown', os.getpid()))
-        self.assertNotIn('alive', event)
-        lock_holder.close(fd)
-
-    def test_a_holder_of_an_older_version_is_unknown(self):
-        fd = self.hold()
-        self.stall()
-        event, = self.events()
-        self.assertEqual((event['holder'], event['heldSeconds']), ('unknown', STALL))
-        self.assertFalse({'alive', 'holderPid', 'lastPid'} & set(event))
-        os.close(fd)
-
-    def test_an_older_holder_after_a_recorded_one_does_not_inherit_its_record(self):
-        fd = self.hold()
-        lock_holder.take(fd, 'inference')
-        self.stall()
-        lock_holder.close(fd)
-        fd = self.hold()
-        self.stall(begin=800)
-        first, second = self.events()
-        self.assertEqual((first['holder'], second['holder']), ('recorded', 'unknown'))
-        self.assertFalse({'alive', 'holderPid', 'lastPid'} & set(second))
-        os.close(fd)
-
-    def test_an_unobserved_gap_ends_the_count_unless_the_live_holder_proves_one_hold(self):
-        for recorded, expected in ((False, 0), (True, 1)):
-            with self.subTest(recorded=recorded):
+    def test_a_holder_of_an_older_version_gives_no_event(self):
+        for released in (False, True):
+            with self.subTest(after_a_released_record=released):
+                if released:
+                    lock_holder.close(self.hold('inference'))
                 fd = self.hold()
-                if recorded:
-                    lock_holder.take(fd, 'inference')
-                self.look(100)
-                self.look(100 + STALL + 1)
-                self.assertEqual(len(self.events()), expected)
-                lock_holder.close(fd)
+                self.look()
+                self.assertEqual(self.events(), [])
+                os.close(fd)
 
-    def test_a_torn_or_foreign_record_is_an_unknown_holder(self):
+    def test_an_unrecorded_holder_after_a_killed_one_repeats_what_was_recorded(self):
+        fd, pid, _code = self.child('step', then='os.kill(os.getpid(), signal.SIGKILL)')
+        os.close(fd)
         fd = self.hold()
-        lock_holder.take(fd, 'inference')
+        self.look()
+        event, = self.events()
+        self.assertEqual((event['recordedPid'], event['pidAlive']), (pid, False))
+        os.close(fd)
+
+    def test_a_record_from_before_a_reboot_lies_in_the_future(self):
+        fd = self.hold('inference')
+        self.look(-self.start + 50)
+        self.assertEqual(self.events(), [])
+        lock_holder.close(fd)
+
+    def test_a_torn_or_foreign_record_gives_no_event(self):
+        fd = self.hold('inference')
         whole = os.pread(fd, lock_holder.RECORD_BYTES, 0)
-        forged = json.loads(whole)
+        row = json.loads(whole)
         for raw in (whole[:40].ljust(lock_holder.RECORD_BYTES, b'\0'), b'\xff' * lock_holder.RECORD_BYTES, b'[]',
-                    json.dumps({**forged, 'pid': '1'}).encode(), json.dumps({**forged, 'kind': '/a/path'}).encode(),
-                    json.dumps({**forged, 'at': 1e300}).encode(), json.dumps({**forged, 'v': 2}).encode()):
+                    *(json.dumps({**row, **change}).encode() for change in (
+                        {'pid': '1'}, {'pid': True}, {'kind': '/a/path'}, {'kind': 'laya-sync'}, {'kind': []},
+                        {'at': 1e300}, {'at': -1}, {'up': float('nan')}, {'up': '1'}))):
             os.ftruncate(fd, 0)
             os.pwrite(fd, raw, 0)
-            self.assertIsNone(lock_holder._read(fd), raw)
-        self.stall()
-        event, = self.events()
-        self.assertEqual(event['holder'], 'unknown')
-        self.assertNotIn('lastPid', event)
+            self.look()
+            self.assertEqual(self.events(), [], raw)
         lock_holder.close(fd)
 
-    def test_a_reboot_starts_the_count_over(self):
-        fd = self.hold()
-        lock_holder.take(fd, 'inference')
-        self.look(100)
-        before = self.streak()
-        # The clock of the new boot is below every stored one.
-        self.start = 0
-        self.look(50)
-        after = self.streak()
-        self.assertGreater(before['first'], 50)
-        self.assertEqual((after['key'], after['first'], after['last']), ('', 50, 50))
-        self.stall(begin=100)
-        event, = self.events()
-        self.assertEqual((event['holder'], 'lastPid' in event), ('unknown', False))
-        lock_holder.close(fd)
-
-    def test_a_wall_clock_jump_neither_makes_nor_hides_a_stall(self):
-        fd = self.hold()
-        lock_holder.take(fd, 'inference')
+    def test_a_wall_clock_jump_neither_makes_nor_hides_an_event(self):
+        fd = self.hold('inference')
         for jump in (-86400, 86400):
             with patch.object(lock_holder.time, 'time', return_value=time.time() + jump):
-                self.look(100)
-                self.look(100 + REFRESH)
+                self.look(STALL - 1)
         self.assertEqual(self.events(), [])
-        self.stall(begin=100)
+        with patch.object(lock_holder.time, 'time', return_value=time.time() - 86400):
+            self.look()
         self.assertEqual(len(self.events()), 1)
         lock_holder.close(fd)
 
     def test_an_event_that_could_not_be_written_is_tried_again(self):
-        fd = self.hold()
-        lock_holder.take(fd, 'inference')
+        fd = self.hold('inference')
         with patch.object(diagnostics, 'emit', return_value=False) as emit:
-            self.stall()
-        self.assertEqual(emit.call_count, 1)
+            self.look()
+        self.assertEqual((emit.call_count, self.events()), (1, []))
+        self.look()
+        self.look()
+        self.assertEqual(len(self.events()), 1)
+        lock_holder.close(fd)
+
+    def test_two_contenders_at_once_may_repeat_the_same_record(self):
+        fd = self.hold('inference')
+        real = diagnostics.emit
+
+        def second_contender_first(*args, **fields):
+            with patch.object(diagnostics, 'emit', real):
+                self.look()
+            return real(*args, **fields)
+        with patch.object(diagnostics, 'emit', side_effect=second_contender_first):
+            self.look()
+        self.assertEqual(len(self.events()), 2)
+        self.assertEqual(len({(row['lock'], row['recordedPid'], row['recordedSince']) for row in self.events()}), 1)
+        self.look()
+        self.assertEqual(len(self.events()), 2)
+        lock_holder.close(fd)
+
+    def test_a_failing_clock_leaves_no_record_and_the_descriptor_closed(self):
+        fd = self.hold('inference')
+        with patch.object(lock_holder, 'uptime', side_effect=OSError(errno.EINVAL, 'clock')), \
+                patch.object(lock_holder.os, 'pwrite', side_effect=OSError(errno.EIO, 'disk')):
+            lock_holder.close(fd)
+        with self.assertRaises(OSError):
+            os.fstat(fd)
+        lock_holder.close(self.hold('inference'))
+        with patch.object(lock_holder, 'uptime', side_effect=OSError(errno.EINVAL, 'clock')):
+            fd = self.hold('inference')
+        self.assertEqual(self.record(), {'free': True})
+        self.look()
         self.assertEqual(self.events(), [])
-        self.look(100 + STALL + REFRESH)
-        self.look(100 + STALL + 2 * REFRESH)
-        self.assertEqual(len(self.events()), 1)
         lock_holder.close(fd)
+        with self.assertRaises(OSError):
+            os.fstat(fd)
+        self.assertEqual(lock_holder._HELD, {})
 
-    def test_two_contenders_at_the_limit_write_one_event(self):
-        fd = self.hold()
-        lock_holder.take(fd, 'inference')
-        for offset in range(100, 100 + STALL, REFRESH):
-            self.look(offset)
-        behind = (self.root / 'compute.busy.json').read_bytes()
-        self.look(100 + STALL)
-        # The second contender read the streak before the first one reported it.
-        (self.root / 'compute.busy.json').write_bytes(behind)
-        with patch.object(lock_holder.os.path, 'lexists', return_value=False):
-            self.look(100 + STALL)
-        self.assertEqual(len(self.events()), 1)
-        lock_holder.close(fd)
-
-    def test_files_are_private_and_the_record_names_no_path(self):
-        fd = self.hold()
-        lock_holder.take(fd, 'inference')
-        self.stall()
+    def test_the_lock_file_is_private_and_names_no_path(self):
+        fd = self.hold('inference')
+        self.look()
         self.assertEqual({path.name: path.stat().st_mode & 0o777 for path in self.root.glob('compute*')},
-                         {'compute.lock': 0o600, 'compute.busy.json': 0o600, 'compute.busy.reported': 0o600})
-        self.assertEqual(set(self.record()), {'v', 'pid', 'kind', 'at', 'up', 'version'})
+                         {'compute.lock': 0o600})
+        self.assertEqual(set(self.record()), RECORD)
+        self.assertEqual(self.path.stat().st_size, lock_holder.RECORD_BYTES + lock_holder.MARK_BYTES)
         self.assertNotIn('/', self.path.read_text())
         lock_holder.close(fd)
 
@@ -270,12 +265,6 @@ class Observation(LockCase):
                 shown = subprocess.run([python, '-B', '-c', code], capture_output=True, text=True, timeout=30, check=True)
                 self.assertLessEqual(before, float(shown.stdout))
                 self.assertLessEqual(float(shown.stdout), lock_holder.uptime())
-
-    def test_process_age_of_a_live_and_an_exited_process(self):
-        self.assertGreaterEqual(lock_holder.process_age(os.getpid()), 0)
-        child = subprocess.Popen([sys.executable, '-c', ''])
-        child.wait(timeout=30)
-        self.assertEqual(lock_holder.process_age(child.pid), -1)
 
 
 class Holders(LockCase):
@@ -292,7 +281,7 @@ class Holders(LockCase):
             with self.subTest(kind=kind):
                 with lane():
                     self.assertEqual((self.record()['kind'], self.record()['pid']), (kind, os.getpid()))
-                self.assertEqual(set(self.record()), {'v', 'free', 'up'})
+                self.assertEqual(set(self.record()), {'free'})
         self.assertEqual(lock_holder._HELD, {})
 
     def test_other_gates_carry_no_record(self):
@@ -345,20 +334,26 @@ class Holders(LockCase):
                            wall=lambda: 100, sleep=lambda _: None, max_runs=2)
         self.assertEqual([row['kind'] for row in seen], ['laya-sync', 'laya-compile'])
         self.assertEqual(len({(row['pid'], row['up']) for row in seen}), 1)
-        self.assertEqual(set(self.record('runtime-worker.lock')), {'v', 'free', 'up'})
+        self.assertEqual(set(self.record('runtime-worker.lock')), {'free'})
 
-    def test_real_contenders_of_both_locks_start_a_count_each(self):
+    def test_real_contenders_of_both_locks_report_an_old_record(self):
         queue = runtime_work.WakeQueue(self.root)
         queue.put('laya-sync', '/synthetic/a', now=0)
         controller = Coordinator(self.root, clock=lambda: 0)
-        for name in ('runtime-worker.lock', 'compute.lock'):
+        for name, kind in (('runtime-worker.lock', 'laya-sync'), ('compute.lock', 'step')):
             fd = os.open(self.root / name, os.O_RDWR | os.O_CREAT, 0o600)
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            self.addCleanup(os.close, fd)
-        self.assertEqual(runtime_work._wake(queue), 'busy')
-        with self.assertRaises(ResourceDeferred), controller.inference_compute(None):
-            self.fail('compute admitted while held')
-        for name in ('runtime-worker', 'compute'):
-            row = json.loads((self.root / (name + '.busy.json')).read_text())
-            self.assertEqual((row['key'], row['first']), ('', row['last']))
-        self.assertEqual(self.events(), [])
+            with patch.object(lock_holder, 'uptime', return_value=self.start - STALL):
+                lock_holder.take(fd, kind)
+            self.addCleanup(lock_holder.close, fd)
+        for _ in range(2):
+            self.assertEqual(runtime_work._wake(queue), 'busy')
+            for lane in (lambda: controller.inference_compute(None), lambda: controller.step(POLICY, REPORT)):
+                with self.assertRaises(ResourceDeferred) as caught, lane():
+                    self.fail('compute admitted while held')
+                self.assertEqual(str(caught.exception), 'learning_compute_busy')
+        self.assertEqual([(row['lock'], row['recordedKind']) for row in self.events()],
+                         [('runtime-worker', 'laya-sync'), ('compute', 'step')])
+
+    def test_the_known_kinds_are_the_ones_the_worker_can_record(self):
+        self.assertEqual(set(STALL_KINDS['runtime-worker']), {'worker', *runtime_wake_policy.KINDS})

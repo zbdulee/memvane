@@ -15,7 +15,7 @@ equally between readable targets; a target that cannot be read is reported
 with its reason, never shown as empty. ``--register PROJECT`` (repeatable)
 explicitly adds projects to that registry (the only write this tool makes).
 ``--slo`` prints the service-level lines (``diagnostics.api.slo_lines``) for the window, one
-block per install, and one account-wide ``locks`` line from the runtime log. ``--learning-check`` reads the project's learning state
+block per install; the text view adds one account-wide ``locks`` line from the runtime log. ``--learning-check`` reads the project's learning state
 (read-only) and prints how many rows break each invariant: counts per rule, no
 row content.
 
@@ -270,14 +270,10 @@ def _slo(rows, args, view):
             print(f'slo (last {args.hours:g}h)')
         for line in diagnostics.slo_lines(block, args.hours, state_root=roots.get(install), text=True):
             print('  ' + line)
-    line = _account_locks(args.hours)
-    if args.json:
-        # Its own key: every ``slo`` row of a unified view names an install.
-        print(_json_line({'sloAccount': line}))
-        return
-    if unified:
-        print(f'slo account (last {args.hours:g}h)')
-    print('  ' + _render(line, _esc))
+    if not args.json:  # JSON readers expect install rows only.
+        if unified:
+            print(f'slo account (last {args.hours:g}h)')
+        print('  ' + _render(_account_locks(args.hours), _esc))
 
 
 def _account_locks(hours):

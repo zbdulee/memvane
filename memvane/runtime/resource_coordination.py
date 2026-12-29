@@ -328,7 +328,7 @@ class Coordinator:
         yield None
 
     @contextmanager
-    def _gate(self,name,*,deadline=None,kind='compute'):
+    def _gate(self,name,*,deadline=None,kind=None):
         fd=_lock(self.root/name)
         token=None
         try:
@@ -352,7 +352,7 @@ class Coordinator:
             yield fd
         finally:
             if token is not None:_COMPUTE_OWNER.reset(token)
-            lock_holder.close(fd)
+            (lock_holder.close if name=='compute.lock' else os.close)(fd)
 
     def demand(self):
         base=os.fspath(self.root)
@@ -469,7 +469,7 @@ class Coordinator:
             if lane!='startup' and self.demand():raise ResourceDeferred('learning_deferred_inference')
             admission=self._admit(policy,report,latch_name=None)
             if not admission['ready']:raise ResourceDeferred('learning_deferred_resource',admission)
-            gate=self._gate('provider.lock' if lane=='provider' else 'compute.lock',kind=lane)
+            gate=self._gate('provider.lock') if lane=='provider' else self._gate('compute.lock',kind='startup')
             fd=gate.__enter__()
         try:yield fd
         finally:gate.__exit__(None,None,None)

@@ -636,32 +636,37 @@ class Skill(FixtureCase):
         self.assertEqual(sorted((p.name, p.lstat().st_mtime_ns) for p in self.state.iterdir()), before)
         code, out, err = self.run_logs('--state-root', str(self.state), '--slo', '--json')
         self.assertEqual(code, 0, err)
-        rows = [json.loads(line)['slo'] for line in out.splitlines() if 'sloAccount' not in line]
+        rows = [json.loads(line)['slo'] for line in out.splitlines()]
         self.assertEqual(rows[0], {'line': 'install', 'status': 'shown', 'size': 'unknown'})
         self.assertEqual(rows[1], {'line': 'hook', 'status': 'ok', 'n': 20, 'p50': 100, 'p95': 100,
                                    'targetP50': 700, 'targetP95': 1200})
 
-    def test_locks_line_reads_the_account_runtime_log(self):
+    def test_locks_line_counts_each_recorded_hold_once_and_shows_only_valid_values(self):
         from memvane.diagnostics import api as diagnostics
         from memvane.runtime.api import service_root
         self.write([self.now_row(event='gate', outcome='served')])
-        out = self.run_logs('--state-root', str(self.state), '--slo')[1]
-        self.assertIn('slo locks: no-data reason=runtime_log_unavailable', out)
+
+        def view(*extra):
+            code, out, err = self.run_logs('--state-root', str(self.state), '--slo', *extra)
+            self.assertEqual((code, err), (0, ''))
+            return out
+        plain = view('--json')
+        self.assertIn('slo locks: no-data reason=runtime_log_unavailable\n', view())
         runtime = service_root(create=True)
-        self.assertIn('slo locks: shown n=0\n', self.run_logs('--state-root', str(self.state), '--slo')[1])
-        for fields in ({'lock': 'compute', 'holder': 'unknown', 'heldSeconds': 600},
-                       {'lock': 'runtime-worker', 'holder': 'recorded', 'heldSeconds': 720, 'alive': True,
-                        'holderPid': 4242, 'holderKind': 'laya-sync', 'holderSince': '2026-12-23T22:03:04Z'}):
-            self.assertTrue(diagnostics.emit('lock.stall', outcome='held', reason='lock_held_long',
-                                             state_root=runtime, host='worker', **fields))
-        code, out, err = self.run_logs('--state-root', str(self.state), '--slo', '--json')
-        self.assertEqual((code, err), (0, ''))
-        line = json.loads(out.splitlines()[-1])['sloAccount']
-        self.assertRegex(line.pop('lastAt'), r'Z$')
-        self.assertEqual(line, {'line': 'locks', 'status': 'shown', 'n': 2, 'unknownHolder': 1,
-                                'locks': {'compute': 1, 'runtime-worker': 1}, 'lastLock': 'runtime-worker',
-                                'lastHeldSeconds': 720, 'lastHolder': 'recorded', 'lastPid': 4242,
-                                'lastKind': 'laya-sync', 'lastSince': '2026-12-23T22:03:04Z', 'lastAlive': True})
+        self.assertIn('slo locks: shown n=0\n', view())
+        hold = {'lock': 'runtime-worker', 'recordedPid': 4242, 'recordedKind': 'laya-sync',
+                'recordedSince': '2026-12-23T22:03:04Z', 'heldSeconds': 720, 'pidAlive': True}
+        hostile = [{'lock': '/private/x'}, {'lock': ['compute']}, {'recordedKind': 'free text'}, {'recordedPid': '7'},
+                   {'recordedPid': True}, {'heldSeconds': 1.5}, {'recordedSince': '2026-12-23T22:03:04Z\n'},
+                   {'pidAlive': 'yes'}, {'recordedKind': 'step'}]
+        for change in ({'lock': 'compute', 'recordedKind': 'step'}, {}, {'heldSeconds': 721}, *hostile):
+            self.assertTrue(diagnostics.emit('lock.stall', outcome='held', reason='lock_held_long', install=None,
+                                             state_root=runtime, host='worker', session=None, **{**hold, **change}))
+        self.assertRegex(view().splitlines()[-1],
+                         r'^  slo locks: shown n=2 locks=\S+ lastLock=runtime-worker lastRecordedPid=4242 '
+                         r'lastRecordedKind=laya-sync lastRecordedSince=2026-12-23T22:03:04Z lastHeldSeconds=721 '
+                         r'lastPidAlive=\w+ lastTs=[-0-9T:.]+Z$')
+        self.assertEqual(view('--json'), plain)
 
     def test_large_targets_apply_to_an_install_of_more_than_a_thousand_cards(self):
         wiki = self.tmp / 'wiki'

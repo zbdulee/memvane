@@ -168,7 +168,6 @@ class UnifiedLogs(FixtureCase):
         self.assert_no_raw(out)
         code, out, err = self.run_logs('--all', '--slo', '--hours', '1000000', '--json')
         self.assertEqual(code, 0, err)
-        self.assertEqual([row['sloAccount']['line'] for row in self.json_rows(out) if 'sloAccount' in row], ['locks'])
         rows = [row['slo'] for row in self.json_rows(out) if 'slo' in row]
         self.assertEqual(sorted({row['install'] for row in rows}),
                          ['install-synthetic-%d' % i for i in range(9)])

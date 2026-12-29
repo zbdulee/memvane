@@ -19,6 +19,8 @@ import os
 import re
 from pathlib import Path
 
+from memvane.diagnostics.types import STALL_KINDS
+
 FLOOR = 20
 SYNC_FLOOR = 5
 # Prompt recall ``ms`` targets (p50, p95). The large pair, and the large
@@ -501,6 +503,8 @@ def _deferral_waits(rows, window, matches, now):
 
 _LEARNING_CODE = re.compile(r'learning_[a-z_]{1,60}')
 _GATE_CODE = re.compile(r'gate_(provider|control|trainer|compute)\b')
+_STAMP = re.compile(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,6})?Z')
+_STALL_FIELDS = ('lock', 'recordedPid', 'recordedKind', 'recordedSince', 'heldSeconds', 'pidAlive', 'ts')
 _OWNER_BUSY = re.compile(r'(?:^|:)owner_busy(?::|$)')
 
 
@@ -713,22 +717,25 @@ def _identity(state_root):
     return _line('identity', 'shown', storedDevice=stored, liveDevice=live, moved=stored != live)
 
 
+def _stall(row):
+    """The fields of one ``lock.stall`` row, or None unless each has the type and form its writer gives it."""
+    lock = row.get('lock')
+    valid = (row.get('event') == 'lock.stall' and isinstance(lock, str)
+             and row.get('recordedKind') in STALL_KINDS.get(lock, ())
+             and all(type(row.get(name)) is int and 0 < row[name] < 2**31 for name in ('recordedPid', 'heldSeconds'))
+             and all(isinstance(row.get(name), str) and _STAMP.fullmatch(row[name]) for name in ('recordedSince', 'ts'))
+             and type(row.get('pidAlive')) is bool)
+    return {name: row[name] for name in _STALL_FIELDS} if valid else None
+
+
 def lock_line(rows, hours, *, now=None):
-    """Kernel locks contenders kept finding held, from the account runtime log's ``lock.stall`` rows."""
+    """Old lock records that contenders met, from the account runtime log; a repeated event counts once."""
     floor_time = (now or datetime.now(timezone.utc)) - timedelta(hours=hours)
-    stalls = [row for row in rows if row.get('event') == 'lock.stall' and (_ts(row) or floor_time) >= floor_time]
-    values = {}
-    if stalls:
-        last = stalls[-1]
-        known = last.get('holder') == 'recorded'
-        values = {'unknownHolder': sum(1 for row in stalls if row.get('holder') != 'recorded'),
-                  'locks': dict(Counter(str(row.get('lock')) for row in stalls)),
-                  'lastAt': last.get('ts'), 'lastLock': last.get('lock'),
-                  'lastHeldSeconds': last.get('heldSeconds'), 'lastHolder': 'recorded' if known else 'unknown',
-                  **{name: last[key] for name, key in (
-                      ('lastPid', 'holderPid' if known else 'lastPid'), ('lastKind', 'holderKind' if known else 'lastKind'),
-                      ('lastSince', 'holderSince' if known else 'lastSince'), ('lastAlive', 'alive')) if key in last}}
-    return _line('locks', 'shown', len(stalls), **values)
+    stalls = {(row['lock'], row['recordedPid'], row['recordedSince']): row for row in map(_stall, rows)
+              if row is not None and (_ts(row) or floor_time) >= floor_time}
+    last = list(stalls.values())[-1] if stalls else {}
+    return _line('locks', 'shown', len(stalls), **({'locks': dict(Counter(key[0] for key in stalls))} if stalls else {}),
+                 **{'last' + name[0].upper() + name[1:]: value for name, value in last.items()})
 
 
 def lines(rows, hours, *, state_root=None, now=None):
