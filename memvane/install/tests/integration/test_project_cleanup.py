@@ -275,11 +275,18 @@ class ProjectCleanup(ProjectCleanupCase):
         self.assertTrue(self.installation.store_path.exists())
 
     def test_a_replacement_and_a_contended_reader_keep_the_store(self):
+        inode = self.project.stat().st_ino
         self.miss()
         with journal.reader_lifetime(self.installation.install_id, exclusive=False):
             held = self.pass_after(86_340)
         self.assertEqual((held['state'], held['reason']), ('preserved', 'busy'))
-        self.project.mkdir()
+        # ext4 gives a freed inode to the next directory: keep that one aside and use another.
+        fresh = self.tmp / 'fresh'
+        fresh.mkdir()
+        if fresh.stat().st_ino == inode:
+            fresh = self.tmp / 'fresh-2'
+            fresh.mkdir()
+        fresh.rename(self.project)
         held = self.pass_after(60)
         self.assertEqual((held['state'], held['reason'], held['eligibleAt']),
                          ('preserved', 'project_replaced', None))
