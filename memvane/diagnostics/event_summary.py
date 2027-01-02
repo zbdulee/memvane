@@ -64,6 +64,10 @@ def _number(value):
     return type(value) in (int, float) and math.isfinite(value)
 
 
+# ``memvane.learning.selector_paths.REASONS``: a lost path of the accepted selector.
+SELECTOR_PATH_REASONS = ('selector_python_missing', 'selector_model_missing', 'selector_adapter_missing')
+
+
 def _stamp(row):
     return str(row.get('ts', ''))[:19].replace('T', ' ')
 
@@ -100,6 +104,7 @@ def lines(rows, hours=None, *, unified=False, now=None):
     if dropped:
         out.append(f'lines a process could not write before a later one: {dropped}')
     _teacher_summary(out, window, now)
+    _selector_waiting(out, rows, unified)
     return out
 
 
@@ -356,6 +361,23 @@ def _selector_maintenance(out, window):
         # Consecutive retries behind another install's prepare lease (not failures).
         parts.append(f'busyRetriesMax={max(busy)}')
     out.append('selector maintenance: ' + ' '.join(parts))
+
+
+def _selector_waiting(out, rows, unified):
+    """Installs whose last finished maintenance run waits for a missing path, over all retained rows.
+
+    Such a run is logged once and asks for no other until the path is back, so
+    its row is usually older than the window.
+    """
+    last = {}
+    for row in rows:
+        if (row.get('event') == 'learning.selector.maintenance'
+                and row.get('outcome') in ('completed', 'deferred', 'failed')):
+            last[row.get('install')] = row
+    for install, row in sorted(last.items(), key=lambda item: str(item[0])):
+        if row.get('reason') in SELECTOR_PATH_REASONS:
+            out.append('selector waiting: ' + (f'install={esc(install)} ' if unified else '')
+                       + f"{row['reason']} since {esc(_stamp(row))}")
 
 
 def _teacher_waits(out, passes, now):

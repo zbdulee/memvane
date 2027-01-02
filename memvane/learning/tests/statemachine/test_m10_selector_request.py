@@ -93,8 +93,10 @@ class SelectorRequestTable(retry_tests.MaintenanceRetry):
             with self.subTest(state=state):
                 self.build(state)
                 before = self.row()
-                self.assertEqual(self.request(early), 0)
-                self.assertEqual(self.row(), before)
+                for unlogged in (0, 1):  # Nothing but the count of unlogged skips.
+                    self.assertEqual(self.request(early), 0)
+                    self.assertEqual(self.row(), {**before, maintenance.SUPPRESSED: unlogged})
+                    self.assertEqual(self.observed(), state)
 
     def test_a_completed_run_clears_the_counts_and_a_stale_result_writes_nothing(self):
         self.build('backoff')

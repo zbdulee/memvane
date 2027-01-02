@@ -104,6 +104,13 @@ def _without(value, keys):
     return {key: item for key, item in value.items() if key not in keys}
 
 
+def _same_model(grant, policy, model):
+    """The runtime's model directory is the accepted one, or holds the same model files at another path."""
+    from memvane.learning.context_learning.adapter import model_identity
+    return (model == policy['trainerArgv'][2]
+            or model_identity(model) == grant['binding'].get('modelIdentitySha256'))
+
+
 def _authority(project, root, values):
     policy, live = values['shared-policy.json'], values['live-selector.json']
     grant, accepted = _envelope(values[scope.NAME]), _envelope(values[profile.NAME])
@@ -157,10 +164,10 @@ def _authority(project, root, values):
             or live['maxRssMib'] != 4096 or live['trainerArgv'] != policy['trainerArgv']):
         raise ValueError('renewal_policy_changed')
     runtime, model = heal.official_runtime()
-    if (policy['trainerArgv'][0] != runtime or model != policy['trainerArgv'][2]
+    if (policy['trainerArgv'][0] != runtime or model is None or not _same_model(grant, policy, model)
             or heal._approved_interpreter_hash(root, runtime) != file_sha(os.path.realpath(runtime))):
         raise ValueError('renewal_runtime_changed')
-    return grant, accepted, journal
+    return grant, accepted, journal, model
 
 
 def _previous_bundle(row, *, cache_bytes=True):
@@ -271,7 +278,7 @@ def _upgrade_provenance(old, current, binding, projection, upgrade):
 
 def plan(project, root, values, *, notes=None):
     """Return all five target values; authority fields must be identical."""
-    grant, accepted, journal = _authority(project, root, values)
+    grant, accepted, journal, model = _authority(project, root, values)
     binding = grant['binding']
     previous = binding.get('installations')
     if not isinstance(previous, list) or len(previous) != 1:
@@ -293,6 +300,8 @@ def plan(project, root, values, *, notes=None):
     heal._official(bundle_adapter.running_adapter(), Path.home(), None)
     policy = deepcopy(values['shared-policy.json'])
     policy['trainerArgv'][1] = str(bundle_adapter.running_adapter())
+    moved = model != policy['trainerArgv'][2]
+    policy['trainerArgv'][2] = model
     fresh = scope._binding(project, root, policy, rows, local_only=True, policy_disk=policy)
     current = fresh['installations'][0]
     before, after = version_key(old['version']), version_key(current['version'])
@@ -300,9 +309,14 @@ def plan(project, root, values, *, notes=None):
         raise ValueError('renewal_owner_newer')
     legacy = _validate_previous_source(old, current, binding, projection, journal, previous)
     replacement, diagnostic = _upgrade_provenance(old, current, binding, projection, after > before and not legacy)
+    if moved:
+        # Only the path: ``modelIdentitySha256`` stays in the comparison below.
+        binding = {**binding, 'modelDir': fresh['modelDir']}
     if _without(binding, BINDING_DERIVED) != _without(fresh, BINDING_DERIVED):
         raise ValueError('renewal_binding_changed')
-    if after == before and not replacement:
+    if moved and after == before and not replacement and not legacy:
+        _unchanged_same_version(project, old, current, {**binding, 'policySha256': fresh['policySha256']}, fresh)
+    elif after == before and not replacement:
         if not legacy:
             _unchanged_same_version(project, old, current, binding, fresh)
             return None
@@ -313,7 +327,7 @@ def plan(project, root, values, *, notes=None):
             raise ValueError('renewal_same_version_changed')
     new_grant = {**grant, 'binding': fresh}
     live = deepcopy(values['live-selector.json'])
-    live['trainerArgv'][1] = policy['trainerArgv'][1]
+    live['trainerArgv'] = list(policy['trainerArgv'])
     new_profile = {**accepted, 'runtimeApprovalSha256': scope.proposal_sha256(new_grant),
                    'policySha256': sha(raw(policy)), 'livePolicySha256': sha(raw(live)),
                    'trainerArgv': policy['trainerArgv'], 'codeSha256': fresh['codeSha256']}

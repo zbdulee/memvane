@@ -7,7 +7,7 @@ from pathlib import Path
 from memvane.journal.api import verify_selected_route_for_write
 from memvane.kernel import memvane_version
 from memvane.kernel.resource_deferred import ResourceDeferred
-from memvane.learning import default_enrollment, selector_maintenance
+from memvane.learning import default_enrollment, selector_maintenance, selector_paths
 from memvane.learning import selector_renewal_observation as observation
 from memvane.runtime.api import coordination_lock
 
@@ -56,7 +56,8 @@ def _request(root, project):
         if request_block(decision) is None:
             selector_maintenance.request(decision, origin='global')
         return True
-    return state == observation.EXECUTION_CHANGED  # The timer checks stamps without offering a wake.
+    # The timer checks the host stamps, or whether a missing path is back, without offering a wake.
+    return state == observation.EXECUTION_CHANGED or state in selector_paths.REASONS
 
 
 def request_block(decision):

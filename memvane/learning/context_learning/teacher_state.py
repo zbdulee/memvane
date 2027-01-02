@@ -310,6 +310,33 @@ def session_notices(root, host, plugin_version, now=None):
     return lines
 
 
+SELECTOR_PATHS = {'selector_python_missing': 'Python 실행 파일을', 'selector_model_missing': '모델 폴더를',
+                  'selector_adapter_missing': '어댑터 파일을'}
+
+
+def selector_notice(root, host, reason, now=None):
+    """The seven-day line of a selector whose files are gone (``selector_paths.waiting``), as a list."""
+    if host not in HOSTS or reason not in SELECTOR_PATHS:
+        return []
+    now = now_ms() if now is None else now
+
+    def shown(state):
+        last = state['hosts'][host]['lastNoticeUnixMs'].get(reason)
+        return last is not None and not cooldown.window_elapsed(last / 1000, now / 1000, NOTICE_SECONDS)
+    if shown(read_state(root)):
+        return []
+    with locked(root) as held:
+        state = read_state(root) if held else None
+        if state is None or shown(state):
+            return []
+        state['hosts'][host]['lastNoticeUnixMs'][reason] = now
+        # As above: a line whose stamp was not written would repeat every session.
+        if not write_state(root, state):
+            return []
+    return ['[memvane] 선택 모델의 %s 찾을 수 없어 기본 순위로 카드를 고릅니다. 원래 위치로 되돌리면 다시 '
+            '동작합니다. 옮겼거나 지웠으면 setup skill로 확인하세요.' % SELECTOR_PATHS[reason]]
+
+
 def _private_directory(path):
     path.mkdir(mode=0o700, exist_ok=True)
     info = path.lstat()
@@ -325,10 +352,15 @@ def _default_root(project, install_id):
 
 
 def session_notices_for(decision, host):
-    """``session_notices`` for a selected decision's default namespace."""
+    """``session_notices`` for a selected decision's default namespace, and the selector's line."""
     from memvane.kernel.memvane_version import plugin_version
-    return session_notices(_default_root(decision['projectRoot'], decision['installId']), host,
-                           plugin_version())
+    from memvane.learning import selector_paths
+    root = _default_root(decision['projectRoot'], decision['installId'])
+    lines = session_notices(root, host, plugin_version())
+    try:
+        return lines + selector_notice(root, host, selector_paths.waiting(decision))
+    except Exception:
+        return lines  # A hint only; the lines above already have their stamps.
 
 
 def switch_project(project, enabled):

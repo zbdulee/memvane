@@ -76,7 +76,8 @@ class RequestGates(FixtureCase):
             maintenance._request_owned(decision, object(), force=False, origin='sync')
             offer.assert_not_called()
             spawn.assert_not_called()
-        self.assertEqual(journal.ledger_read_json(state / maintenance.REQUEST_FILE), row)
+        self.assertEqual(journal.ledger_read_json(state / maintenance.REQUEST_FILE),
+                         {**row, maintenance.SUPPRESSED: 0})
 
     def test_dropped_retry_offer_is_reported(self):
         with mock.patch.object(runtime, 'request', return_value={'status': 'deferred_queue_capacity'}), \
@@ -117,7 +118,9 @@ class RequestGates(FixtureCase):
                 spawn.assert_not_called()
                 self.assertTrue(any(c.args[0] == 'learning.selector.request' and c.kwargs.get('reason') == reason
                                     for c in emit.call_args_list), reason)
-                self.assertEqual(journal.ledger_read_json(path) if path.exists() else None, old)
+                # A logged wait only starts the count of the unlogged ones.
+                kept = old if old is None else {**old, maintenance.SUPPRESSED: 0}
+                self.assertEqual(journal.ledger_read_json(path) if path.exists() else None, kept)
 
 
 class RetrySync(FixtureCase):

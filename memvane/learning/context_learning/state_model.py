@@ -637,10 +637,13 @@ PASS_ENDS = {
 # reason, the stage the event names). ``incomplete`` results carry their own name in the
 # event's ``incomplete`` field. A raised failure names the stage it was in. The request
 # settlements are M10's: ``completed`` clears the counts, ``failed`` and ``deferred`` back
-# off, ``busy`` is the short retry, and ``kept`` writes a backoff without a wake re-offer.
+# off, ``busy`` is the short retry, ``waiting`` clears the counts until the missing path
+# is back (``selector_paths``; it backs off while a runtime activation is staged), and ``kept`` writes a backoff without a wake re-offer.
 _INCOMPLETE = ('deferred', 'deferred', 'maintenance_incomplete')
 MAINTENANCE_RESULTS = {
     'completed': ('completed', 'completed', None, None),
+    'selector_path_missing': ('waiting', 'deferred', 'selector_python_missing, selector_model_missing or '
+                              'selector_adapter_missing', None),
     'learning_runtime_pending': ('kept', 'deferred', 'learning_runtime_pending', None),
     'version_invalid': (*_INCOMPLETE, 'proof'),
     'prepare_status': (*_INCOMPLETE, 'prepare'),
