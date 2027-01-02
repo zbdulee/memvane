@@ -14,7 +14,8 @@ PUBLISH_PENDING = 'renewal_publish_pending'
 REAPPROVAL_PENDING = 'renewal_reapproval_publish_pending'
 PENDING = {PUBLISH_PENDING: 'renewed', REAPPROVAL_PENDING: REAPPROVAL}
 RUNTIME_READY = 'runtime_ready'
-# A missing path came back, or a settled enrollment lost one or got its model at another path.
+# A missing path came back, a settled enrollment lost one or got its model at another path,
+# or learning was turned off over a stopped renewal.
 PATHS_CHANGED = 'paths_changed'
 REOPENED = frozenset(('changed', RUNTIME_READY, PATHS_CHANGED))
 
@@ -64,7 +65,8 @@ def verdict(decision):
         return 'changed'
     if row['reason'] == 'pending_runtime' and _runtime_ready():
         return RUNTIME_READY
-    if row['reason'] in selector_paths.REASONS and not selector_paths.still_missing(decision, row['reason']):
+    if row['reason'] in selector_paths.REASONS and (selector_paths.restorable(decision)
+                                                    or not selector_paths.still_missing(decision, row['reason'])):
         return PATHS_CHANGED
     if row['reason'] == PENDING[PUBLISH_PENDING] and selector_paths.due(decision):
         return PATHS_CHANGED

@@ -169,10 +169,10 @@ projection과 현재 실행 선택이 모두 검증된 경우 `renewal_previous_
 설치별 정산 사유와 호스트 stamp를 유지한다. 같은 버전의 `renewal_execution_changed`는
 호스트 stamp가 바뀐 뒤 다시 요청할 수 있다. 다른 정산은 다음 버전이나 사용자의 setup에서 재판정한다.
 
-선택 정책이 가리키는 interpreter·모델 디렉터리·adapter가 없어서 유지보수가 실패하면
-`selector_python_missing`·`selector_model_missing`·`selector_adapter_missing`으로 정산한다
-(`selector_paths.py`). traceback과 실패 횟수를 남기지 않고, 경로가 없는 동안 요청하지 않는다. 요청을 판정할 때마다
-경로를 stat으로 다시 보고, 경로가 돌아오면 다음 세션·sync·전역 스윕이 유지보수를 한 번 띄운다.
+선택 정책이 가리키는 interpreter나 모델 디렉터리가 없어서 유지보수가 실패하면
+`selector_python_missing`·`selector_model_missing`으로 정산한다(`selector_paths.py`). 업그레이드는 이전 버전의
+adapter를 지우고 renewal이 새 경로로 바꾸므로 없는 adapter는 대기 사유가 아니며 일반 backoff로 다시 시도한다. traceback과 실패 횟수를 남기지 않고, 경로가 없는 동안 요청하지 않는다. 요청을 판정할 때마다
+경로를 stat으로 다시 보고, 학습을 끈 프로젝트에 멈춘 renewal이 있으면 경로와 상관없이 되돌리는 실행을 한 번 띄운다. 경로가 돌아오면 다음 세션·sync·전역 스윕이 유지보수를 한 번 띄운다.
 증명 전인 런타임 활성화가 있으면 정산 대신 일반 backoff를 쓴다. 이미 정산된 기본 학습 profile이 경로를
 잃거나 활성 런타임의 모델이 다른 경로로 바뀌어도 한 번 띄운다. 이 상태는 Claude·Codex의
 SessionStart에 호스트마다 7일에 한 번 안내하고 `memvane:logs` 요약의 `selector waiting` 줄에 나온다.

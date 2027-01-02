@@ -1,10 +1,12 @@
 """Which local path of the accepted selector is gone, and whether its model only moved.
 
 The live policy names three paths outside the namespace: the interpreter, the
-adapter and the model directory (``trainerArgv``). Without one of them nothing
-here can repair the selector, so maintenance records the fixed reason
-(``selector_renewal_observation``) and waits. Every check is a read: a hook asks
-whether the path is back without starting a process or hashing a file.
+adapter and the model directory (``trainerArgv``). Without the interpreter or the
+model nothing here can repair the selector, so maintenance records the fixed
+reason (``selector_renewal_observation``) and waits. A missing adapter is no such
+reason: an upgrade removes the old version's, and the renewal names the new one.
+Every check is a read: a hook asks whether the path is back without starting a
+process or hashing a file.
 """
 from __future__ import annotations
 
@@ -13,8 +15,7 @@ from pathlib import Path
 
 PYTHON = 'selector_python_missing'
 MODEL = 'selector_model_missing'
-ADAPTER = 'selector_adapter_missing'
-REASONS = frozenset((PYTHON, MODEL, ADAPTER))
+REASONS = frozenset((PYTHON, MODEL))
 # The refusals a missing path causes (``adapter.model_identity``, ``selector_heal``, ``default_renewal_plan``).
 _CAUSED = ('missing_local_model', 'learning_runtime_not_installed', 'learning_runtime_changed',
            'renewal_runtime_changed', 'learning_profile_rebind_required')
@@ -148,22 +149,15 @@ def missing(decision):
     return MODEL if model is not None and _model_absent(model) else None
 
 
-def _adapter_missing(decision):
-    argv = _accepted(decision)
-    return argv is not None and _absent(argv[1])
-
-
 def classify(decision, exc):
     """The missing path a failed run stopped at, or None for any other failure.
 
     Only a file that was not found or a refusal a missing path causes counts: a
     changed namespace or policy keeps its own reason even when its paths are gone.
     """
-    not_found = isinstance(exc, (FileNotFoundError, NotADirectoryError))
-    if not not_found and not str(exc).startswith(_CAUSED):
+    if not isinstance(exc, (FileNotFoundError, NotADirectoryError)) and not str(exc).startswith(_CAUSED):
         return None
-    reason = missing(decision)
-    return ADAPTER if reason is None and not_found and _adapter_missing(decision) else reason
+    return missing(decision)
 
 
 def activation_pending():
@@ -177,9 +171,7 @@ def activation_pending():
 
 def still_missing(decision, reason):
     """The recorded ``reason`` holds and no staged activation can change it."""
-    if activation_pending():
-        return False
-    return _adapter_missing(decision) if reason == ADAPTER else missing(decision) == reason
+    return not activation_pending() and missing(decision) == reason
 
 
 def _learning_off(decision):
@@ -187,6 +179,12 @@ def _learning_off(decision):
     from memvane.learning.context_learning import learning_profile
     project = Path(decision['projectRoot'])
     return default_enrollment._opted_out(project, learning_profile.effective_settings(project)) == 'disabled'
+
+
+def restorable(decision):
+    """Learning is off and a stopped renewal still holds its old pair: putting that back needs none of the paths."""
+    from memvane.learning import selector_maintenance
+    return selector_maintenance._stopped_renewal(decision) and _learning_off(decision)
 
 
 def due(decision):

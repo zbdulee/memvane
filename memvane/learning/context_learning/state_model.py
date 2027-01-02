@@ -642,8 +642,7 @@ PASS_ENDS = {
 _INCOMPLETE = ('deferred', 'deferred', 'maintenance_incomplete')
 MAINTENANCE_RESULTS = {
     'completed': ('completed', 'completed', None, None),
-    'selector_path_missing': ('waiting', 'deferred', 'selector_python_missing, selector_model_missing or '
-                              'selector_adapter_missing', None),
+    'selector_path_missing': ('waiting', 'deferred', 'selector_python_missing or selector_model_missing', None),
     'learning_runtime_pending': ('kept', 'deferred', 'learning_runtime_pending', None),
     'version_invalid': (*_INCOMPLETE, 'proof'),
     'prepare_status': (*_INCOMPLETE, 'prepare'),

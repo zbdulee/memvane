@@ -65,7 +65,7 @@ def _number(value):
 
 
 # ``memvane.learning.selector_paths.REASONS``: a lost path of the accepted selector.
-SELECTOR_PATH_REASONS = ('selector_python_missing', 'selector_model_missing', 'selector_adapter_missing')
+SELECTOR_PATH_REASONS = ('selector_python_missing', 'selector_model_missing')
 
 
 def _stamp(row):

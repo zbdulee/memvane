@@ -310,8 +310,7 @@ def session_notices(root, host, plugin_version, now=None):
     return lines
 
 
-SELECTOR_PATHS = {'selector_python_missing': 'Python 실행 파일을', 'selector_model_missing': '모델 폴더를',
-                  'selector_adapter_missing': '어댑터 파일을'}
+SELECTOR_PATHS = {'selector_python_missing': 'Python 실행 파일을', 'selector_model_missing': '모델 폴더를'}
 
 
 def selector_notice(root, host, reason, now=None):

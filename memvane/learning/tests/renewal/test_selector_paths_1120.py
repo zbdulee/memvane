@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+from pathlib import Path
 from unittest import mock
 
 from memvane.journal.api import ledger_read_json
@@ -149,14 +150,50 @@ class MissingPath(PathsFixture):
         self.assertEqual(observation.verdict(self.decision), selector_paths.MODEL)
         self.assertEqual(self.request(90000), 0)
 
-    def test_only_a_file_error_with_the_adapter_gone_names_the_adapter(self):
-        anchor = self.running / 'memvane/learning/context_learning/adapter.py'
+    def test_the_old_versions_adapter_gone_after_an_upgrade_never_settles(self):
+        self.select()
+        accepted = json.loads((self.root / 'live-selector.json').read_text())['trainerArgv'][1]
+        shutil.rmtree(Path(accepted).parents[3])  # A host deletes the old version's whole directory.
         gone = FileNotFoundError(2, 'missing')
         self.assertIsNone(selector_paths.classify(self.decision, gone))
-        anchor.unlink()
-        self.assertEqual(selector_paths.classify(self.decision, gone), selector_paths.ADAPTER)
-        self.assertIsNone(selector_paths.classify(self.decision, ValueError('renewal_runtime_changed')))
-        self.assertTrue(selector_paths.still_missing(self.decision, selector_paths.ADAPTER))
+        self.assertEqual(self.request(1000, origin='global'), 1)
+        with mock.patch.object(default_enrollment, 'prepare', side_effect=gone):
+            self.run_requested()
+        self.assertEqual(self.ended()[-1], ('failed', 'maintenance_failed'))
+        row = ledger_read_json(self.install / maintenance.REQUEST_FILE)
+        self.assertEqual(row['failures'], 1)
+        self.assertIsNone(observation.verdict(self.decision))
+        self.assertEqual(self.request(row['retryAfterNs'] // SECOND + 1, origin='global'), 1)
+        self.run_requested()
+        self.assertEqual(self.ended()[-1], ('completed', None))
+        self.assertEqual(observation.verdict(self.decision), 'renewed')
+
+    def test_learning_off_restores_a_stopped_renewal_without_the_model(self):
+        from memvane.learning import default_renewal as renewal
+        self.select()
+        restore, count = renewal._restore_bytes, [0]
+
+        def publish(*args, **kwargs):
+            restore(*args, **kwargs)
+            count[0] += 1
+            if count[0] == 2:
+                raise InterruptedError('synthetic write interruption')
+        with mock.patch.object(renewal, '_restore_bytes', side_effect=publish):
+            with self.assertRaises(InterruptedError):
+                self.renew()
+        intent = self.root / learning_profile.RENEWAL
+        self.assertTrue(intent.is_file())
+        shutil.rmtree(self.model)
+        self.assertEqual(self.request(1000, origin='global'), 1)
+        self.run_requested()
+        self.assertEqual(observation.verdict(self.decision), selector_paths.MODEL)
+        self.write(self.settings, {'name': 'fixture', 'contextLearning': {'capture': False}})
+        self.assertEqual(self.request(100000), 1)
+        self.run_requested()
+        self.assertFalse(intent.exists())
+        self.assertEqual(self.snapshot_targets(), self.original)
+        self.assertEqual(observation.verdict(self.decision), selector_paths.MODEL)
+        self.assertEqual(self.request(200000), 0)
 
     def test_a_deferral_is_never_a_missing_path(self):
         from memvane.kernel.resource_deferred import ResourceDeferred

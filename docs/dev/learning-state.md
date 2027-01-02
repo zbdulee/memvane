@@ -438,7 +438,7 @@ pass의 결과는 cycle 단계의 결과다. 모든 결과 상태는 아래 다�
 | 끝난 방식 | 요청 정산 | outcome | reason | stage |
 |---|---|---|---|---|
 | `completed` | 완료(횟수 0) | `completed` | — | — |
-| `selector_path_missing` | 완료(횟수 0), 경로가 돌아오면 다시 요청 | `deferred` | selector_python_missing, selector_model_missing or selector_adapter_missing | — |
+| `selector_path_missing` | 완료(횟수 0), 경로가 돌아오면 다시 요청 | `deferred` | selector_python_missing or selector_model_missing | — |
 | `learning_runtime_pending` | backoff, wake 재제안 없음 | `deferred` | learning_runtime_pending | — |
 | `version_invalid` | backoff(미룸) | `deferred` | maintenance_incomplete | proof |
 | `prepare_status` | backoff(미룸) | `deferred` | maintenance_incomplete | prepare |
