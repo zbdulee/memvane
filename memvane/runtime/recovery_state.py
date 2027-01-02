@@ -50,6 +50,12 @@ def read(path):
 
 
 def valid_anchor(state, boot, now, wall):
+    """Whether the stored anchors belong to this boot and agree with both clocks.
+
+    Anchors and ``now`` are ``lock_holder.uptime`` seconds. Anchors a process
+    wrote on its own clock (1.1.19 on macOS Python 3.9) or that lie in the
+    future do not agree, and the caller starts one fresh window.
+    """
     if state.get('schema') != 2 or state.get('boot_id') != boot:
         return False
     start, last, epoch = (state.get(key) for key in ('rejected_at', 'last_observed', 'wall_at'))

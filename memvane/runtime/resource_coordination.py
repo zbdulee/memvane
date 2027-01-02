@@ -34,6 +34,11 @@ _COMPUTE_OWNER=ContextVar('qmd_compute_owner',default=None)
 _INFERENCE_OWNER=ContextVar('qmd_inference_owner',default=None)
 _STARTUP_OWNER=ContextVar('qmd_startup_owner',default=None)
 _LOG=logging.getLogger(__name__)
+# macOS Python 3.9 counts ``time.monotonic`` from the start of its own process. This
+# process-constant offset turns it into ``lock_holder.uptime``, the clock every process
+# shares; only the persisted recovery anchors use it.
+_MONOTONIC=time.monotonic
+_UPTIME_OFFSET=lock_holder.uptime()-_MONOTONIC()
 
 
 def _present(path):
@@ -122,9 +127,11 @@ def decision(policy,report,*,resident_credit=0,now=None):
 
 
 class Coordinator:
-    def __init__(self,root=None,*,clock=time.monotonic,wall=time.time):
+    def __init__(self,root=None,*,clock=None,wall=time.time):
         self.root=private_state(Path(root) if root is not None else default_root())
-        self.clock,self.wall=clock,wall
+        # An injected clock is its own shared clock.
+        self.clock,self._uptime_offset=(_MONOTONIC,_UPTIME_OFFSET) if clock is None else (clock,0)
+        self.wall=wall
 
     def startup_barrier(self):
         cleanup=self.root/'cleanup-reservation.json'
@@ -240,11 +247,10 @@ class Coordinator:
         now=self.wall()
         return type(until) in (int,float) and math.isfinite(until) and now<until<=now+INDEX_DEMAND_MAX_SECONDS
 
-    def _recovery_wait(self,path,state,result,report,policy,*,now,wall,boot,valid,cold):
+    def _recovery_wait(self,path,state,result,report,policy,*,observed,now,wall,boot,valid,cold):
         limit=policy.get('maxLoadPerCpu',1)
         if path.name!=_INDEX_RECOVERY:limit=min(limit,1.)
         calm=report['load_per_cpu']<=limit*.65
-        observed=report['observed_at_mono']
         if not valid or (cold and observed-state['last_observed']>recovery_state.COLD_GAP_SECONDS):
             updated=recovery_state.pause(observed,now,wall,boot,busy=not calm)
         elif observed<=state['last_observed']:
@@ -273,13 +279,15 @@ class Coordinator:
         if not (state['paused'] or veto):
             if repair and result['ready']:self._save_private(path,None,state)
             return result
+        # Anchors outlive this process: store and compare them on the shared clock.
+        observed,now=(value+self._uptime_offset for value in (report['observed_at_mono'],now))
         wall,boot=self.wall(),recovery_state.boot_id()
         valid=recovery_state.valid_anchor(state,boot,now,wall)
-        observed=report['observed_at_mono']
         if veto and (not valid or observed>state['last_observed']):
             self._save_private(path,None if repair else state,recovery_state.pause(observed,now,wall,boot))
         if not result['ready']:return result
-        return self._recovery_wait(path,state,result,report,policy,now=now,wall=wall,boot=boot,valid=valid,cold=cold)
+        return self._recovery_wait(path,state,result,report,policy,observed=observed,now=now,wall=wall,
+                                   boot=boot,valid=valid,cold=cold)
 
     def _admit(self,policy,report,*,resident_credit=0,latch_name='resource-recovery.json',reclaimable_mib=0,cold=False):
         """Use an already-held learning control lock or take the short index-state lock."""
