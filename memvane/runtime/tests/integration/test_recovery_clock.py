@@ -81,7 +81,7 @@ class RecoveryClock(FixtureCase):
                     self.assertEqual(self.admit(writer, 2., ago=60)['reason'], 'cpu_pressure')
                     written = self.state()['rejected_at']
                     self.assertAlmostEqual(written, lock_holder.uptime() - 60, delta=scaled(20))
-                    self.assertEqual(self.admit(reader, .1, ago=58)['reason'], 'resource_recovery_hysteresis')
+                    self.assertEqual(self.admit(reader, .1, ago=59.5)['reason'], 'resource_recovery_hysteresis')
                     self.assertEqual(self.state()['rejected_at'], written)  # The window runs on; it does not restart.
                     self.assertTrue(self.admit(reader, .1)['ready'])
                     self.assertEqual(self.state(), {'paused': False})

@@ -48,6 +48,8 @@
 - 호스트 목록 확인 시간은 `dispatcher_idle`에 들어간다. 시간 초과는 `runtime.bundle` 행으로 따로 보인다.
 - 용량 초과로 보류된 요청은 큐에 들어온 때부터 센다.
 - 프로젝트 확인(`resolve`)에서 실패한 시도는 `wake.sync` 행이 없다.
+- 프로젝트 폴더가 잠시 사라져(`target_missing`) 미뤄진 시간은 세지 않는다. 돌아온 뒤의 행은 due부터 센다.
+- worker가 일한 구간 사이가 5초를 넘게 비면 마지막 구간만 `owner_busy`로 센다. 앞 구간은 `dispatcher_idle`로 들어간다.
 
 ## 6분이 될 수 있는 대기
 
