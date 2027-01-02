@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import time
 from pathlib import Path
 from unittest import mock
 
@@ -358,6 +359,79 @@ class MovedModel(PathsFixture):
                 self.renew()
                 self.assertFalse((self.root / learning_profile.RENEWAL).exists())
                 self.rebound(moved, '1.0.15')
+
+    def stopped_rebind(self, boundary):
+        """A settled install whose requested rebind stopped after write ``boundary``; the moved directory."""
+        from memvane.learning import default_renewal as renewal
+        restore, count = renewal._restore_bytes, [0]
+        self.select()
+        self.assertEqual(self.request(1000, origin='global'), 1)
+        self.run_requested()
+        self.assertEqual(observation.verdict(self.decision), 'renewed')
+        before = self.snapshot_targets()
+        moved = self.move()
+        self.activate(moved)
+        self.assertEqual(self.request(5000), 1)
+
+        def publish(*args, **kwargs):
+            restore(*args, **kwargs)
+            count[0] += 1
+            if count[0] == boundary:
+                raise InterruptedError('synthetic write interruption')
+        with mock.patch.object(renewal, '_restore_bytes', side_effect=publish):
+            self.run_requested()
+        self.assertTrue((self.root / learning_profile.RENEWAL).is_file())
+        return moved, before
+
+    def next_request(self):
+        row = ledger_read_json(self.install / maintenance.REQUEST_FILE)
+        return self.request(max(row['retryAfterNs'], row['requestedNs']) // SECOND + 700)
+
+    def test_a_request_finishes_a_rebind_stopped_after_its_second_write(self):
+        self.finishes(2)
+
+    def test_a_request_finishes_a_rebind_stopped_after_its_last_write(self):
+        self.finishes(5)
+
+    def finishes(self, boundary):
+        moved, _before = self.stopped_rebind(boundary)
+        self.assertEqual(self.next_request(), 1)
+        self.run_requested()
+        self.assertEqual(self.ended()[-1], ('completed', None))
+        self.assertFalse((self.root / learning_profile.RENEWAL).exists())
+        self.rebound(moved, '1.0.16')
+        self.assertEqual(self.next_request(), 0)
+
+    def test_learning_off_restores_a_stopped_rebind(self):
+        _moved, before = self.stopped_rebind(2)
+        self.write(self.settings, {'name': 'fixture', 'contextLearning': {'capture': False}})
+        self.assertEqual(self.next_request(), 1)
+        self.run_requested()
+        self.assertFalse((self.root / learning_profile.RENEWAL).exists())
+        self.assertEqual(self.snapshot_targets(), before)
+        self.assertEqual(self.next_request(), 0)
+
+    def test_another_profile_never_waits_for_the_default_namespaces_model(self):
+        self.select()
+        explicit, model = selector_heal.namespace(self.project), self.home / 'another-model'
+        shutil.copytree(self.model, model)
+        self.runtime_is(model)
+        default_enrollment._prepare_namespace(explicit, str(self.runtime), str(model))
+        self.write(self.settings, {
+            'name': 'fixture', 'contextLearning': {'capture': True, 'autoCycle': True},
+            'sharedLearning': {'enabled': True, 'root': str(explicit), 'autoApply': True,
+                               'profile': learning_profile.SCHEMA}})
+        now = int(time.time() * 1000)
+        plan = setup.prepare(self.project, explicit, expires_at_unix_ms=now + 10 ** 7, not_before_unix_ms=now - 1000)
+        setup.activate(plan, accepted_sha256=setup.proposal_sha256(plan))
+        shutil.rmtree(self.model)
+        self.assertIsNone(selector_paths.missing(self.decision))
+        self.assertEqual(self.request(1000), 1)
+        self.run_requested()
+        self.assertNotIn(observation.verdict(self.decision), selector_paths.REASONS)
+        self.assertEqual(self.ended()[-1], ('completed', None))
+        shutil.rmtree(model)
+        self.assertEqual(selector_paths.missing(self.decision), selector_paths.MODEL)
 
     def test_other_model_files_are_refused_at_either_version(self):
         moved = self.move(changed=True)

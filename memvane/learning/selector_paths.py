@@ -55,14 +55,31 @@ def _default_root(decision):
     return selected_namespace(decision['projectRoot'], Path(decision['journalPath']).parent, decision['installId'])
 
 
+def _serving_root(decision):
+    """The namespace this install selects with: another one the settings name, else its default one.
+
+    A default namespace left behind by an explicit profile serves nothing, so its
+    lost model is no reason to wait. A renewal stopped between its files hides
+    the profile from the settings reader; the default namespace answers then.
+    """
+    from memvane.learning import selector_maintenance
+    from memvane.learning.context_learning import selector_heal, shared_root
+    from memvane.settings import api as settings
+    project = Path(decision['projectRoot'])
+    root = _default_root(decision)
+    named = shared_root._safe_root(settings.find_project_config(str(project))['config'], project)
+    if named is not None and Path(named) != root:
+        return Path(named)
+    if os.path.lexists(root / selector_heal.POLICY):
+        return root
+    return selector_maintenance._selector_state(project)
+
+
 def _accepted(decision):
     """``trainerArgv`` of the live policy this install selects with, or None."""
-    from memvane.learning import selector_maintenance
     from memvane.learning.context_learning import selector_heal
     try:
-        root = _default_root(decision)
-        if not os.path.lexists(root / selector_heal.POLICY):
-            root = selector_maintenance._selector_state(decision['projectRoot'])
+        root = _serving_root(decision)
         return None if root is None else selector_heal._policy(root)['trainerArgv']
     except _UNREADABLE:
         return None
@@ -78,12 +95,14 @@ def _runtime():
 
 
 def _default_identity(decision):
-    """The model identity the default enrollment's grant binds; None for any other profile."""
+    """The model identity the default enrollment's grant binds; None when another profile serves."""
     from memvane.learning import default_enrollment, project_learning_setup as setup
     from memvane.learning.context_learning import project_scope
     from memvane.learning.context_learning.dataset import read_private_json
     try:
         root = _default_root(decision)
+        if _serving_root(decision) != root:
+            return None
         if default_enrollment.profile_kind_readonly(root, decision['projectRoot']) not in setup.DEFAULT_MODES:
             return None
         return read_private_json(root / project_scope.NAME)['proposal']['binding']['modelIdentitySha256']
@@ -188,10 +207,16 @@ def restorable(decision):
 
 
 def due(decision):
-    """A settled default enrollment needs a run: a path is gone, or its model moved with the runtime."""
+    """A settled default enrollment needs a run.
+
+    A path is gone, its model moved with the runtime, or a rebind stopped between
+    its writes (the live policy may already name the new directory).
+    """
+    from memvane.learning import selector_maintenance
     if _default_identity(decision) is None or _learning_off(decision):
         return False
-    return missing(decision) is not None or relocated(decision) is not None
+    return (missing(decision) is not None or relocated(decision) is not None
+            or selector_maintenance._stopped_renewal(decision))
 
 
 def waiting(decision):
