@@ -107,7 +107,7 @@ class SourcePolicyUnavailable(FixtureCase):
 
     def test_d3_the_cursor_1_1_19_saved_without_a_policy_is_rediscovered(self):
         self.seed_and_add()
-        released = released_module(self.tmp, 'v1.1.19', 'memvane.wiki.intake.discovery_policy')
+        released = released_module(self.tmp, 'v1.1.19', 'memvane/wiki/intake/discovery_policy.py')
         with self.policy.unreadable(), patch.object(discovery, '_policy_digest', released.policy_digest):
             self.assertEqual(self.drain()['state'], 'drained')
         self.assertEqual((self.queued(), self.grants()), ([], []))

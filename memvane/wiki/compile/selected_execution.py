@@ -558,14 +558,11 @@ def _idle_locked(project: Path, source: Path, verify: Path, bound, *, include_li
     unresolved = wiki_freshness.unresolved_pending_refreshes_strict(project)
     if unresolved is None:
         return None
-    try:
-        active_unresolved = _active_refreshes(project, bound, unresolved)
-    except ValueError:
-        return None
     # An event whose compile attempt ended without a card stays unresolved for
     # recall; the compile wake has nothing left to do for it.
     from memvane.wiki.compile import refresh_settlement, supersession
     try:
+        active_unresolved = _active_refreshes(project, bound, unresolved)
         pending_discards = _pending_discard_intents(project)
         if pending_discards is None:
             return None

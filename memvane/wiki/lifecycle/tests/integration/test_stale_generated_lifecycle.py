@@ -153,8 +153,6 @@ class StaleGeneratedLifecycle(FixtureCase):
         self.assertTrue(card.exists())
 
     def test_an_unreadable_policy_at_enqueue_starts_no_cooldown(self):
-        from memvane.wiki.intake import wiki_compile_enqueue as enqueue
-
         source = self.source('a.md', 'first\n')
         card = self.card('a.md', source)
         source.write_text('second edit\n', encoding='utf-8')
@@ -162,7 +160,7 @@ class StaleGeneratedLifecycle(FixtureCase):
         bound[0]['recallSettings']['skipPaths'] = ['/docs/private/']
         policy = GitPolicy(self)
         with patch.object(self, 'bound', return_value=bound):
-            with policy.during(enqueue, 'compile_candidates'):
+            with policy.during(wiki_compile_enqueue, 'enqueue_changed_sources'):
                 held = self.run_selected()
             self.assertEqual((held['judged'], held['enqueued'], self.queued_paths()), (1, 0, []))
             self.assertEqual(json.loads(self.state_file().read_text(encoding='utf-8'))['refreshed'], {})

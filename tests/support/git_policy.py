@@ -50,9 +50,9 @@ class GitPolicy:
         return patch.object(owner, name, side_effect=wrapped)
 
 
-def released_module(directory, tag, module):
-    """The functions of one module as the ``tag`` release shipped it."""
-    path = Path(directory) / (module.rpartition('.')[2] + '-' + tag + '.py')
+def released_module(directory, tag, source):
+    """The functions of one repository file (``memvane/....py``) as the ``tag`` release shipped it."""
+    path = Path(directory) / (Path(source).stem + '-' + tag + '.py')
     path.write_bytes(subprocess.check_output([
-        'git', '-C', str(Path(__file__).resolve().parents[2]), 'show', tag + ':' + module.replace('.', '/') + '.py']))
-    return SimpleNamespace(**runpy.run_path(str(path), run_name=module + '_tag'))
+        'git', '-C', str(Path(__file__).resolve().parents[2]), 'show', tag + ':' + source]))
+    return SimpleNamespace(**runpy.run_path(str(path), run_name=source[:-3].replace('/', '.') + '_tag'))

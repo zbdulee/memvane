@@ -15,7 +15,7 @@ from memvane.wiki.compile import source_result
 from memvane.wiki.compile import wiki_compile as compiler
 from memvane.wiki.compile import wiki_compile_worker as worker
 from memvane.wiki.engines import api as engines
-from memvane.wiki.intake import wiki_compile_enqueue as enqueue
+from memvane.wiki.intake import api as enqueue
 from memvane.wiki.pipeline import api as pipeline
 from memvane.wiki.pipeline.types import SOURCE_EXTRACTION_RESULT_KIND
 from memvane.wiki.workspace import api as workspace
@@ -135,7 +135,7 @@ class SourcePolicyUnavailable(FixtureCase):
         self.check_job_held()
 
     def test_c2_a_job_the_1_1_19_sync_queued_waits_too(self):
-        self.enqueue(released_module(self.tmp, 'v1.1.19', 'memvane.wiki.intake.wiki_compile_enqueue'))
+        self.enqueue(released_module(self.tmp, 'v1.1.19', 'memvane/wiki/intake/wiki_compile_enqueue.py'))
         self.check_job_held()
 
     def test_c3_a_deletion_job_waits_and_a_readable_exclusion_still_ends_its_job(self):
