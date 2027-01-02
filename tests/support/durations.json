@@ -23,6 +23,7 @@
  "memvane/diagnostics/tests/integration/test_recall_retry_event.py": 2.7,
  "memvane/diagnostics/tests/integration/test_search_need_slo.py": 0.5,
  "memvane/host/tests/integration/test_codex_gate_response.py": 0.3,
+ "memvane/host/tests/integration/test_edit_hint_1120.py": 20,
  "memvane/host/tests/integration/test_edit_recall.py": 91.3,
  "memvane/host/tests/integration/test_edit_recall_imports_119.py": 4.9,
  "memvane/host/tests/integration/test_edit_recall_linked_124.py": 103,

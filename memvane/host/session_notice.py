@@ -1,5 +1,6 @@
-"""Bounded, read-only observation of older hook sessions."""
+"""SessionStart lines: an older hook session, and the edit tools whose edits are captured."""
 from datetime import datetime
+import os
 import time
 
 from memvane.kernel.memvane_version import version_key
@@ -7,6 +8,9 @@ from memvane.kernel.memvane_version import version_key
 HOOK_EVENTS = frozenset(('recall', 'update', 'update-queued', 'gate', 'posttool',
                          'index', 'compile', 'file-change-event'))
 RECENT_SECONDS = 3600
+# The hosts whose edit hook hands learning a case, and the edit tools to name there.
+# Hermes runs no edit recall, so none of its edits becomes a case.
+EDIT_TOOLS = {'claude': 'Edit or Write', 'codex': 'apply_patch'}
 
 
 def older_hook_seen(rows, installed, now, host, session):
@@ -52,3 +56,33 @@ def append_notice(decision, notice, host, payload):
     except Exception:
         pass
     return notice
+
+
+def append_edit_hint(decision, notice, host, payload):
+    """Ask for the host's edit tools while an edit in this checkout becomes a learning case.
+
+    ``decision`` is the route the hook accepted: a main checkout, or a linked
+    worktree whose own capture switch counts too. A resumed session keeps its
+    earlier SessionStart lines; every other source starts a context without them.
+    """
+    from memvane.host import edit_recall
+    from memvane.settings.api import find_project_config
+    try:
+        tools = EDIT_TOOLS.get(host)
+        if (tools is None or payload.get('source') == 'resume'
+                or os.environ.get(edit_recall.SWITCH, '').strip().lower() == 'off'):
+            return notice
+        main = decision
+        if decision['state'] == 'worktree':
+            main = decision['mainRoute']
+            if decision['worktreeSettings']['capture'] is not True:
+                return notice
+        # The route is proved, so its install id spares this read the store.
+        config = find_project_config(main['projectRoot'], install_id=main['installId'])['config']
+        if (config['contextLearning']['capture'] is not True
+                or config['sharedLearning']['enabled'] is not True):
+            return notice
+    except Exception:  # noqa: BLE001 - a hint only: SessionStart never fails on it
+        return notice
+    return notice + ('\n[memvane] Change project files with ' + tools + ' so MemVane can learn from the '
+                     'edits; use shell commands to change files only for bulk or generated changes.')

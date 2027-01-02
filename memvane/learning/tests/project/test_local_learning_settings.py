@@ -345,6 +345,20 @@ class LocalLearningSettings(LocalInstall):
         self.assertEqual(self.settings.read_bytes(), self.source)
         self.assertEqual(sorted(p.name for p in self.root.glob(learning_profile.NAME)), [learning_profile.NAME])
 
+    def test_a_proved_install_id_reads_the_same_settings_without_the_store(self):
+        """L/N/none: the SessionStart edit line follows the enrollment and opens no database."""
+        import sqlite3
+        from memvane.host.session_notice import append_edit_hint
+        from memvane.settings import api as settings
+        session = {'source': 'startup'}
+        self.assertEqual(append_edit_hint(self.decision, 'before', 'claude', session), 'before')
+        self.enroll()
+        found = self.config()
+        with mock.patch.object(sqlite3, 'connect') as connect:
+            self.assertEqual(settings.find_project_config(str(self.project), install_id=self.install_id), found)
+            self.assertIn('Edit or Write', append_edit_hint(self.decision, 'before', 'claude', session))
+        self.assertEqual(connect.call_count, 0)
+
     def test_released_writer_file_is_read_as_written(self):
         """F/N/none: a released enrollment's settings keep working; nothing rewrites them."""
         self.enroll_released()
