@@ -7,6 +7,9 @@ import sys
 import tempfile
 import time
 
+from .selector_events import (_INCOMPLETE, MAINTENANCE_TIMEOUT, PREPARE_BUSY, PROFILE_REBIND_REQUIRED, SUPPRESSED,
+                              reason_of, stage_of, suppressed_of, timing_of)
+from .selector_paths import PathWait
 from .selector_renewal_observation import _PUBLISH, _RESTORED, _settle_namespace
 
 
@@ -19,13 +22,10 @@ CARRYOVER_PENDING = 'carryoverPending'
 # times in a row (the row's ``busyRetries``); after that it is an ordinary deferral.
 BUSY_RETRY_SECONDS = 60
 BUSY_RETRY_LIMIT = 30
-PREPARE_BUSY = 'learning_prepare_busy'
-PROFILE_REBIND_REQUIRED = 'learning_profile_rebind_required'
 # The whole run of one maintenance child. Past it the run ends as a failure
 # (``maintenance_timeout``): the request backs off and the prepare lease, which
 # every install of the user waits on, is released.
 MAINTENANCE_SECONDS = 1800
-MAINTENANCE_TIMEOUT = 'maintenance_timeout'
 # The deadline fires again this often until the run has unwound.
 _TIMEOUT_REPEAT_SECONDS = 30
 
@@ -100,10 +100,11 @@ def _stopped_renewal(decision):
 
 
 def _same_version_due(decision, enrollment):
-    """Work a same-version request still owes: runtime choice, warm, teacher enable, or a stopped renewal under opt-out."""
+    """Work a same-version request still owes: runtime choice, warm, teacher enable, a lost or moved path, or a stopped renewal under opt-out."""
+    from memvane.learning import selector_paths
     return (enrollment.get('status') in ('pending_runtime', 'disabled')
             or _missing_warm_receipt(decision['projectRoot'], decision)
-            or _teacher_enable_needed(decision))
+            or _teacher_enable_needed(decision) or selector_paths.due(decision))
 
 
 def _uncarried_predecessor(decision, root):
@@ -144,6 +145,22 @@ def _request_event(decision, outcome, reason=None, *, origin='session', **fields
     origin = origin if origin in ('session', 'sync', 'activation', 'wake', 'global') else 'unknown'
     diagnostics.emit('learning.selector.request', outcome=outcome, reason=reason,
                      decision=decision, origin=origin, **fields)
+
+
+def _waiting_event(decision, path, previous, reason, **fields):
+    """Log the first skip of one request's wait and count the others in its row.
+
+    The row is rewritten at every change of state without the count, and the
+    event of that change carries it (``suppressed``). The sync owner is held.
+    """
+    from memvane.journal.api import ledger_write
+    count = suppressed_of(previous)
+    try:
+        ledger_write(path, {**previous, SUPPRESSED: 0 if count is None else count + 1}, replace=True)
+    except (OSError, ValueError, RuntimeError):
+        count = None  # Uncounted, so it is logged: the count is a log field that no decision reads.
+    if count is None:
+        _request_event(decision, 'skipped', reason, **fields)
 
 
 def _offer_retry(decision, row):
@@ -235,7 +252,7 @@ def _request_owned(decision, owner, *, force, origin='session', reoffer=True):
              if type(last) is int and 0 <= now - last else 0)
     due = max(floor, retry_after if type(retry_after) is int else 0)
     if now < due:
-        _request_event(decision, 'skipped', 'busy_retry' if busy else
+        _waiting_event(decision, path, previous, 'busy_retry' if busy else
                        'backoff' if retry_after and due == retry_after else 'request_floor',
                        origin=origin, requestNs=last if type(last) is int else None, retryAfterNs=due,
                        busyRetries=busy or None)
@@ -273,14 +290,14 @@ def _request_owned(decision, owner, *, force, origin='session', reoffer=True):
         if owed:
             updated[CARRYOVER_PENDING] = True
         _write(path, updated, replace=True)
-        _request_event(decision, 'failed', 'spawn_failed', origin=origin)
+        _request_event(decision, 'failed', 'spawn_failed', origin=origin, suppressed=suppressed_of(previous) or None)
         if not reoffer:
             # The wake probe retains its own row; no delayed self-offer.
             return {'status': 'waiting', 'dueNs': updated['retryAfterNs']}
         _offer_retry(decision, updated)
         exc._selector_request_logged = True
         raise
-    _request_event(decision, 'spawned', origin=origin, requestNs=now)
+    _request_event(decision, 'spawned', origin=origin, requestNs=now, suppressed=suppressed_of(previous) or None)
     if carryover or origin == 'global':
         due = now + REQUEST_SECONDS * 10**9
         if not reoffer:
@@ -477,19 +494,29 @@ def run(project, *, force=False):
         diagnostics.unbind(token)
 
 
-# The step a run that neither completed nor raised stopped at: reason -> stage.
-_INCOMPLETE = {'version_invalid': 'proof', 'prepare_status': 'prepare', 'renewal_refused': 'profile',
-               'teacher_enable_pending': 'profile', 'selector_state_missing': 'profile',
-               'heal_status': 'heal', 'warm_status': 'warm', 'publish_owner_busy': 'publish',
-               'install_changed': 'publish'}
-
-
-def _settle_recorded_run(decision, result, done):
+def _settle_recorded_run(decision, result, done, reason):
     settled = _record_request_result(decision, completed=done, deferred=not done, reschedule=result is not None,
-                                     keep_carryover=result is _RESTORED)
+                                     reason=reason, keep_carryover=result is _RESTORED)
     if done and settled is not None:
         from memvane.learning import selector_renewal_observation as observation
         observation.finish(decision)
+
+
+def _settle_path_wait(project, wait):
+    """End a run that waits for a missing path: no failure count, no traceback, no retry of its own.
+
+    The recorded reason keeps later requests quiet until the path is back. A
+    staged runtime activation may still repair it, so that run backs off instead.
+    """
+    from memvane.diagnostics import api as diagnostics
+    from memvane.journal.api import select_route
+    try:
+        decision = select_route(str(Path(project).resolve(strict=True)), action='update')
+        _record_request_result(decision, completed=not wait.pending, deferred=True, reschedule=False,
+                               reason=str(wait), keep_carryover=True)
+        diagnostics.emit('learning.selector.maintenance', decision=decision, outcome='deferred', reason=str(wait))
+    except Exception:
+        pass
 
 
 def _run_recorded(project, *, force=False):
@@ -501,17 +528,18 @@ def _run_recorded(project, *, force=False):
             from memvane.diagnostics import api as diagnostics
             decision = select_route(str(Path(project).resolve(strict=True)), action='update')
             done = result is True or result is _RESTORED
-            _settle_recorded_run(decision, result, done)
+            reason = (None if done else 'learning_runtime_pending' if result is None else 'maintenance_incomplete')
+            _settle_recorded_run(decision, result, done, reason)
             why = incomplete[-1] if result is False and incomplete else None
             diagnostics.emit('learning.selector.maintenance', decision=decision,
-                             outcome='completed' if done else 'deferred',
-                             reason=None if done else
-                             'learning_runtime_pending' if result is None else 'maintenance_incomplete',
+                             outcome='completed' if done else 'deferred', reason=reason,
                              incomplete=why if why in _INCOMPLETE else None,
                              stage=_INCOMPLETE.get(why))
         except Exception:
             pass
         return
+    except PathWait as wait:
+        _settle_path_wait(project, wait)
     except (Exception, MaintenanceTimeout) as exc:
         from memvane.learning.context_learning.selector_heal import HealDeferred, HealRefused
         # Another install holds the prepare lease: recorded below, never a worker error.
@@ -524,59 +552,24 @@ def _run_recorded(project, *, force=False):
             from memvane.journal.api import select_route, verify_selected_route_for_write
             from memvane.diagnostics import api as diagnostics
             from memvane.kernel.resource_deferred import ResourceDeferred
-            from memvane.runtime.types import ServiceFailure
             decision = select_route(str(Path(project).resolve(strict=True)), action='update')
             deferred = isinstance(exc, (ResourceDeferred, HealDeferred))
-            settled = None
+            reason = reason_of(exc, deferred)
             if deferred:
-                settled = (_release_deferred_request(decision, busy=True) if busy
-                           else _release_deferred_request(decision))
+                settled = _release_deferred_request(decision, busy=busy, reason=reason)
             else:
-                _record_request_result(decision, reschedule=not owner_review,
-                                       reason=PROFILE_REBIND_REQUIRED if owner_review else None)
+                settled = _record_request_result(decision, reschedule=not owner_review, reason=reason)
             verify_selected_route_for_write(decision)
-            fixed = ('learning_prepare_memory_pressure', PREPARE_BUSY, 'learning_pending_changed',
-                     'starting', 'deadline_expired', 'learning_runtime_not_installed',
-                     'learning_runtime_not_official', 'learning_runtime_changed', PROFILE_REBIND_REQUIRED,
-                     'learning_prepare_lock_unsafe', 'selector_policy_invalid', 'selector_warm_lock_unsafe',
-                     'adapter_not_official', 'inference_prepare_failed', 'inference_prepare_unverified',
-                     'host_inventory_unavailable', MAINTENANCE_TIMEOUT)
-            fixed += ('start_refused', 'start_path_invalid', 'start_io_failed', 'start_failed', 'permission_denied')
-            service_codes = ('starting', 'deadline_expired', 'resource_deferred', 'queue_full',
-                             'replacement_deferred', 'model_family_mismatch', 'load_failed',
-                             'version_mismatch', 'request_rejected', 'request_changed', 'worker_error')
-            code = exc.code if isinstance(exc, ServiceFailure) and exc.code in fixed + service_codes else str(exc)
-            reason = code if code in fixed or code in service_codes else ('resource_deferred' if deferred else 'maintenance_failed')
-            frames = []
-            cursor = exc.__traceback__
-            while cursor is not None:
-                frames.append((Path(cursor.tb_frame.f_code.co_filename).name,
-                               cursor.tb_frame.f_code.co_name))
-                cursor = cursor.tb_next
-            stage = 'prepare'
-            for filename, function in reversed(frames):
-                if function in ('warm', 'heal', '_prepare_namespace', '_activate_profile',
-                                'publish_plugin_version', 'ensure_pending'):
-                    stage = {'_prepare_namespace': 'prepare', '_activate_profile': 'profile',
-                             'publish_plugin_version': 'publish', 'ensure_pending': 'proof'}.get(function, function)
-                    break
-            if getattr(exc, 'phase', None) in ('startup', 'warm', 'drain', 'validation'):
-                stage = exc.phase
             diagnostics.emit('learning.selector.maintenance', decision=decision,
-                             outcome='deferred' if deferred else 'failed', reason=reason, stage=stage,
+                             outcome='deferred' if deferred else 'failed', reason=reason, stage=stage_of(exc),
                              error=type(exc).__name__,
                              busyRetries=settled.get('busyRetries') if busy and settled else None,
-                             **_failure_timing(exc))
+                             **timing_of(exc))
         except Exception:
             pass
         if busy or owner_review or isinstance(exc, MaintenanceTimeout):
             return
         raise
-
-
-def _failure_timing(exc):
-    from memvane.learning.context_learning.inference_timing import collect
-    return collect(exc)
 
 
 def _failure_count(row):
@@ -605,9 +598,16 @@ def _retry_row(row, now, *, deferred):
             'retryAfterNs': max(row['requestedNs'] + REQUEST_SECONDS * 10**9, now + delay * 10**9)}
 
 
-def _release_deferred_request(decision, *, busy=False):
+def _release_deferred_request(decision, *, busy=False, reason=None):
     """Keep the request floor while recording a retryable failure (a busy lease: a short retry)."""
-    return _record_request_result(decision, deferred=True, busy=busy)
+    return _record_request_result(decision, deferred=True, busy=busy, reason=reason)
+
+
+def _settled_outcome(completed, deferred, reason):
+    """The event outcome: a completed settlement with a reason waits for something outside the run."""
+    if completed and reason is None:
+        return 'completed'
+    return 'deferred' if completed or deferred else 'failed'
 
 
 def _record_request_result(decision, *, deferred=False, completed=False, reschedule=True, busy=False,
@@ -615,6 +615,8 @@ def _record_request_result(decision, *, deferred=False, completed=False, resched
     """Settle only the selected install's owning request, not product work proof.
 
     ``keep_carryover``: a completed run that left a pending carry owed keeps it pending.
+    ``reason``: the fixed reason of the event row. A completed settlement with one
+    clears the backoff for a run that waits for a missing path.
 
     Returns the row it wrote, or None when nothing was written.
     """
@@ -653,8 +655,8 @@ def _record_request_result(decision, *, deferred=False, completed=False, resched
                 if (not completed or keep_carryover) and row.get(CARRYOVER_PENDING) is True:
                     updated[CARRYOVER_PENDING] = True
                 ledger_write(path, updated, replace=True)
-                diagnostics.emit('learning.selector.request', outcome='completed' if completed else
-                                 'deferred' if deferred else 'failed', requestNs=int(value),
+                diagnostics.emit('learning.selector.request', outcome=_settled_outcome(completed, deferred, reason),
+                                 requestNs=int(value), suppressed=suppressed_of(row) or None,
                                  reason=PREPARE_BUSY if busy and not completed else reason,
                                  failures=updated['failures'], retryAfterNs=updated['retryAfterNs'],
                                  busyRetries=updated.get('busyRetries'), decision=decision)
@@ -763,14 +765,15 @@ def _run(project, *, force=False, incomplete=None):
                              reason='host_inventory_' + outcome, inventoryHost=inventory_host,
                              decision=decision)
         from memvane.learning.default_enrollment import prepare
-        result = prepare(project, Path(decision['journalPath']).parent, decision['installId'], lease_fd=lease)
-        if result.get('status') == 'selected':
-            from memvane.diagnostics import api as diagnostics
-            from memvane.learning.context_learning.inference_timing import clean
-            diagnostics.emit('learning.selector.warm', outcome=result.get('warm'), decision=decision,
-                             **clean(result.get('timing')))
-        step = _settle_namespace(project, decision, lease, enable, result, unsettled, observed=observed,
-                                 reopen_mixed=observation.mixed_reopen_reason(running, highest, prior))
+        with observation.path_waits(decision, observed):
+            result = prepare(project, Path(decision['journalPath']).parent, decision['installId'], lease_fd=lease)
+            if result.get('status') == 'selected':
+                from memvane.diagnostics import api as diagnostics
+                from memvane.learning.context_learning.inference_timing import clean
+                diagnostics.emit('learning.selector.warm', outcome=result.get('warm'), decision=decision,
+                                 **clean(result.get('timing')))
+            step = _settle_namespace(project, decision, lease, enable, result, unsettled, observed=observed,
+                                     reopen_mixed=observation.mixed_reopen_reason(running, highest, prior))
         if step is None and global_request:
             observation.record(decision, 'pending_runtime', observed)
             return True

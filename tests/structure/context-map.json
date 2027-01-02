@@ -83,6 +83,8 @@
     "memvane/learning/context_learning/host_self.py": {"context": "learning", "layer": "adapter", "pinned": false},
     "memvane/learning/default_renewal_plan.py": {"context": "learning", "layer": "adapter", "pinned": false},
     "memvane/learning/default_renewal.py": {"context": "learning", "layer": "adapter", "pinned": false},
+    "memvane/learning/selector_events.py": {"context": "learning", "layer": "adapter", "pinned": false},
+    "memvane/learning/selector_paths.py": {"context": "learning", "layer": "adapter", "pinned": false},
     "memvane/learning/selector_renewal_observation.py": {"context": "learning", "layer": "adapter", "pinned": false},
     "memvane/learning/context_learning/inference_client.py": {"context": "learning", "layer": "adapter", "pinned": false},
     "memvane/learning/context_learning/inference_score.py": {"context": "learning", "layer": "adapter", "pinned": false},

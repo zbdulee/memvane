@@ -290,7 +290,8 @@ class MaintenanceRetry(FixtureCase):
         # after 60 s, one after the ten-minute floor.
         spawned = [self.request(seconds) for seconds in (1122, 1123, 1300, 1661)]
         self.assertEqual(spawned, [0, 0, 0, 0])
-        self.assertEqual(ledger_read_json(self.path), attempt)
+        # Only the count of unlogged skips moves: the first of the four wrote an event row.
+        self.assertEqual(ledger_read_json(self.path), {**attempt, maintenance.SUPPRESSED: 3})
         self.assertEqual(self.request(1662), 1)
         self.assertEqual(ledger_read_json(self.path)['busyRetries'], 1)
 

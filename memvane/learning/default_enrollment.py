@@ -8,6 +8,7 @@ import stat
 from pathlib import Path
 
 from memvane.kernel.atomic_rename import atomic_json as _atomic_json, private_state
+from memvane.learning import selector_paths
 from memvane.learning.context_learning import learning_profile
 from memvane.learning.context_learning.dataset import read_private_json
 from memvane.learning.context_learning.selector_heal import namespace
@@ -164,14 +165,13 @@ def _default_plan(root, mode):
 
 
 def _same_default(root, project, policy, row, plan):
-    """Checks shared by both default kinds; policy compares with argv[1] normalized."""
+    """Checks shared by both default kinds; policy compares with argv[1] and a moved model directory normalized."""
     from memvane.learning import project_learning_setup as setup
     root=Path(root)
     expected={k:v for k,v in policy.items() if not k.startswith('_')}
     if (isinstance(expected.get('trainerArgv'),list) and len(expected['trainerArgv'])==3
             and isinstance(plan.get('policy',{}).get('trainerArgv'),list)):
-        expected['trainerArgv']=list(expected['trainerArgv'])
-        expected['trainerArgv'][1]=plan['policy']['trainerArgv'][1]
+        expected['trainerArgv']=selector_paths.planned_argv(root,row,expected['trainerArgv'],plan['policy']['trainerArgv'])
     return (row.get('phase')=='activated' and row.get('acceptedSha256')==setup.proposal_sha256(plan)
             and plan.get('projectRoot')==str(Path(project).resolve())
             and plan.get('namespaceRoot')==str(root) and plan.get('policy')==expected)

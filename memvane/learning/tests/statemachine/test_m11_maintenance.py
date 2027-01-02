@@ -68,7 +68,8 @@ class MaintenanceResults(retry_tests.MaintenanceRetry):
         self.assertEqual(len(INCOMPLETE), 9)
         self.assertEqual(sorted(set(MAINTENANCE_RESULTS) - set(INCOMPLETE)),
                          ['completed', 'learning_prepare_busy', 'learning_runtime_pending',
-                          'maintenance_failed', 'maintenance_timeout', 'resource_deferred'])
+                          'maintenance_failed', 'maintenance_timeout', 'resource_deferred',
+                          'selector_path_missing'])
 
     def test_a_returned_result_settles_the_request_and_names_itself(self):
         def returning(value, reason=None):
