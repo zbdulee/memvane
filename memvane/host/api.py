@@ -45,3 +45,8 @@ def suppressed(root, session=None, home=None):
 def valid_session(value):
     from memvane.host.onboarding_choice import valid_session as implementation
     return implementation(value)
+
+
+def main_view_recall(host, decision, payload, *, finish_by):
+    from memvane.host.main_view_recall import main_view_recall as implementation
+    return implementation(host, decision, payload, finish_by=finish_by)

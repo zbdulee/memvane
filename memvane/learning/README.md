@@ -265,7 +265,15 @@ view의 pool이고, capture 자식은 worktree의 프로젝트 root를 route로 
 답하지 못하면 저장하지 않는다(`edit_git_check_failed`). worktree settings가 capture를 끄면
 `disabled_in_checkout`이다. `learning.capture` 행의 `editTarget`이 `main`·`linked`를 가른다.
 연결 worktree를 cwd로 연 세션의 pool은 그 worktree의 view다. 카드 하나라도 main 게시
-head와 다르면 private 표본도 남기지 않고 `edit_view_diverged`로 끝낸다.
+head와 다르면 그 pool은 private 표본으로도 저장하지 않는다. 대신 분리 실행된 capture 워커가
+같은 경로와 텍스트로 main view를 한 번 더 검색하고(`capture_recall`의 `main_recall`), 그
+pool과 그 검색의 선택으로 사례를 만든다. worktree 증명, 양쪽 git 무시 검사, worktree의 capture
+스위치, 크기·자격 증명 검사와 카드 2장 하한은 그대로 적용한다. 사례는 새 `request_id`를 받는다.
+원래 편집의 `recall.edit` 행은 worktree 검색을 설명하기 때문이다. `learning.capture` 행은
+`viewDiverged: true`를 달고, 저장하면 `stored`에 그 `request_id`와 두 번째 검색의 `selection`을,
+저장하지 못하면 `edit_view_diverged`에 `reason`을 남긴다. 운영 점수는 이 행에서 선택 종류를 읽고,
+행이 없으면 `unknown`으로 센다. main head를 읽지 못하면 차이로 보지 않고
+`edit_main_snapshot_unavailable`로 끝내며 다시 검색하지 않는다.
 default-teacher
 namespace에서 v5 사례는 기본 teacher의 입력이다. 명시 프로필의 cohort 배정은
 v5 사례를 건너뛴다. 기본 namespace의

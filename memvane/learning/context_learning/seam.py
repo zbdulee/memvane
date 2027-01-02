@@ -435,6 +435,29 @@ def _capture_sources(sample, payload, host, decision):
         pass  # Diagnostics cannot invalidate a durable capture.
 
 
+# ``_memvane_view`` of a capture payload: the pool of a linked worktree
+# session's own view, and the main-view pool searched again for such a session.
+LINKED_VIEW = 'linked'
+MAIN_VIEW = 'main'
+VIEW_DIVERGED = 'edit_view_diverged'
+
+
+def _view_refusal(view, current_corpus, rows, failures):
+    """Why a linked session's pool is not a main-project case, or None.
+
+    A refusal stores nothing, the private sample included.
+    """
+    if view not in (LINKED_VIEW, MAIN_VIEW):
+        return None
+    if current_corpus is None:
+        return 'edit_main_snapshot_unavailable'
+    if any(item['reason'] == 'candidate_index_stale' for item in failures):
+        return VIEW_DIVERGED if view == LINKED_VIEW else 'edit_main_head_moved'
+    if view == MAIN_VIEW and len(rows) < 2:
+        return 'edit_pool_too_small'
+    return None
+
+
 def observe_published(payload, config, project_root, pool, selected, *, host, decision):
     """Capture the verified Laya pool the local selector scored; no source reads.
 
@@ -493,11 +516,9 @@ def observe_published(payload, config, project_root, pool, selected, *, host, de
                              'eligible': True, 'excerpt': excerpt})
             except ValueError as exc:
                 failures.append({'candidate_id': cid, 'reason': str(exc)})
-        if (payload.get('_memvane_view') == 'linked'
-                and any(item['reason'] == 'candidate_index_stale' for item in failures)):
-            # A linked worktree session's own view differs from the main head: the pool
-            # is not the main project's, so nothing is stored, the private sample included.
-            return 'edit_view_diverged'
+        refusal = _view_refusal(payload.get('_memvane_view'), current_corpus, rows, failures)
+        if refusal is not None:
+            return refusal
         captured = [r['candidate_id'] for r in rows]
         sampling = {'mode': 'eligible-policy-pool', 'scope': 'queried-phases-only',
                     'phase_counts': {'primary': len(pool)}, 'per_phase_limit': 30,

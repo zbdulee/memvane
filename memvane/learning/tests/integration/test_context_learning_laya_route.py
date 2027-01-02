@@ -234,6 +234,92 @@ class SelectedRoute(FixtureCase):
                          [{'candidate_id': pool[0]['path'], 'reason': 'candidate_index_stale'}])
         self.assertFalse(sample['sampling']['complete_within_returned_bound'])
 
+    def main_view_case(self, *, main_recall=None, snapshots=()):
+        """``(status, event row)`` of a linked session whose pool has one branch card.
+
+        ``snapshots`` replaces the main head snapshot of each successive read.
+        """
+        main = self.pool(self.snapshot())
+        body = main[0]['body'] + 'Branch text.\n'
+        linked = [dict(main[0], body=body, hash=hashlib.sha256(body.encode()).hexdigest()), *main[1:]]
+        payload = edit_payload(_memvane_view='linked')
+        payload['edit_event']['injected_ids'] = [linked[0]['path'], linked[1]['path']]
+        found = {'decision': self.install.decision, 'settings': self.settings, 'pool': main,
+                 'selected': main[1:2], 'selection': 'selector'}
+        real, queue = learning.corpus_snapshot, list(snapshots)
+
+        def snapshot(*args, **kwargs):
+            change = queue.pop(0) if queue else (lambda value: value)
+            return change(real(*args, **kwargs))
+
+        with patch.object(learning, 'corpus_snapshot', side_effect=snapshot):
+            status = learning.capture_recall(
+                'codex', self.install.decision, payload, self.settings, linked, linked[:1],
+                main_recall=main_recall or (lambda *_args: found))
+        row = [row for row in self.install.events() if row.get('event') == 'learning.capture'][-1]
+        return status, row
+
+    def test_a_diverged_case_logs_its_own_id_and_the_main_selection(self):
+        from memvane.learning.context_learning import prequential
+        state = self.private_state()
+        status, row = self.main_view_case()
+        self.assertEqual((status, row['outcome'], row['viewDiverged'], row['selection']),
+                         ('stored', 'stored', True, 'selector'))
+        with closing(sqlite3.connect(state / 'learning.sqlite3')) as db:
+            (raw,), = db.execute('SELECT body FROM samples').fetchall()
+        sample = json.loads(raw)
+        self.assertNotIn('Branch text', raw)
+        self.assertEqual(sample['request_id'], row['request_id'])
+        self.assertNotEqual(sample['request_id'], 'edit-request-1')
+        # Only the card whose bytes both views share was shown to the agent.
+        self.assertEqual(sample['edit_event']['injected_ids'], [sample['candidates'][1]['candidate_id']])
+        from memvane.diagnostics import api as diagnostics
+        self.assertTrue(diagnostics.emit('recall.edit', decision=self.install.decision,
+                                         request_id='edit-request-1', selection='default_rank'))
+        kinds = prequential.recall_selections(self.project)
+        self.assertEqual((kinds['edit-request-1'], kinds[sample['request_id']]),
+                         ('default_rank', 'selector'))
+        # Without its own row (log rotated) the case is unknown, never the worktree search's kind.
+        with patch('memvane.diagnostics.api.build_progress_events', return_value=[
+                {'event': 'recall.edit', 'request_id': 'edit-request-1', 'selection': 'default_rank'}]):
+            self.assertIsNone(prequential.recall_selection(self.project, sample['request_id']))
+
+    def test_a_diverged_case_without_a_usable_main_view_stores_nothing(self):
+        state = self.private_state()
+
+        def gone(_current):
+            return None
+
+        def moved(current):
+            current['material']['activeDocuments'][0][2] = '0' * 64
+            return current
+
+        def same(current):
+            return current
+
+        def fails(*_args):
+            raise RuntimeError('private text')
+
+        for reason, options in (
+                ('main_recall_failed', {'main_recall': lambda *_args: 'main_recall_failed'}),
+                ('capture_unavailable', {'main_recall': fails}),
+                ('edit_main_snapshot_unavailable', {'snapshots': (same, gone)}),
+                ('edit_main_head_moved', {'snapshots': (same, moved)})):
+            with self.subTest(reason=reason):
+                status, row = self.main_view_case(**options)
+                self.assertEqual((status, row['outcome'], row['reason'], row['viewDiverged']),
+                                 ('edit_view_diverged', 'edit_view_diverged', reason, True))
+                self.assertNotIn('request_id', row)
+        with patch('memvane.learning.context_learning.seam.TEACHER_MAX_INPUT_BYTES', 10):
+            self.assertEqual(self.main_view_case()[1]['reason'], 'edit_capture_oversize')
+        # An unreadable main snapshot is no difference: it is named itself and nothing is searched.
+        searched = []
+        status, row = self.main_view_case(main_recall=lambda *args: searched.append(args),
+                                          snapshots=(gone,))
+        self.assertEqual((status, searched), ('edit_main_snapshot_unavailable', []))
+        self.assertNotIn('viewDiverged', row)
+        self.assertFalse((state / 'learning.sqlite3').exists())
+
     def test_prompt_recall_cases_are_retired(self):
         pool = self.pool(self.snapshot())
         self.private_state()

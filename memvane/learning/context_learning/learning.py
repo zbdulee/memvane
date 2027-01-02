@@ -4,6 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 import sys
 import time
+import uuid
 
 MAX_DOCUMENTS = 50000
 SNAPSHOT_SCHEMA = 'laya-corpus-snapshot-v1'
@@ -129,24 +130,66 @@ def edit_target(payload):
     return value if value in ('main', 'linked') else None
 
 
-def _log(decision, host, status, *, elapsed=None, session=None, target=None):
+def _log(decision, host, status, *, elapsed=None, session=None, target=None, **fields):
     """One ``learning.capture`` event in the install log; never raises."""
     try:
         from memvane.diagnostics import api as event_log
         event_log.emit('learning.capture', outcome=status, decision=decision, host=host,
-                       ms=elapsed, session=session, editTarget=target)
+                       ms=elapsed, session=session, editTarget=target, **fields)
     except Exception:
         pass
 
 
-def capture_recall(host, decision, payload, settings, pool, chosen, *, started=None):
+def _seen_ids(injected, pool, main_pool):
+    """The injected cards whose bytes the main view holds too; the agent saw no others."""
+    shown = {row['path']: row['hash'] for row in pool}
+    main = {row['path']: row['hash'] for row in main_pool}
+    return [cid for cid in injected if cid in main and main[cid] == shown.get(cid)]
+
+
+def _capture_main_view(host, decision, payload, pool, main_recall):
+    """``(status, event fields)`` of a diverged linked session's edit.
+
+    The case is the main view's own pool and choice. It gets its own request
+    id, because the edit's ``recall.edit`` row describes the worktree search;
+    the ``stored`` row carries that id with the main search's selection kind.
+    Any refusal keeps ``edit_view_diverged`` and names itself in ``reason``.
+    """
+    from .seam import MAIN_VIEW, VIEW_DIVERGED, observe_published
+    fields = {'viewDiverged': True}
+    if main_recall is None:
+        return VIEW_DIVERGED, fields
+    try:
+        found = main_recall(host, decision, payload)
+        if isinstance(found, str):
+            return VIEW_DIVERGED, {**fields, 'reason': found}
+        request_id, main_pool = str(uuid.uuid4()), found['pool']
+        event = payload['edit_event']
+        event = dict(event, injected_ids=_seen_ids(event['injected_ids'], pool, main_pool))
+        case = {**payload, 'edit_event': event, '_memvane_view': MAIN_VIEW,
+                '_memvane_request_id': request_id}
+        status = observe_published(case, found['settings'], decision['projectRoot'],
+                                   main_pool[:CAPTURE_POOL_LIMIT], found['selected'],
+                                   host=host, decision=found['decision'])
+    except Exception:
+        status = 'capture_unavailable'
+    if status != 'stored':
+        return VIEW_DIVERGED, {**fields, 'reason': status}
+    return status, {**fields, 'request_id': request_id, 'selection': found['selection']}
+
+
+def capture_recall(host, decision, payload, settings, pool, chosen, *, started=None,
+                   main_recall=None):
     """Post-output capture of the verified pool the selector scored.
+
+    ``main_recall`` (the detached worker's) searches the main view for the
+    case when a linked worktree session's pool differs from the main head.
 
     Failure-silent: returns a fixed status, logs it, and never raises. The
     hook response has already been written when this runs.
     """
     began = time.monotonic()
-    status = 'capture_unavailable'
+    status, fields = 'capture_unavailable', {}
     try:
         if (started is not None
                 and time.monotonic() - started > CAPTURE_START_BUDGET_SECONDS):
@@ -156,14 +199,16 @@ def capture_recall(host, decision, payload, settings, pool, chosen, *, started=N
                 'contextLearning'].get('capture') is not True:
             status = 'disabled'
         else:
-            from .seam import observe_published
+            from .seam import VIEW_DIVERGED, observe_published
             status = observe_published(payload, settings, decision['projectRoot'],
                                        list(pool)[:CAPTURE_POOL_LIMIT], list(chosen),
                                        host=host, decision=decision)
+            if status == VIEW_DIVERGED:
+                status, fields = _capture_main_view(host, decision, payload, pool, main_recall)
     except Exception:
         status = 'capture_unavailable'
     _log(decision if isinstance(decision, dict) else None, host, status,
          elapsed=round((time.monotonic() - began) * 1000),
          session=(payload.get('session_id') or payload.get('sessionId')) if isinstance(payload, dict) else None,
-         target=edit_target(payload))
+         target=edit_target(payload), **fields)
     return status

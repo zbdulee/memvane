@@ -13,7 +13,8 @@ while it is staged and not finished no new job is planned (decision S2).
 Namespace files (0600): ``checkpoint-history.json`` (application times),
 ``prequential-promotion.json`` (the last emitted promotion row per cycle).
 The ``prequential_selection`` table keeps the recall's selection kind per
-gold case (``recall.edit`` ``selection``) for the operating score.
+gold case (``recall.edit`` ``selection``; for a case searched again in the
+main view, its ``learning.capture`` row's) for the operating score.
 """
 from __future__ import annotations
 from memvane.runtime.api import prepared, preparation_checkpoint
@@ -409,7 +410,10 @@ def _kept_selections(db, key):
 
 
 def recall_selections(project):
-    """``{request_id: selection}`` of the ``recall.edit`` rows in one install event log read.
+    """``{request_id: selection}`` of the recalls in one install event log read.
+
+    The row is the edit's ``recall.edit``, or the ``learning.capture`` row of a
+    case the capture worker searched again in the main view under its own id.
 
     ``selector`` means the selector answered; ``default_rank`` and ``none``
     did not. Only the newest bounded log window is read.
@@ -422,14 +426,15 @@ def recall_selections(project):
     result = {}
     for row in build_progress_events(state):
         value = row.get('selection')
-        if (row.get('event') == 'recall.edit' and isinstance(row.get('request_id'), str)
+        if (row.get('event') in ('recall.edit', 'learning.capture')
+                and isinstance(row.get('request_id'), str)
                 and isinstance(value, str) and value):
             result[row['request_id']] = value
     return result
 
 
 def recall_selection(project, request_id):
-    """The ``selection`` of this request's ``recall.edit`` row, or None outside the window."""
+    """The ``selection`` this request's recall logged, or None outside the window."""
     return recall_selections(project).get(request_id)
 
 

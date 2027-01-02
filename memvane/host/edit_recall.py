@@ -617,7 +617,7 @@ def serve(host: str, decision: dict, proof, payload: dict, current: Path, inside
     ``skip_paths`` that worktree's own skip paths. ``linked`` is the linked
     worktree route of a session opened there: search reads its own view, and
     the pool is a case of the main project only while every card equals the
-    main head's.
+    main head's (else the capture child searches the main view for the case).
     """
     from memvane.kernel.hook_budget import HookDeadlineExceeded
     began = time.monotonic()
@@ -643,6 +643,31 @@ def serve(host: str, decision: dict, proof, payload: dict, current: Path, inside
 def _trace_skip(reason: str) -> None:
     from memvane.host.host_response import _trace_fields
     _trace_fields(editRecall=reason)
+
+
+def recall_query(rels, text: str) -> str:
+    """The search text of one edit: its relative paths, then the added text."""
+    return (' '.join(rels) + '\n' + text)[:MAX_QUERY_CHARS]
+
+
+def search_view(host, decision, proof, linked, query: str, deadline: float):
+    """``(answer, trace)`` of one edit-lane search; it records no sync or provider wake."""
+    from memvane.recall.api import recall_scope, serve_endpoint_recall, set_edit_recall
+    project, trace = decision['projectRoot'], _Trace()
+    with recall_scope():
+        set_edit_recall(deadline=deadline, selector_deadline=deadline - SELECTOR_RESERVE_SECONDS)
+        answer = serve_endpoint_recall(
+            host, {'cwd': project, 'prompt': query}, cwd=project, trace=trace,
+            route_decision=decision, main_proof=proof if linked is None else None,
+            linked=linked)
+    return answer, trace
+
+
+def selection_of(answer, trace) -> tuple:
+    """``(selection kind, selected rows)``: the selector's choice, the ranked card or none."""
+    kind = {'selected': 'selector', 'ranked': 'default_rank'}.get(
+        trace.fields_.get('selection'), 'none')
+    return kind, [] if kind == 'none' else list(answer.rows)
 
 
 def _serve(host, decision, proof, payload, current, inside, linked, successful, began, event,
@@ -672,29 +697,16 @@ def _serve(host, decision, proof, payload, current, inside, linked, successful, 
             raise Skip('skip_throttled')
         row['edits'].append(now)
         save()
-        query = (' '.join(rels) + '\n' + text)[:MAX_QUERY_CHARS]
-        trace = _Trace()
-        from memvane.recall.api import recall_scope, serve_endpoint_recall, set_edit_recall
-        project = decision['projectRoot']
-        with recall_scope():
-            set_edit_recall(deadline=deadline, selector_deadline=deadline - SELECTOR_RESERVE_SECONDS)
-            answer = serve_endpoint_recall(
-                host, {'cwd': project, 'prompt': query}, cwd=project, trace=trace,
-                route_decision=decision, main_proof=proof if linked is None else None,
-                linked=linked)
+        query = recall_query(rels, text)
+        answer, trace = search_view(host, decision, proof, linked, query, deadline)
         event['trace'] = trace
         if time.monotonic() > deadline:
             event.update(outcome='budget_exceeded', reason='edit_recall_budget')
             _emit(host, decision, payload, event, began)
             return {}, None
-        reason = trace.fields_.get('selection')
         pool = list(answer.capture[1]) if answer.capture is not None else []
-        if reason == 'selected':
-            selection, selected, limit = 'selector', list(answer.rows), MAX_NEW_CARDS
-        elif reason == 'ranked':
-            selection, selected, limit = 'default_rank', list(answer.rows), answer.limit
-        else:
-            selection, selected, limit = 'none', [], 0
+        selection, selected = selection_of(answer, trace)
+        limit = MAX_NEW_CARDS if selection == 'selector' else answer.limit
         from memvane.host import session_cards
         by, event['agentScoped'] = session_cards.edit_context(host, payload)
         seen = session_cards.seen(row, by, host)
@@ -730,7 +742,8 @@ def _serve(host, decision, proof, payload, current, inside, linked, successful, 
             # The capture child proves this root again before it reads git there.
             capture_payload['_memvane_edit_root'] = str(edit_root)
         if linked is not None:
-            # The pool is the worktree's own view: a case only while it equals the main head.
+            # The pool is the worktree's own view. The capture child searches the main view
+            # instead when a card differs from the main head (``main_view_recall``).
             capture_payload['_memvane_view'] = 'linked'
         capture = (host, decision, capture_payload, answer.capture[0], pool[:POOL_LIMIT],
                    selected)
