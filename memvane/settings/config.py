@@ -1026,9 +1026,9 @@ def route_install_id(project):
     return record["installId"]
 
 
-def _intent_learning_namespace(project):
+def _intent_learning_namespace(project, install_id=None):
     from memvane.kernel.memvane_paths import install_root
-    install_id = route_install_id(project)
+    install_id = install_id or route_install_id(project)
     if install_id is None:
         return None
     intent = _local_json(install_root(install_id) / LOCAL_INTENT_NAME)
@@ -1039,10 +1039,14 @@ def _intent_learning_namespace(project):
     return intent_namespace(_state_base(), project, install_id, intent, binding)
 
 
-def local_learning_roots(project):
-    """The namespaces the settings reader looks in for ``project``, in precedence order."""
+def local_learning_roots(project, install_id=None):
+    """The namespaces the settings reader looks in for ``project``, in precedence order.
+
+    ``install_id`` is the install of a route the caller has already proved;
+    without it the route record names it, which opens the install's store.
+    """
     roots = [learning_namespace(_state_base(), project)]
-    intent = _intent_learning_namespace(project)
+    intent = _intent_learning_namespace(project, install_id)
     if intent is not None and intent not in roots:
         roots.append(intent)
     return roots
@@ -1070,7 +1074,7 @@ def _activated_learning_blocks(project, namespace):
     return blocks
 
 
-def _local_learning(project_root, parsed):
+def _local_learning(project_root, parsed, install_id=None):
     """``(blocks, root, roots)``: the local learning blocks the file's settings take, their namespace, every candidate.
 
     ``roots`` are the namespaces the reader looks in, in order. The first with
@@ -1080,7 +1084,7 @@ def _local_learning(project_root, parsed):
     """
     try:
         project = Path(project_root)
-        roots = local_learning_roots(project)
+        roots = local_learning_roots(project, install_id)
         for root in roots:
             blocks = _activated_learning_blocks(project, root)
             if blocks is not None:
@@ -1101,16 +1105,18 @@ def _candidate_configs(directory):
             for path in project_dir.settings_candidates(directory)]
 
 
-def find_project_config(cwd):
+def find_project_config(cwd, *, install_id=None):
     """cwd→부모(HOME 경계)로 project config를 찾고 normalized config와 위치를 반환한다.
 
     recall/posttool/index_enqueue/wiki_compile_enqueue/preflight_gate 등 여러 hook
     entrypoint가 이 함수를 개별 try/except 없이 안전한 최종 경계로 기대하고 직접
     호출한다. 샌드박스/권한 등 예상 못한 환경 차이로 경로 탐색이 실패해도 여기서
     죽으면 hook 프로세스 자체가 non-zero exit로 죽어 host UI에 hook 실패로
-    표면화된다 -- "설정 없음"으로 fail-open해 호출자가 정상 종료하게 한다."""
+    표면화된다 -- "설정 없음"으로 fail-open해 호출자가 정상 종료하게 한다.
+
+    `install_id`는 호출자가 이미 증명한 route의 설치다. 주면 학습 설정을 찾을 때 store를 열지 않는다."""
     try:
-        return _find_project_config_unsafe(cwd)
+        return _find_project_config_unsafe(cwd, install_id)
     except Exception:
         try:
             project_root = str(Path(cwd).resolve())
@@ -1127,7 +1133,7 @@ def find_project_config(cwd):
         }
 
 
-def _find_project_config_unsafe(cwd):
+def _find_project_config_unsafe(cwd, install_id=None):
     path = Path(cwd).resolve()
     config_file = None
     config_format = "none"
@@ -1146,7 +1152,7 @@ def _find_project_config_unsafe(cwd):
             with open(config_file, "r", encoding="utf-8") as f:
                 parsed = json.load(f)
             minimal = is_minimal_settings(parsed)
-            local, chosen, roots = _local_learning(project_root, parsed) if minimal else (None, None, [])
+            local, chosen, roots = _local_learning(project_root, parsed, install_id) if minimal else (None, None, [])
             config = normalize_config(merge_local_learning(parsed, local) if minimal else {},
                                       project_dir.active_name(project_root))
             if config.get("indexing") is False:

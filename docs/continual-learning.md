@@ -567,9 +567,9 @@ and local training continue. Project `settings.json` has no teacher key.
 
 ### SessionStart notices and logs
 
-Claude and Codex SessionStart reads only `teacher-host-state.json` and the
-enable intent's presence; it starts no process and opens no database. It adds
-at most these lines:
+For these lines Claude and Codex SessionStart reads only the effective learning
+settings, `teacher-host-state.json` and the enable intent's presence; they start
+no process and open no database. It adds at most these lines:
 
 - The session host's CLI is missing, or resides in an unsafe directory/file
   (`teacher_cli_unsafe_path`), and cases wait for it: once per host and reason
@@ -582,6 +582,14 @@ at most these lines:
   intent present: `ENABLE_NOTICE` every session until resolved; enable requests
   stopped with no enable intent remaining: `ENABLE_DEFERRED_NOTICE` every
   session.
+
+- Edits in this checkout become learning cases (`contextLearning.capture` and
+  `sharedLearning.enabled` are on, a linked worktree's own `capture` too, and
+  `MEMVANE_EDIT_RECALL` is not `off`): one line asking the agent to change
+  project files with the host's edit tools (Claude Edit or Write, Codex
+  `apply_patch`) and to keep shell commands for bulk or generated changes. File
+  changes made by shell commands are not captured. A `resume` start does not
+  repeat it. The plugin edits no instruction file.
 
 A seven-day line appears only after its notice time is written. Quota,
 provider waits and the failure breaker are not announced. Hermes has no

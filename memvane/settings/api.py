@@ -8,9 +8,10 @@ from __future__ import annotations as _annotations
 
 # Project configuration.
 
-def find_project_config(cwd):
+def find_project_config(cwd, *, install_id=None):
+    """``install_id``: the install of an already proved route; the read then opens no store."""
     from memvane.settings.config import find_project_config as implementation
-    return implementation(cwd)
+    return implementation(cwd, install_id=install_id)
 
 
 def load_project_config(cwd):

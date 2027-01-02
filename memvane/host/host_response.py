@@ -1272,6 +1272,8 @@ def _serve_selected_once(action: str, host: str, decision: dict, payload: dict) 
         move_notice = _session_health_notice(decision, move_notice, host, payload)
         if move_notice:
             notice += "\n" + move_notice
+        from memvane.host.session_notice import append_edit_hint
+        notice = append_edit_hint(decision, notice, host, payload)
         if action == "update-queued":
             _maybe_auto_open_ui(decision, host)
         if host == "hermes":
@@ -1596,8 +1598,9 @@ def _serve_worktree(action: str, host: str, decision: dict, payload: dict) -> di
         if recheck(main) != proof:
             _fail('selected_proof_changed')
         _request_worktree_sync(main, proof, recheck)
-        from memvane.host.session_notice import append_notice
+        from memvane.host.session_notice import append_edit_hint, append_notice
         notice = append_notice(main, WORKTREE_VIEW_NOTICE, host, payload)
+        notice = append_edit_hint(decision, notice, host, payload)
         if action == 'update-queued':
             _maybe_auto_open_ui(decision, host)
         if host == 'hermes':

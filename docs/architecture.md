@@ -223,7 +223,9 @@ hooks/run-hook update-queued <engine>
   -> entry/run.py hook-classify
   -> entry/run.py hook-serve (memvane/host/host_response.py main)
        -> record a laya-sync wake (runtime_work) and a session_start compile grant
-       -> return one "update queued" notice
+       -> return one "update queued" notice, then any health notices
+       -> Claude and Codex, while edits here become learning cases: one last line
+          asking for the host's edit tools (not on `resume`)
 ```
 
 The hook records only a durable wake. The owner worker
