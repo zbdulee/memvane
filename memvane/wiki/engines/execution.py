@@ -139,9 +139,11 @@ def run_extractor(argv: list[str], payload: dict, timeout: int, root: Path) -> t
         # size of its bounded tail and a fixed adapter fallback code reach the event log.
         from memvane.diagnostics import api as event_log
         reason = _extractor_stderr_reason(proc.stderr) if builtin and payload.get('engine') == 'hermes' else None
-        tail = proc.stderr[-event_log.PROMPT_CHARS:]
-        event_log.emit('compile.extractor', outcome='stderr', reason=reason,
-                       rc=proc.returncode, stderr=event_log.prompt_fields(tail))
+        # A successful CLI also writes progress to stderr: that alone is not an event.
+        if proc.returncode != 0 or reason is not None:
+            tail = proc.stderr[-event_log.PROMPT_CHARS:]
+            event_log.emit('compile.extractor', outcome='stderr', reason=reason,
+                           rc=proc.returncode, stderr=event_log.prompt_fields(tail))
     failure = _extractor_exit_failure(proc, payload, builtin)
     if failure is not None:
         return failure

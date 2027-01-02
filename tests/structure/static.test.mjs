@@ -536,7 +536,11 @@ test('documents and instructions name the state base the product writes', () => 
   const paths = readFileSync('memvane/kernel/memvane_paths.py', 'utf8');
   const parts = paths.match(/^STATE_PARTS = \(([^)]*)\)/m)[1];
   const format = parts.match(/'(v\d+)'\s*$/)[1];
-  const listed = spawnSync('git', ['ls-files', '-z'], {encoding: 'utf8'}).stdout.split('\0').filter(Boolean);
+  const tracked = spawnSync('git', ['ls-files', '-z'], {encoding: 'utf8', maxBuffer: 64 << 20});
+  assert.ifError(tracked.error);
+  assert.equal(tracked.status, 0, tracked.stderr);
+  const listed = tracked.stdout.split('\0').filter(Boolean);
+  assert.ok(listed.includes('memvane/kernel/memvane_paths.py'), 'git lists the product files');
   // Dated design records and the 1.1.4 progress log describe earlier layouts on purpose.
   const history = [/^docs\/design-local-web-ui\.md$/, /^docs\/mockups\//, /^docs\/reviews\//, /^docs\/dev\/progress-/];
   const stale = [];

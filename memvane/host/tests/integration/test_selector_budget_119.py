@@ -34,6 +34,7 @@ from unittest import mock
 
 from memvane.host.tests.support import CARD_BODY, PROMPT, HostInstallCase
 from memvane.host.tests.integration.test_edit_recall import EDIT_TEXT, NEW_FILE, edit_payload
+from tests.support.child_start import write_sitecustomize
 from tests.support.install_builder import ROOT
 
 SIGNATURE = 'mv119-fixture-signature'
@@ -41,12 +42,8 @@ _MISSING = object()
 SITECUSTOMIZE = '''\
 import os, sys
 if os.environ.get('MV119_CHILD') and len(sys.argv) > 1 and sys.argv[1] == 'hook-serve':
-    try:
-        from memvane.host.tests.integration.test_selector_budget_119 import child_patches
-        child_patches(os.environ['MV119_CHILD'])
-    except BaseException as exc:
-        sys.stderr.write('mv119 child patches failed: %r\\n' % (exc,))
-        raise
+    from memvane.host.tests.integration.test_selector_budget_119 import child_patches
+    child_patches(os.environ['MV119_CHILD'])
 '''
 
 
@@ -251,7 +248,7 @@ class SelectorEntry(HostInstallCase):
         self.log = self.tmp / 'child-log.jsonl'
         stub = self.tmp / 'stub'
         stub.mkdir(mode=0o700)
-        (stub / 'sitecustomize.py').write_text(SITECUSTOMIZE, encoding='utf-8')
+        write_sitecustomize(stub, SITECUSTOMIZE)
         shim = self.tmp / 'bin'
         shim.mkdir(mode=0o700)
         python = shim / 'python3'

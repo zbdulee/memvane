@@ -15,6 +15,7 @@ from memvane.ui.tests.integration.test_upgrade_handover import OPENER_FIXTURE, R
 from memvane.ui.tests.tagged_bundles import old_bundle
 from memvane.ui.types import UI_HEADER
 from tests.support.case import FixtureCase, scaled, wait_until
+from tests.support.child_start import write_sitecustomize
 
 
 INTERLOCKS = """
@@ -184,7 +185,7 @@ class StopDuringUpgradeTests(FixtureCase):
     def _exercise(self, cli, phase):
         files = self.tmp / (cli.name + '-' + phase)
         files.mkdir()
-        (files / 'sitecustomize.py').write_text(OPENER_FIXTURE + INTERLOCKS)
+        write_sitecustomize(files, OPENER_FIXTURE + INTERLOCKS)
         env = dict(os.environ, PYTHONPATH=os.pathsep.join((str(files), str(ROOT))),
                    UI_FIXTURE_OPEN_FILES=str(files), UI_FIXTURE_OPEN_MODE='stop_race',
                    UI_FIXTURE_STOP_PHASE=phase, UI_FIXTURE_STOP_BUNDLE=str(ROOT))

@@ -15,6 +15,7 @@ from urllib.parse import parse_qs, urlsplit
 from memvane.ui import cli, lifecycle, local_client, platform_io, server
 from memvane.ui.types import UI_HEADER
 from tests.support.case import FixtureCase, scaled, wait_until
+from tests.support.child_start import write_sitecustomize
 
 ROOT = Path(__file__).resolve().parents[4]
 
@@ -184,7 +185,7 @@ class UpgradeHandoverTests(FixtureCase):
         self.commands = []
         self.opener_files = self.tmp / 'opener'
         self.opener_files.mkdir()
-        (self.opener_files / 'sitecustomize.py').write_text(OPENER_FIXTURE)
+        write_sitecustomize(self.opener_files, OPENER_FIXTURE)
         self.addCleanup(self.stop_children)
         self.httpd, self.app = server.make_server(home=self.home, read_only=True, upgrade_spawner=self.spawn,
                                                 bundle_probe=lambda: {'root': str(ROOT), 'version': lifecycle.bundle_version()})

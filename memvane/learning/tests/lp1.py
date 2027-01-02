@@ -26,6 +26,7 @@ from memvane.learning.context_learning.contracts import digest
 from memvane.learning.context_learning.store import canonical
 from memvane.learning.tests.fake_teacher_cli_121 import edit_sample
 from memvane.learning.tests.old_bundle_121 import ROOT, SITECUSTOMIZE, EnabledInstall, edit_payload
+from tests.support.child_start import write_sitecustomize
 
 # A worker child of this fixture ends well inside this; a longer wait is a hang.
 CHILD_SECONDS = 300
@@ -269,7 +270,7 @@ class Lp1Fixture(EnabledInstall):
             stub = self.tmp / 'stub-lp1'
             if not stub.is_dir():
                 stub.mkdir(mode=0o700)
-                (stub / 'sitecustomize.py').write_text(SITECUSTOMIZE + CHILD_STAND_INS, encoding='utf8')
+                write_sitecustomize(stub, SITECUSTOMIZE + CHILD_STAND_INS)
             env.update(PYTHONPATH='%s:%s' % (stub, bundle), MV110_LP1=json.dumps(self.child_config))
         return env
 

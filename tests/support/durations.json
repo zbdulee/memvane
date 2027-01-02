@@ -197,7 +197,6 @@
  "memvane/learning/tests/statemachine/test_m15_teacher_host.py": 4.2,
  "memvane/learning/tests/statemachine/test_m16_warm.py": 0.5,
  "memvane/learning/tests/unit/test_context_learning_adaptive_memory.py": 0.4,
- "memvane/learning/tests/unit/test_context_learning_calibration.py": 0.3,
  "memvane/learning/tests/unit/test_context_learning_chunked_pairing.py": 0.8,
  "memvane/learning/tests/unit/test_context_learning_codex_adapter.py": 0.2,
  "memvane/learning/tests/unit/test_context_learning_evaluation_queue.py": 0.5,

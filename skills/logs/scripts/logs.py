@@ -12,7 +12,9 @@ journal's directory); ``--state-root`` names one directly. ``--all`` merges
 every target of the owner registry (``log_targets.resolve``, which re-checks
 each route) in UTC order under one ``ALL_READ_LIMIT`` byte budget split
 equally between readable targets; a target that cannot be read is reported
-with its reason, never shown as empty. ``--register PROJECT`` (repeatable)
+with its reason, never shown as empty. A target whose registry row names an
+earlier install is read through its current route and marked
+``registration=outdated``; registering it again refreshes the row. ``--register PROJECT`` (repeatable)
 explicitly adds projects to that registry (the only write this tool makes).
 ``--slo`` prints the service-level lines (``diagnostics.api.slo_lines``) for the window, one
 block per install; the text view adds one account-wide ``locks`` line from the runtime log. ``--learning-check`` reads the project's learning state
@@ -378,6 +380,9 @@ def _target_status(entry, seen):
             or '\x00' in state_root):
         status['status'] = 'malformed_target'
         return status, None
+    registered = event_log.session_id(entry.get('registered_install_id'))
+    if registered is not None:
+        status.update(registration='outdated', registered_install_id=registered)
     if state_root in seen:
         status['status'] = 'duplicate'
         return status, None
@@ -468,7 +473,7 @@ def _main_all(args):
             parts = [_esc(status.get('root') or '-'),
                      f"install={_esc(status.get('install_id') or '-')}",
                      f"status={_esc(status.get('status'))}"]
-            for key in ('events', 'code', 'warning'):
+            for key in ('events', 'code', 'warning', 'registration'):
                 if key in status:
                     parts.append(f'{key}={_esc(status[key])}')
             if status.get('budget_truncated'):

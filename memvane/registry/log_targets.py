@@ -23,8 +23,11 @@ Safety contract:
 * Only a writer, under that lock, trims an incomplete final record (no
   trailing newline). Any malformed complete line, or an oversize file, is
   ``registry_corrupt`` and nothing is written.
-* Reads re-verify each target against the current route: the install ID must
-  still match, else ``stale_route``.
+* Reads re-verify each target against the current route and write nothing. When
+  the root's valid, onboarded route names another install than the row, the
+  current route is the target and ``registered_install_id`` names the old one;
+  ``register`` refreshes the row. ``stale_route`` is a route without a usable
+  state root, or one whose install another row already stands for.
 
 All failures are fixed refusal strings; no exception text or
 event body is returned.
@@ -408,8 +411,28 @@ def register(projects) -> dict:
     return {'results': results, 'partial': partial}
 
 
+def _target(root: str, expected: str, claimed: set) -> dict:
+    """One registered root checked against its current route; an adopted install joins ``claimed``."""
+    route = _route(root)
+    row = {'root': root, 'install_id': expected}
+    if route is None:
+        return dict(row, refusal='missing')
+    if not route.get('onboarded'):
+        return dict(row, refusal='not_onboarded')
+    install, state_root = route['install_id'], route.get('state_root')
+    if not isinstance(state_root, (str, Path)) or not os.path.isabs(str(state_root)):
+        return dict(row, refusal='stale_route')
+    row['state_root'] = str(state_root)
+    if install == expected:
+        return row
+    if install in claimed:
+        return {'root': root, 'install_id': expected, 'refusal': 'stale_route'}
+    claimed.add(install)
+    return dict(row, install_id=install, registered_install_id=expected)
+
+
 def resolve() -> list:
-    """Every registered target re-verified against its current route."""
+    """Every registered target re-verified against its current route; read-only."""
     dfd = fd = None
     try:
         try:
@@ -432,19 +455,6 @@ def resolve() -> list:
 
     rows = ([{'root': None, 'install_id': None, 'refusal': 'registry_incomplete'}]
             if complete != len(data) else [])
-    for root, expected in state.items():
-        route = _route(root)
-        row = {'root': root, 'install_id': expected}
-        state_root = route.get('state_root') if route else None
-        if route is None:
-            row['refusal'] = 'missing'
-        elif route['install_id'] != expected:
-            row['refusal'] = 'stale_route'
-        elif not route.get('onboarded'):
-            row['refusal'] = 'not_onboarded'
-        elif not isinstance(state_root, (str, Path)) or not os.path.isabs(str(state_root)):
-            row['refusal'] = 'stale_route'
-        else:
-            row['state_root'] = str(state_root)
-        rows.append(row)
+    claimed = set(state.values())  # one target per install, as in ``register``
+    rows.extend(_target(root, expected, claimed) for root, expected in state.items())
     return rows
