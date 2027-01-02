@@ -28,7 +28,11 @@ def excluded_source(path: str, skip_paths, *, wiki_source=False, directory=False
     return matches(path, skip_paths, directory=directory, ignore_case=ignore_case)
 
 
-def source_policy(root, rules, *, inherited=(), deadline=None, physical=False):
+def source_policy(root, rules, *, inherited=(), deadline=None, physical=False, required=False):
+    """The observed rules. An unreadable Git setting excludes every path, which only holds a reader back.
+
+    A caller whose answer is recorded for good passes ``required`` and gets ``SkipPolicyUnavailable``.
+    """
     lists = [list(patterns) for patterns in (inherited, rules) if patterns]
     if not lists:
         return ()
@@ -39,6 +43,9 @@ def source_policy(root, rules, *, inherited=(), deadline=None, physical=False):
             observed['ignoreCase'] = None
         elif precompose:
             observed['unicodeRoot'] = str(root)
+    if required and observed['ignoreCase'] is None:
+        from memvane.settings.types import SkipPolicyUnavailable
+        raise SkipPolicyUnavailable('source_policy_unavailable')
     if physical:
         observed['root'] = str(root)
     return observed

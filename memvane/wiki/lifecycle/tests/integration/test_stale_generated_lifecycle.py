@@ -13,6 +13,7 @@ State table (one row per combination; the cell is the test that asserts it).
 | recorded sha                   | changed, cooldown expired            | enqueue again                          | 1           | test_changed_source_is_enqueued_once_per_cooldown |
 | recorded sha                   | changed, new bytes during cooldown   | enqueue (a new sha is a new revision)  | 1           | test_changed_source_is_enqueued_once_per_cooldown |
 | recorded sha                   | changed, enqueue cap hit             | enqueue what fits, cursor stays before the first deferred card | 0 for deferred | test_cap_deferred_card_is_retried_next_run |
+| recorded sha                   | changed, skipPaths policy unreadable at enqueue | nothing queued, no cooldown   | 0           | test_an_unreadable_policy_at_enqueue_starts_no_cooldown |
 | recorded sha                   | changed, cap 0 (nothing queued)      | cursor advances, no stall              | 0           | test_a_cap_that_queues_nothing_does_not_stall_the_cursor |
 | recorded sha                   | deleted, deletion in HEAD lineage    | retire to `retired-wiki/`              | 0           | test_deleted_source_in_head_lineage_retires_to_archive |
 | recorded sha                   | deleted, source on unmerged branch   | HELD (`source_on_other_branch`)        | 0           | test_deleted_source_only_on_an_unmerged_branch_is_held |
@@ -26,6 +27,7 @@ from memvane.wiki.intake import api as wiki_compile_enqueue
 from memvane.wiki.lifecycle import wiki_lifecycle as lifecycle, wiki_retire_guards
 from memvane.wiki.workspace import api as workspace
 from tests.support.case import FixtureCase
+from tests.support.git_policy import GitPolicy
 from tests.support.project import make_project
 from tests.support.queue_files import pending_text, replace_queue
 from tests.support.settings_fake import expanded, use_config
@@ -148,6 +150,23 @@ class StaleGeneratedLifecycle(FixtureCase):
         self.drain_queue()
         second = self.run_selected()
         self.assertEqual((second['enqueued'], self.queued_paths()), (0, []))
+        self.assertTrue(card.exists())
+
+    def test_an_unreadable_policy_at_enqueue_starts_no_cooldown(self):
+        from memvane.wiki.intake import wiki_compile_enqueue as enqueue
+
+        source = self.source('a.md', 'first\n')
+        card = self.card('a.md', source)
+        source.write_text('second edit\n', encoding='utf-8')
+        bound = self.bound()
+        bound[0]['recallSettings']['skipPaths'] = ['/docs/private/']
+        policy = GitPolicy(self)
+        with patch.object(self, 'bound', return_value=bound):
+            with policy.during(enqueue, 'compile_candidates'):
+                held = self.run_selected()
+            self.assertEqual((held['judged'], held['enqueued'], self.queued_paths()), (1, 0, []))
+            self.assertEqual(json.loads(self.state_file().read_text(encoding='utf-8'))['refreshed'], {})
+            self.assertEqual((self.run_selected()['enqueued'], self.queued_paths()), (1, ['docs/a.md']))
         self.assertTrue(card.exists())
 
     def stale_cards(self, count):

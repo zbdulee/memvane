@@ -171,9 +171,9 @@ class SkipPaths:
         return pattern_list(value, strict=strict)
 
     @staticmethod
-    def policy(root, rules, *, inherited=(), deadline=None, physical=False):
+    def policy(root, rules, *, inherited=(), deadline=None, physical=False, required=False):
         from memvane.settings.source_exclusion import source_policy
-        return source_policy(root, rules, inherited=inherited, deadline=deadline, physical=physical)
+        return source_policy(root, rules, inherited=inherited, deadline=deadline, physical=physical, required=required)
 
     @staticmethod
     def physical_path(root, path):

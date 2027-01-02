@@ -499,9 +499,13 @@ def _archive(path):
 def policy_digest(decision):
     from memvane.settings.api import SkipPaths
     from memvane.wiki.intake.wiki_discovery import _encode
+    from memvane.settings.types import SkipPolicyUnavailable
     from memvane.wiki.intake.types import DiscoveryBusy
-    policy = SkipPaths.policy(decision['projectRoot'], decision.get('localSkipPaths'),
-                              inherited=decision.get('recallSettings', {}).get('skipPaths'))
+    try:
+        policy = SkipPaths.policy(decision['projectRoot'], decision.get('localSkipPaths'),
+                                  inherited=decision.get('recallSettings', {}).get('skipPaths'), required=True)
+    except SkipPolicyUnavailable as exc:
+        raise DiscoveryBusy(str(exc)) from None
     if decision.get('skipPolicy', policy) != policy:
         raise DiscoveryBusy('skip_policy_changed')
     return hashlib.sha256(_encode(policy)).hexdigest()
@@ -619,15 +623,20 @@ def _maybe_offer_backfill(decision, initial, recheck):
 
 def _enqueue_discovery(decision, cfg, to_enqueue, roots, snapshot, live, engines, recheck, ledger,
                        queue_settlement):
+    from memvane.settings.types import SkipPolicyUnavailable
     from memvane.wiki.intake import wiki_compile_enqueue
+    from memvane.wiki.intake.types import DiscoveryBusy
     from memvane.wiki.intake.wiki_discovery import _changed_files
     for kind in live:
         engine = engines[kind]
         recheck()
-        result = wiki_compile_enqueue.enqueue_changed_sources(
-            decision['projectRoot'], cfg, _changed_files(to_enqueue, roots, snapshot),
-            session_start=kind == 'session_start', **({'engine': engine} if engine else {}),
-            **({'discovery_settle': queue_settlement} if ledger is not None else {}))
+        try:
+            result = wiki_compile_enqueue.enqueue_changed_sources(
+                decision['projectRoot'], cfg, _changed_files(to_enqueue, roots, snapshot),
+                session_start=kind == 'session_start', **({'engine': engine} if engine else {}),
+                **({'discovery_settle': queue_settlement} if ledger is not None else {}))
+        except SkipPolicyUnavailable as exc:
+            raise DiscoveryBusy(str(exc)) from None
         if not isinstance(result, dict) or not isinstance(result.get('deferredFiles'), list):
             raise DiscoveryBlocked('enqueue_result_invalid')
         if result.get('reason') == 'compile_disabled':

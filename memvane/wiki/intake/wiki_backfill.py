@@ -52,10 +52,14 @@ def _eligible(decision, snapshot, config):
     """Mirror source admission's cheap path filters; enqueue re-proves each file."""
     from memvane.settings import api as source_text
     from memvane.settings.api import excluded_source
+    from memvane.settings.types import SkipPolicyUnavailable
     from memvane.wiki.intake import wiki_discovery as d
     _scope, _inc, _queue, roots, raw = d._binding(decision)
     project = Path(decision['projectRoot'])
-    skips = source_text.SkipPaths.policy(project, config.get('skipPaths'))
+    try:
+        skips = source_text.SkipPaths.policy(project, config.get('skipPaths'), required=True)
+    except SkipPolicyUnavailable as exc:
+        raise d.DiscoveryBusy(str(exc)) from None
     out = {}
     for path, sha in snapshot.items():
         name, rel = path.split('/', 1)
@@ -326,6 +330,7 @@ def discover(decision, snapshot, config, live, engines, *, completed=()):
 
 def dispatch(decision, row, snapshot, config, *, recheck):
     """One existing admission cap; wait for its jobs to settle before next batch."""
+    from memvane.settings.types import SkipPolicyUnavailable
     from memvane.wiki.intake import wiki_discovery as d
     from memvane.wiki.intake import wiki_compile_enqueue as enqueue
     if row is None:
@@ -338,9 +343,12 @@ def dispatch(decision, row, snapshot, config, *, recheck):
     if not pending:
         return summary(row)
     recheck()
-    result = enqueue.enqueue_changed_sources(decision['projectRoot'], config,
-        d._changed_files(pending, decision['collectionRoots'], snapshot),
-        session_start=row['kind'] == 'session_start', initial_backfill=row['id'], engine=row['engine'])
+    try:
+        result = enqueue.enqueue_changed_sources(decision['projectRoot'], config,
+            d._changed_files(pending, decision['collectionRoots'], snapshot),
+            session_start=row['kind'] == 'session_start', initial_backfill=row['id'], engine=row['engine'])
+    except SkipPolicyUnavailable as exc:
+        raise d.DiscoveryBusy(str(exc)) from None
     if result.get('reason') not in ('queued', 'capped', 'no_sources', 'compile_disabled'):
         raise d.DiscoveryBlocked('backfill_enqueue_' + str(result.get('reason')))
     for name, rel in result.get('backfillAccepted', []):
