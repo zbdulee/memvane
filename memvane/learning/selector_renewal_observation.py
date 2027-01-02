@@ -15,7 +15,8 @@ REAPPROVAL_PENDING = 'renewal_reapproval_publish_pending'
 PENDING = {PUBLISH_PENDING: 'renewed', REAPPROVAL_PENDING: REAPPROVAL}
 RUNTIME_READY = 'runtime_ready'
 # A missing path came back, a settled enrollment lost one or got its model at another path,
-# or learning was turned off over a stopped renewal.
+# or learning was turned off over a stopped renewal. ``start`` records it before the run
+# changes anything, so a run that stops or is put off anywhere stays owed.
 PATHS_CHANGED = 'paths_changed'
 REOPENED = frozenset(('changed', RUNTIME_READY, PATHS_CHANGED))
 
@@ -68,7 +69,7 @@ def verdict(decision):
     if row['reason'] in selector_paths.REASONS and (selector_paths.restorable(decision)
                                                     or not selector_paths.still_missing(decision, row['reason'])):
         return PATHS_CHANGED
-    if row['reason'] == PENDING[PUBLISH_PENDING] and (selector_paths.due(decision) or selector_paths.restorable(decision)):
+    if row['reason'] == PENDING[PUBLISH_PENDING] and selector_paths.due(decision):
         return PATHS_CHANGED
     return row['reason']
 
@@ -91,6 +92,20 @@ def record(decision, reason, observed=None):
     if rows.get(version) != row:
         # Required before settling the request. An exception leaves it owed.
         ledger_write(path, {**rows, version: row}, replace=os.path.lexists(path))
+
+
+def start(decision, prior, observed, *, published):
+    """Record the work a path change owes before the run touches it; the run's ``prior``.
+
+    The new paths stop being a difference once the rebind commits, so a settled
+    reason left in place would hide the steps after it (heal, warm). Only an
+    outcome of the run replaces this reason. ``published``: the running version
+    is not new; a new one is owed by its own version order.
+    """
+    if prior != PATHS_CHANGED and not (prior is None and published and selector_paths.due(decision)):
+        return prior
+    record(decision, PATHS_CHANGED, observed)
+    return PATHS_CHANGED
 
 
 @contextmanager
