@@ -54,6 +54,8 @@
 
 게시기가 `source_folder_excluded` 또는 `target_source_folder_excluded`로 거부한 후보(기존 대상 카드의 출처가 `skipPaths`에 걸린 경우 포함)는 같은 답으로 고칠 수 없는 거부다. 워커는 `partialCompile`을 세우지 않고 해당 이벤트와 원문 바이트의 시도를 `target_source_folder_excluded`로 정산한다. 같은 작업의 다른 후보가 정상 게시되면 그 카드는 유지하고, 게시된 후보가 없으면 백필 항목을 `skipped`로 정산한다. `skipPaths`에서 폴더를 빼면 새 원문 바이트부터 다시 compile한다.
 
+`skipPaths`가 있는 프로젝트에서 Git이 대소문자 정책(`core.ignorecase` 등)에 답하지 못하면 작업은 제외로 끝나지 않고 `source_policy_unavailable`로 보류된다. 추출 전이면 호출 없이 큐에 남고, 답을 저장한 뒤면 저장 답을 그대로 쓰며 writer 재시도 횟수를 세지 않는다. 추출 직후 답을 저장하기 전에 route까지 바뀌면 그 답은 남지 않아 다시 추출한다. 처리할 편집 이벤트가 남아 있으면 wake의 보류 사유는 `compile_refresh_ledger_unavailable`이다. 읽기만 하는 호출부(recall·편집 안내·색인)는 답을 얻지 못한 경로를 제외로 본다.
+
 | 같은 원문 바이트의 백필 상태 | 워커 판정 | 다음 처리의 추출 호출 |
 |---|---|---|
 | 저장 답의 후보가 모두 `secret_like` | 백필 항목을 `skipped`로 정산하고 checkpoint를 지운다. 대기 중인 다음 묶음을 깨운다. | 0 |

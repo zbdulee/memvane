@@ -499,9 +499,15 @@ def _apply_window(root, wiki_root, selected, config, window, infos, lineage, all
 def _enqueue_refreshes(root, config, changed_files, pending_refresh, owners, refreshed, now, window,
                        cursor, last, result):
     """Enqueue the window's stale-source rows; return ``(cursor_to_save, held_by_cap)``."""
+    from memvane.settings.types import SkipPolicyUnavailable
     from memvane.wiki.intake import api as wiki_compile_enqueue
-    outcome = wiki_compile_enqueue.enqueue_changed_sources(
-        str(root), regeneration_config(config), changed_files, session_start=True)
+    try:
+        outcome = wiki_compile_enqueue.enqueue_changed_sources(
+            str(root), regeneration_config(config), changed_files, session_start=True)
+    except SkipPolicyUnavailable as exc:
+        # No refresh record, so no cooldown: the rotation selects the same cards again.
+        log(f"DEFER: {exc}; paths={sorted(pending_refresh)}")
+        return last, False
     reason = outcome.get("reason")
     deferred = {tuple(item)[1] for item in outcome.get("deferredFiles", [])}
     log(f"ENQUEUE {reason}: queued={outcome.get('queued', 0)} deferred={len(deferred)} "

@@ -1258,7 +1258,12 @@ def _compile_locked(root: Path, config: dict, compile_cfg: dict,
     if selected is not None:
         from memvane.settings.api import excluded_source
         from memvane.settings.api import SkipPaths
-        skips = SkipPaths.policy(root, selected[0]['recallSettings']['skipPaths'], physical=True)
+        from memvane.settings.types import SkipPolicyUnavailable
+        try:
+            skips = SkipPaths.policy(root, selected[0]['recallSettings']['skipPaths'], physical=True, required=True)
+        except SkipPolicyUnavailable as exc:
+            print(json.dumps({'action': 'deferred', 'reason': str(exc)}))
+            return 1
         sources = candidate.get('sources')
         source_paths = []
         if isinstance(sources, list):

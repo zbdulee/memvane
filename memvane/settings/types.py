@@ -22,6 +22,11 @@ DENIED_SOURCE_SEGMENTS = frozenset({
     'Library', 'Temp', 'obj',  # Unity project caches
 })
 
+
+class SkipPolicyUnavailable(ValueError):
+    """Git could not answer which skipPaths rules apply: neither included nor excluded."""
+
+
 VERIFIED_MODE_CROSS = "cross-engine"
 VERIFIED_MODE_SELF = "self"
 VERIFIED_MODE_UNKNOWN = "unknown"

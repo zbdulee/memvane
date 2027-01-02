@@ -78,13 +78,15 @@ def compile_candidates(project_root, config, compile_cfg, changed_files, *, trig
 
     per-file 게이팅(source_text 확장자 / raw·session role / dot-prefix / DENIED_SOURCE_SEGMENTS)은
     `wiki_compile_enqueue._source_record`를 그대로 재사용한다. 삭제된 파일은 읽을 소스가
-    없으므로 제외한다(카드 정리는 compile 경로의 책임이 아니다).
+    없으므로 제외한다(카드 정리는 compile 경로의 책임이 아니다). 제외 정책을 읽지 못하면
+    ``SkipPolicyUnavailable``을 던진다: 빈 목록은 호출부의 기준선을 전진시켜 변경을 잃는다.
     """
     from memvane.wiki.workspace import api as workspace
 
     engine = compile_engine(compile_cfg) if engine is None else engine
     selected = workspace.selected(Path(project_root))
-    policy = qmd_config.SkipPaths.policy(project_root, qmd_config.SkipPaths.for_generation(config, selected))
+    policy = qmd_config.SkipPaths.policy(project_root, qmd_config.SkipPaths.for_generation(config, selected),
+                                         required=True)
     candidates = []
     for name, root, rel in intent.changed_source_paths(changed_files):
         record = _source_record(
@@ -284,7 +286,7 @@ def compile_gate(config, accepted_triggers):
 
 
 def _source_record(path_value, cwd, project_root, config, engine, trigger=POST_TOOL_TRIGGER, *,
-                   selected_route=_UNSET, skip_policy=_UNSET):
+                   selected_route=_UNSET, skip_policy=_UNSET, policy_required=False):
     from memvane.wiki.card.api import card_sources_allowed
     if not card_sources_allowed({'path': str(path_value)}, report=True):
         return None
@@ -329,7 +331,8 @@ def _source_record(path_value, cwd, project_root, config, engine, trigger=POST_T
     if selected_route is _UNSET:
         selected_route = wiki_selected_laya.selected(Path(project_root))
     if skip_policy is _UNSET:
-        skip_policy = qmd_config.SkipPaths.policy(root, qmd_config.SkipPaths.for_generation(config, selected_route))
+        skip_policy = qmd_config.SkipPaths.policy(root, qmd_config.SkipPaths.for_generation(config, selected_route),
+                                                  required=policy_required)
     if qmd_config.excluded_source(rel_path, skip_policy):
         return None
     record = {

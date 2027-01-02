@@ -110,7 +110,12 @@ def validate_source(root: Path, config: dict, job: dict, selected_route,
     if not card_sources_allowed({'path': rel}, report=True):
         return False, True, []
     skip_paths = qmd_config.SkipPaths.for_generation(config, selected_route)
-    policy = qmd_config.SkipPaths.policy(root, skip_paths)
+    try:
+        policy = qmd_config.SkipPaths.policy(root, skip_paths, required=True)
+    except settings_types.SkipPolicyUnavailable as exc:
+        # Ending the job would lose it: its discovery baseline has already advanced.
+        record('deferred', str(exc))
+        return False, True, []
     if qmd_config.excluded_source(rel, policy):
         record('skipped', 'source_folder_excluded')
         return True, False, []
