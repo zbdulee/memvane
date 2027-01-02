@@ -30,6 +30,7 @@
  "memvane/host/tests/integration/test_hermes_route_recovery.py": 23.4,
  "memvane/host/tests/integration/test_hook_main.py": 18.5,
  "memvane/host/tests/integration/test_host_response.py": 47.9,
+ "memvane/host/tests/integration/test_main_view_capture_1120.py": 60,
  "memvane/host/tests/integration/test_onboarding_choice.py": 5.9,
  "memvane/host/tests/integration/test_onboarding_choice_boundaries.py": 2.9,
  "memvane/host/tests/integration/test_priority3_review_regressions.py": 10.7,

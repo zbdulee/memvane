@@ -7,6 +7,8 @@ from contextlib import contextmanager
 
 CAPTURE_SECONDS = 45
 STOP_SECONDS = 5
+# Kept after a main-view search for the snapshot read, git checks and store write.
+STORE_RESERVE_SECONDS = 15
 
 
 @contextmanager
@@ -47,15 +49,19 @@ def _edit_target(capture):
 
 
 def learning_capture_worker():
+    import time
+    finish_by = time.monotonic() + CAPTURE_SECONDS - STORE_RESERVE_SECONDS
     try:
         capture, _started = _capture_input()
+        from functools import partial
+        from memvane.host.api import main_view_recall
         from memvane.learning.api import capture_recall
         # The detached worker is bounded by the supervisor's CAPTURE_SECONDS,
         # not by the hook's start time: that ``started`` is another process's
         # monotonic clock, which macOS system Python 3.9 starts near zero in
         # every process, so comparing it here measured nothing (3.9) or
         # dropped slow-selector edit cases (3.13).
-        capture_recall(*capture)
+        capture_recall(*capture, main_recall=partial(main_view_recall, finish_by=finish_by))
         return 0  # The capture API records every handled status itself.
     except (ValueError, TypeError, KeyError, UnicodeError):
         return 2

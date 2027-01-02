@@ -103,6 +103,11 @@
       "layer": "adapter",
       "pinned": false
     },
+    "memvane/host/main_view_recall.py": {
+      "context": "host",
+      "layer": "adapter",
+      "pinned": false
+    },
     "memvane/host/capture_dispatch.py": {
       "context": "host",
       "layer": "adapter",

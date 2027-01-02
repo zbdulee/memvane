@@ -8,9 +8,12 @@ from __future__ import annotations as _annotations
 
 # Recall capture and published selection.
 
-def capture_recall(host, decision, payload, settings, pool, chosen, *, started=None):
+def capture_recall(host, decision, payload, settings, pool, chosen, *, started=None,
+                   main_recall=None):
     from memvane.learning.context_learning.learning import capture_recall as implementation
     given = {'started': started} if started is not None else {}
+    if main_recall is not None:
+        given['main_recall'] = main_recall
     return implementation(host, decision, payload, settings, pool, chosen, **given)
 
 def select_published(pool, *, prompt, config, project_root, wiki_names, scope_id, deadline=None,

@@ -26,7 +26,8 @@ most 15 cards with their frontmatter-free bodies, the selector's choice or the
 ranked card as `baseline_selected_ids`, and an `edit_event` of hashes and ids
 (`path_sha256`, `after_sha256`, `operation`, `session_id`, `tool_use_id`,
 `truncated`, `injected_ids`). The edited path itself is not stored. The case's
-`request_id` is the `recall.edit` event's. Only an enrolled project captures,
+`request_id` is the `recall.edit` event's (a case searched again in the main
+view has its own, see below). Only an enrolled project captures,
 with a pool of at least two cards; a
 git-ignored edited file, a teacher input over 65,536 bytes or credential-shaped
 text stores nothing. An edit a main-checkout session makes in a linked git
@@ -36,8 +37,24 @@ by its route again (`edit_checkout_unproved` otherwise) and reads the file hash
 there, a path that either checkout's git ignores is not stored, and the
 worktree's own settings may turn capture off (`disabled_in_checkout`). A
 session opened in a linked worktree searches that worktree's own view; its pool
-is a case of the main project only while every card equals the main head, and
-otherwise nothing is stored (`edit_view_diverged`). A folder outside the
+is a case of the main project only while every card equals the main head.
+Otherwise the detached capture worker runs one more edit recall with the same
+paths and text against the main route, selected and proved again, and builds
+the case from that pool and that search's own choice. The answer the agent saw
+stays as it was, and `injected_ids` keeps only injected cards whose bytes the
+main view holds too. The worktree proof, both git-ignore checks, the worktree's
+capture switch, the size and credential checks and the two-card minimum apply
+to this case as to any other. The search has the edit recall's ten seconds,
+ends at least 15 seconds before the worker's 45-second limit, runs under the
+worker's CPU lease and queues no sync or provider wake. The `learning.capture`
+row of such an edit carries `viewDiverged: true`. Its outcome is `stored`, with
+the case's own `request_id` and the second search's `selection`, or
+`edit_view_diverged` with the `reason` nothing was stored: `main_route_unproved`,
+`main_recall_failed`, `main_recall_deadline`, `edit_pool_too_small`,
+`edit_main_head_moved` (the main head changed after the search) or the code of
+the check that refused the case. A main head that cannot be read is not a
+difference: the outcome is `edit_main_snapshot_unavailable`, without a second
+search. An empty worktree pool and a Bash edit are never captured. A folder outside the
 repository is never a case. In a default-teacher namespace v5 cases are the default teacher's
 input (see Default teacher); explicit profiles' cohort admission skips them.
 The first worker pass of a default
@@ -512,7 +529,9 @@ cycle whose evaluation is `completed`, closed as `superseded_by_judged`), so
 no pass attempts to apply it again; the next job then trains on all gold, up
 to the policy's `batchMax`. `checkpoint-history.json` keeps the application
 times that map cases to checkpoints. Whether the selector answered a case comes
-from the `recall.edit` event with the same `request_id`; the worker stores it
+from the `recall.edit` event with the same `request_id`, or from the
+`learning.capture` event of a case searched again in the main view; a case with
+neither counts as unknown. The worker stores it
 in the learning database on its first pass after capture. Shared `cases` stops
 accepting new rows at `CASE_LIMIT` (2,000 rows of any status) with
 `queue_full` (`learning.capture.shared`). In a
@@ -569,8 +588,8 @@ provider waits and the failure breaker are not announced. Hermes has no
 SessionStart output and is not a teacher host.
 
 Each call writes one `learning.teacher` row (`gold`, `parked`, `pending_review`,
-`pre_send_rejected` or `provider_refused`) with the case's `request_id`
-(the `recall.edit` row's), host, model and tier, usage (`usageIn`,
+`pre_send_rejected` or `provider_refused`) with the case's `request_id`,
+host, model and tier, usage (`usageIn`,
 `usageOut`, `usageCached`, `usageReasoning`, `usageOverhead`), the selected
 cards as `[{path, sha}]`, the isolation result and the prequential values.
 Each pass writes an `outcome: pass` row with the host waits and queued counts,
