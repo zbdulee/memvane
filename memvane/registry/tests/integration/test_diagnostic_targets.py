@@ -7,8 +7,9 @@ Contract pinned here (module not yet implemented):
   in request order: ``{'requested', 'root', 'install_id', 'status'}`` where
   ``status`` is ``'registered'``, ``'duplicate'`` or a fixed refusal.
 * ``log_targets.resolve() -> list[dict]``: one row per registered target,
-  ``{'root', 'install_id', 'state_root'}`` when the current route still binds
-  the same install, else ``{'root', 'install_id', 'refusal'}``.
+  ``{'root', 'install_id', 'state_root'}`` of the current route, with
+  ``registered_install_id`` when the registry still names an older install,
+  else ``{'root', 'install_id', 'refusal'}``.
 * ``log_targets.route_for(root: Path) -> dict | None`` is the only route
   lookup; tests patch it. It returns ``{'install_id', 'state_root',
   'onboarded'}`` or ``None`` (missing install).
@@ -143,18 +144,49 @@ class Contract(Base):
                          ['registered', 'duplicate'])
         self.assertEqual(len(self.mod.resolve()), 1)
 
-    def test_resolve_detects_route_change_without_hiding_others(self):
+    def test_resolve_reads_a_changed_route_and_only_register_refreshes_the_row(self):
         a, b = self.install('a'), self.install('b')
         self.mod.register([str(a), str(b)])
-        self.routes[a.resolve()]['install_id'] = 'install-replaced'
+        self.routes[a.resolve()].update(install_id='install-replaced', state_root=self.work / 'new-state')
+        before = self.mod.registry_path().read_bytes()
         rows = {Path(r['root']).name: r for r in self.mod.resolve()}
-        self.assertEqual(rows['a']['refusal'], 'stale_route')
-        self.assertEqual(rows['a']['install_id'], 'install-a')
-        self.assertNotIn('state_root', rows['a'])
+        self.assertEqual(rows['a'], {
+            'root': str(a.resolve()), 'install_id': 'install-replaced',
+            'registered_install_id': 'install-a', 'state_root': str(self.work / 'new-state')})
+        self.assertNotIn('registered_install_id', rows['b'])
+        self.assertEqual(self.mod.registry_path().read_bytes(), before)
+        self.assertEqual(self.mod.register([str(a)])['results'][0]['status'], 'registered')
+        rows = {Path(r['root']).name: r for r in self.mod.resolve()}
+        self.assertEqual(rows['a']['install_id'], 'install-replaced')
+        self.assertNotIn('registered_install_id', rows['a'])
         self.assertEqual(Path(rows['b']['state_root']), b / '.memvane-state')
         del self.routes[b.resolve()]
         rows = {Path(r['root']).name: r for r in self.mod.resolve()}
         self.assertEqual(rows['b']['refusal'], 'missing')
+
+    def test_a_changed_route_is_refused_when_it_is_not_a_target_of_its_own(self):
+        roots = {name: self.install(name) for name in ('offboarded', 'nostate', 'taken', 'owner', 'twin')}
+        self.mod.register([str(root) for root in roots.values()])
+        routes = {name: self.routes[root.resolve()] for name, root in roots.items()}
+        routes['offboarded'].update(install_id=None, state_root=None, onboarded=False)
+        routes['nostate'].update(install_id='install-nostate-2', state_root='relative')
+        # 'taken' now names the install another row registered; 'twin' repeats it later.
+        routes['taken']['install_id'] = routes['twin']['install_id'] = 'install-owner'
+        rows = {Path(r['root']).name: r for r in self.mod.resolve()}
+        self.assertEqual({name: row.get('refusal') for name, row in rows.items()},
+                         {'offboarded': 'not_onboarded', 'nostate': 'stale_route', 'taken': 'stale_route',
+                          'owner': None, 'twin': 'stale_route'})
+        for name in ('offboarded', 'nostate', 'taken', 'twin'):
+            self.assertEqual(rows[name]['install_id'], 'install-' + name)
+            self.assertNotIn('state_root', rows[name])
+
+    def test_two_changed_routes_to_one_install_give_one_target(self):
+        first, second = self.install('first'), self.install('second')
+        self.mod.register([str(first), str(second)])
+        for root in (first, second):
+            self.routes[root.resolve()]['install_id'] = 'install-new'
+        rows = self.mod.resolve()
+        self.assertEqual([row.get('refusal') for row in rows], [None, 'stale_route'])
 
     def test_target_limit_64(self):
         roots = [self.install(f'm{i:02d}') for i in range(65)]
