@@ -348,7 +348,7 @@ class Holders(LockCase):
                            wall=lambda: 100, sleep=lambda _: None, max_runs=2)
         self.assertEqual([row['kind'] for row in seen], ['laya-sync', 'laya-compile'])
         self.assertEqual(len({(row['pid'], row['up']) for row in seen}), 1)
-        self.assertEqual(set(self.record('runtime-worker.lock')), {'free'})
+        self.assertEqual(self.record('runtime-worker.lock'), {'free': True, 'busy': [100, 100]})
 
     def test_real_contenders_of_both_locks_report_an_old_record(self):
         queue = runtime_work.WakeQueue(self.root)

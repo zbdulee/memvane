@@ -4,7 +4,7 @@ wake 큐, admission, lease와 자원 정책을 다룬다. wake kind는 `laya-syn
 
 `runtime_main(['snapshot-readonly'[, root]], execute=collector)`는 wake 큐를 읽기만 한 스냅샷 dict를 `collector`에 넘기고 0을 돌려준다. `wakes`·`wake_overflow`·`wake_meta`를 `PRAGMA query_only`로, `runtime-wake-failures.json`·`drops`·`overflow`·`preparing`·`deferred` 파일을 그대로 읽는다. `service_root(create=False)`라 디렉터리를 만들지 않고, `WakeQueue.pending()`과 달리 행을 지우거나 승격하지 않으며 lease를 잡지 않는다. `QMD_SETUP_GUARD_FIXTURE=1`에서는 테스트 runtime root나 platform temp 안의 명시 root만 읽고 계정 홈의 큐는 `fixture_blocked`로 답한다.
 
-구현: `host_bundle.py`, `host_inventory.py`, `lock_holder.py`, `qa_model_budget.py`, `resource_controls.py`, `resource_platform.py`, `runtime_admission.py`, `runtime_cpu.py`, `runtime_handlers.py`, `runtime_lease.py`, `runtime_monitor.py`, `runtime_wake_policy.py`, `runtime_work.py`, `wake_cancel.py`.
+구현: `host_bundle.py`, `host_inventory.py`, `lock_holder.py`, `qa_model_budget.py`, `resource_controls.py`, `resource_platform.py`, `runtime_admission.py`, `runtime_cpu.py`, `runtime_handlers.py`, `runtime_lease.py`, `runtime_monitor.py`, `runtime_wake_policy.py`, `runtime_work.py`, `wake_cancel.py`, `wake_wait.py`.
 
 selector 유지보수의 재시도 예약은 기존 `learning` kind와 canonical project
 target을 사용한다. `laya-sync` 행의 due는 학습 backoff로 미루지 않는다.
@@ -56,6 +56,8 @@ wake 이벤트의 `outcome`은 dispatcher(`memvane/app/runtime_dispatch.py`)가 
 `lock_holder.py`는 `runtime-worker.lock`과 `compute.lock`의 보유자를 잠금 파일 앞 256바이트의 기록(pid, kind, 획득 시각, 부팅 뒤 경과 초)으로 남긴다. 보유자는 잠금을 얻은 뒤 이미 연 descriptor에 쓰고 닫기 전에 해제 표시로 덮는다. kind는 worker lease가 `worker`와 실행 중인 wake kind, compute가 `inference`·`apply`·`preparation`·`step`·`startup`이다. 잠금 여부는 flock만 정하며 기록과 관측의 실패는 획득·거절을 바꾸지 않는다. 거절된 경합자는 기록을 한 번 읽는다. 기록이 `STALL_SECONDS`(600초) 이상 묵었으면 `lock.stall` 이벤트를 계정 runtime 로그(`<runtime root>/events.jsonl`)에 쓰고, 다음 64바이트에 그 기록의 표시(pid와 부팅 뒤 경과 초)를 남겨 다시 쓰지 않는다. 동시에 거절된 경합자나 표시 전에 죽은 경합자는 같은 이벤트를 두 번 남길 수 있어 읽는 쪽이 기록 단위로 센다. 이벤트의 `recordedPid`·`recordedKind`·`recordedSince`·`recordedUptime`·`heldSeconds`는 적힌 값이며 지금 누가 쥐었는지의 증명이 아니다. 잠겨 있는데 `pidAlive: false`면 descriptor를 물려받은 자식이 쥐었거나, 기록을 남기지 못한 다른 프로세스가 쥔 것이다. pid가 재사용되면 `true`일 수 있다. 기록이 없는 보유자(v1.1.19, 쓰기 실패)는 이벤트가 없고 여러 버전을 섞어 쓰는 경우는 지원하지 않는다. 시계는 잠자기 시간을 세지 않는다.
 
 다른 도메인이 쓰는 자원 핸들(`Coordinator`, `WakeQueue`, `Supervisor`, `TrainingGuard`)의 공개 멤버는 `types.py`의 Protocol에 적힌 것뿐이다.
+
+`drain`은 집은 `laya-sync` 행에 `wake_wait.py`가 만든 `wait`(`waitMs`, `waitReason`)를 실어 app이 `wake.sync` 이벤트에 남긴다. 대기는 행의 due부터, 실패한 시도가 due를 미뤘으면 그 시도가 끝난 때부터 집은 때까지다. `waitReason`은 그중 가장 긴 구간의 사유다: 실패한 시도의 backoff는 사유 코드에 따라 `resource_admission`·`owner_busy`·`retry_backoff`, due 뒤에 worker가 다른 wake를 실행한 시간은 `owner_busy`, 나머지는 `dispatcher_idle`이다. 시도가 끝난 때는 `runtime-wake-failures.json`의 `at`과 `runtime-wake-preparing.json`의 `last`에서 읽고, 둘 다 없으면 시도 횟수의 backoff로 되짚는다. worker가 이어서 일한 구간(`busy`, 벽시계 시작·끝)은 `runtime-worker.lock`의 보유자 기록과 해제 표시에 실려 다음 worker로 넘어간다. 측정이 실패하면 필드만 빠지고 실행 순서와 due는 바뀌지 않는다.
 
 복구 대기(`resource-recovery.json`·`index-recovery.json`)의 `rejected_at`·`last_observed`는 `lock_holder.uptime`(부팅 뒤 깨어 있던 초) 기준이다. macOS 시스템 Python 3.9의 `time.monotonic`은 프로세스마다 0 근처에서 시작하므로 프로세스 사이에 저장·비교하는 값에 쓰지 않는다. 다른 부팅, 미래 값, 벽시계와 어긋나는 값은 버리고 대기 한 번을 새로 센다. 관측의 신선도(`observed_at_mono`)는 한 프로세스 안에서만 비교하며 `time.monotonic`이다.
 

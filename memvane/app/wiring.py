@@ -35,7 +35,8 @@ def laya_sync(row):
     missing=_missing_target(row)
     if missing is not None:return missing
     from memvane.app.runtime_dispatch import run
-    result=run('laya-sync', row['target'], owner_fd=row.get('leaseFd'))
+    waited={'wait':row['wait']} if row.get('wait') else {}
+    result=run('laya-sync', row['target'], owner_fd=row.get('leaseFd'), **waited)
     if result['state']=='indexed':
         # The Laya publish receipt replaces the QMD claim ACK as the
         # learning wake; it never changes this handler's own outcome.

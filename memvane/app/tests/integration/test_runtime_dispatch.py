@@ -210,6 +210,25 @@ class Results(DispatchCase):
                 (name, fields), = [event for event in events if event[0] == 'wake.sync']
                 self.assertEqual((name, fields['outcome']), ('wake.sync', expected))
 
+    def test_every_sync_outcome_carries_how_long_it_waited_and_why(self):
+        wait = {'waitMs': 342000, 'waitReason': 'retry_backoff'}
+        for child, outcome in ((completed(), 'indexed'),
+                               (completed(b'{"state":"pending","reason":"schema3_vector_budget"}'), 'progress'),
+                               (completed(returncode=3), 'failed')):
+            events = []
+            with self.subTest(outcome=outcome), self.dispatch_target(), self.child(child), \
+                    mock.patch('memvane.diagnostics.api.state_root_of', return_value=self.home), \
+                    mock.patch('memvane.diagnostics.api.emit',
+                               side_effect=lambda name, **fields: events.append((name, fields))):
+                try:
+                    dispatch.run('laya-sync', self.project, wait=wait)
+                except DispatchFailure:
+                    self.assertNotEqual(outcome, 'indexed')
+                rows = dict(events)
+                self.assertEqual(rows['wake.sync']['outcome'], outcome)
+                self.assertEqual({key: rows['wake.sync'].get(key) for key in wait}, wait)
+                self.assertNotIn('waitMs', rows.get('index.publish', {}))
+
     def test_results_other_than_done_cannot_ack(self):
         cases = ((b'{"state":"deferred"}', 'laya-sync', 'deferred:deferred:unlabeled'),
                  (b'{"state":"pending"}', 'laya-sync', 'deferred:pending:unlabeled'),

@@ -34,10 +34,12 @@ def _write(fd, row):
     os.pwrite(fd, json.dumps(row, separators=(',', ':')).encode().ljust(RECORD_BYTES), 0)
 
 
-def take(fd, kind):
+def take(fd, kind, *, busy=None):
     """Record this process as the holder of the lock ``fd`` just acquired."""
     try:
         row = {'pid': os.getpid(), 'kind': kind, 'at': int(time.time()), 'up': uptime()}
+        if busy is not None:
+            row['busy'] = busy
         _HELD[fd] = row
         _write(fd, row)
     except Exception:  # noqa: BLE001 - a hint never fails the lock's owner
@@ -55,11 +57,30 @@ def label(fd, kind):
         pass
 
 
+def busy_span(fd):
+    """``[start, end]`` wall seconds the last holder spent running work, or None.
+
+    Read before ``take``. The worker keeps it across holds (``note_busy``), so
+    the next dispatcher can tell a wait behind another wake from idle time.
+    """
+    try:
+        start, end = json.loads(os.pread(fd, RECORD_BYTES, 0))['busy']
+        return [start, end] if all(type(x) in (int, float) and math.isfinite(x) for x in (start, end)) else None
+    except Exception:  # noqa: BLE001 - a hint never fails the lock's owner
+        return None
+
+
+def note_busy(fd, span):
+    """Keep ``span`` for the next holder; written with the next label or the release."""
+    if (row := _HELD.get(fd)) is not None:
+        row['busy'] = span
+
+
 def close(fd):
     """Close a lock descriptor, first marking the lock released if ``take`` ran on it."""
     try:
-        if _HELD.pop(fd, None) is not None:
-            _write(fd, {'free': True})
+        if (row := _HELD.pop(fd, None)) is not None:
+            _write(fd, {'free': True, **({'busy': row['busy']} if 'busy' in row else {})})
     except Exception:  # noqa: BLE001 - a hint never fails the lock's owner
         pass
     finally:

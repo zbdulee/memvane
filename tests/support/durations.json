@@ -288,6 +288,7 @@
  "memvane/runtime/tests/integration/test_sync_lease.py": 0.6,
  "memvane/runtime/tests/integration/test_training_guard.py": 0.4,
  "memvane/runtime/tests/integration/test_uninstalled_110.py": 0.4,
+ "memvane/runtime/tests/integration/test_wake_wait.py": 0.5,
  "memvane/runtime/tests/unit/test_calibration_capability.py": 0.4,
  "memvane/runtime/tests/unit/test_calibration_policy.py": 0.3,
  "memvane/runtime/tests/unit/test_context_learning_recovery_latch.py": 0.4,

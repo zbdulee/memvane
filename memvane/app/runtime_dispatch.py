@@ -476,10 +476,12 @@ def stall_event(kind, value, *, since, observations, retry_in):
         return False
 
 
-def run(kind, value, *, owner_fd=None):
+def run(kind, value, *, owner_fd=None, wait=None):
+    """Run one wake; ``wait`` is the dispatcher's wait evidence for the event."""
     target = resolve(kind, value)
     if target['terminal']:
         return {'state': 'unchanged'}
+    waited = wait or {}
     started = time.monotonic()
     try:
         result = _run_target(kind, value, target, owner_fd)
@@ -496,14 +498,14 @@ def run(kind, value, *, owner_fd=None):
                        'cause': getattr(exc, 'member_cause', None),
                        'compilePass': getattr(exc, 'compile_pass', None)}
                if exc.code in ('target_deferred', 'target_preparing') else None,
-               extra=diagnostic_fields)
+               extra={**waited, **diagnostic_fields})
         raise
     except Exception as exc:
         _event(target, kind, started, outcome='failed', reason=type(exc).__name__,
-               extra={**_diagnostic_fields(target, kind, exc), **_cleanup_fields(exc)})
+               extra={**waited, **_diagnostic_fields(target, kind, exc), **_cleanup_fields(exc)})
         raise
     _event(target, kind, started, outcome=result.get('state'), reason=result.get('reason'),
-           result=result)
+           result=result, extra=waited)
     return result
 
 
