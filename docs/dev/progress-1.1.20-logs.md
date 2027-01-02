@@ -10,8 +10,8 @@
 | 온보딩되지 않음 | `refusal: not_onboarded` | `not_onboarded` |
 | 상태 경로가 없거나 절대 경로가 아님 | `refusal: stale_route` | `stale_route` |
 | 설치 ID가 같음 | 현재 상태 경로 | `ok` 등 읽기 결과 |
-| 설치 ID가 다르고 다른 대상이 그 설치를 나타냄 | `refusal: stale_route` | `stale_route` |
-| 설치 ID가 다르고 그 설치를 나타내는 대상이 없음 | 현재 설치 ID·상태 경로와 `registered_install_id` | 읽기 결과와 `registration=outdated` |
+| 설치 ID가 다르고 등록 파일의 다른 행이 그 ID를 갖고 있거나 앞선 대상이 그 설치를 나타냄 | `refusal: stale_route` | `stale_route` |
+| 설치 ID가 다르고 그런 행이나 대상이 없음 | 현재 설치 ID·상태 경로와 `registered_install_id` | 읽기 결과와 `registration=outdated` |
 | 위 상태에서 `--register` | 같은 root의 upsert 행 한 줄 추가 | 표시가 사라진다 |
 
 등록 파일의 소유자·권한·링크·잠금 검사, 대상 64개 상한, 설치 하나에 대상 하나 규칙은 그대로 적용된다. 상태 경로는 읽기 전에 `event_log.inspect`가 링크를 따라가지 않고 확인한다.

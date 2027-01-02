@@ -845,8 +845,8 @@ Reading (`skills/logs/scripts/logs.py`):
   When the registry row names an earlier install, the current route's log is
   read and the target carries `registration: outdated` and
   `registered_install_id`; only `--register` refreshes the row. `stale_route` is
-  a route without a usable state root, or one whose install another target
-  already stands for.
+  a route without a usable state root, or one whose install another registry
+  row names or another target already stands for.
 
 | Boundary | Available detail |
 |---|---|
