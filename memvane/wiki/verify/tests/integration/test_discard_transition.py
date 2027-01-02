@@ -148,7 +148,7 @@ class StageCDiscardTransitionTests(RecheckCase):
         # Mixed two-host case: Hermes is current, while Claude official listing reports a v1.1.13 bundle.
         self.setUp()
         self._install_hermes_bundle(Path(settings_types.__file__).read_bytes())
-        old_claude_root = self.home / '.claude/plugins/cache/memvane/1.1.13'
+        old_claude_root = self.home / '.claude/plugins/cache/memvane/memvane/1.1.13'
         old_claude_types = old_claude_root / 'memvane/settings/types.py'
         old_claude_types.parent.mkdir(parents=True, exist_ok=True)
         old_claude_types.write_bytes((_tagged_bundle('v1.1.13') / 'memvane/settings/types.py').read_bytes())

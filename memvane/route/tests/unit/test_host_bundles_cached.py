@@ -21,7 +21,7 @@ class CachedExactTests(FixtureCase):
         super().setUp()
         self.project = self.tmp / 'project'
         self.project.mkdir()
-        bundle = self.home / '.claude/plugins/cache/memvane/9.9.9'
+        bundle = self.home / '.claude/plugins/cache/memvane/memvane/9.9.9'
         types_path = bundle / 'memvane/settings/types.py'
         types_path.parent.mkdir(parents=True)
         types_path.write_bytes(Path(settings_types.__file__).read_bytes())

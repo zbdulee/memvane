@@ -154,6 +154,78 @@ class HostBundleHandoff(FixtureCase):
             listed['enabled'] = False
             self.assertIsNone(host_bundle.latest_installed(home=self.home))
 
+    def claude_profile(self, name, target=None):
+        """A profile folder whose ``plugins`` leads to the account's, enabled like the account."""
+        profile = self.home / 'profiles' / name / 'home'
+        profile.mkdir(parents=True)
+        (profile / 'plugins').symlink_to(self.home / '.claude/plugins' if target is None else target)
+        (profile / 'settings.json').write_text(json.dumps({'enabledPlugins': {'memvane@market': True}}))
+        return profile
+
+    def test_an_install_recorded_through_a_profile_is_found_from_the_account_and_the_profile(self):
+        root = self.bundle('claude', 'market', '1.0.2')
+        (self.home / '.claude/settings.json').write_text(json.dumps({'enabledPlugins': {'memvane@market': True}}))
+        profiles = [self.claude_profile(name) for name in ('a', 'b')]
+        relative = root.relative_to(self.home / '.claude')
+        registry = self.home / '.claude/plugins/installed_plugins.json'
+        for recorded in (root, *(profile / relative for profile in profiles)):
+            row = {'version': '1.0.2', 'installPath': str(recorded)}
+            registry.write_text(json.dumps({'plugins': {'memvane@market': [row]}}), encoding='utf8')
+            listed = {'id': 'memvane@market', 'enabled': True, **row}
+            for config in (self.home / '.claude', *profiles):
+                with self.subTest(recorded=recorded, config=config), \
+                        mock.patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': str(config)}), \
+                        mock.patch.object(host_bundle, '_codex_inventory', return_value={'installed': []}), \
+                        mock.patch.object(host_bundle, '_claude_listing', return_value=[listed]):
+                    self.assertEqual(host_bundle.fast_installed(home=self.home), root)
+                    self.assertEqual(host_bundle.latest_installed(home=self.home), root)
+
+    def test_a_claude_record_that_does_not_lead_to_the_version_folder_is_refused(self):
+        root = self.bundle('claude', 'market', '1.0.2')
+        other = self.bundle('claude', 'market', '1.0.3')
+        (self.home / '.claude/settings.json').write_text(json.dumps({'enabledPlugins': {'memvane@market': True}}))
+        outside = self.tmp / 'outside'
+        shutil.copytree(self.home / '.claude/plugins', outside)
+        relative = root.relative_to(self.home / '.claude/plugins')
+        (self.home / '.claude/plugins/cache/alias').symlink_to(root.parents[1])
+        registry = self.home / '.claude/plugins/installed_plugins.json'
+        for recorded in (other, self.claude_profile('away', outside) / 'plugins' / relative,
+                         self.claude_profile('dangling', self.tmp / 'gone') / 'plugins' / relative,
+                         self.home / '.claude/plugins/cache/alias/memvane/1.0.2', None):
+            row = {'version': '1.0.2', 'installPath': recorded and str(recorded)}
+            registry.write_text(json.dumps({'plugins': {'memvane@market': [row]}}), encoding='utf8')
+            listed = {'id': 'memvane@market', 'enabled': True, **row}
+            with self.subTest(recorded=recorded), \
+                    mock.patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': str(self.home / '.claude')}), \
+                    mock.patch.object(host_bundle, '_codex_inventory', return_value={'installed': []}), \
+                    mock.patch.object(host_bundle, '_claude_listing', return_value=[listed]):
+                self.assertIsNone(host_bundle.fast_installed(home=self.home))
+                self.assertEqual(host_bundle._inventory(self.home), (None, False))
+
+    def test_a_profile_whose_plugins_lead_elsewhere_is_not_the_account_install(self):
+        root = self.bundle('claude', 'market', '1.0.2')
+        outside = self.tmp / 'outside'
+        shutil.copytree(self.home / '.claude/plugins', outside)
+        profile = self.claude_profile('away', outside)
+        row = {'version': '1.0.2', 'installPath': str(root)}
+        (outside / 'installed_plugins.json').write_text(json.dumps({'plugins': {'memvane@market': [row]}}))
+        with mock.patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': str(profile)}):
+            self.assertIsNone(host_bundle.fast_installed(home=self.home))
+
+    def test_old_helpers_and_process_counts_are_recognised_from_a_profile(self):
+        old = self.bundle('claude', 'market', '1.0.1')
+        current = host_bundle.BundleIdentity(self.bundle('claude', 'market', '1.0.2'))
+        profile = self.claude_profile('a')
+        queue = self.tmp / 'queue'
+        command = 'python3 -B %s/entry/run.py runtime-work timer 5' % old
+        listing = subprocess.CompletedProcess((), 0, '%d %s\n' % (os.getuid(), command), '')
+        with mock.patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': str(profile)}):
+            self.assertEqual(host_bundle._old_helper((1, os.getuid(), 'start', command), queue, current),
+                             (5, queue / 'runtime-wake-timer.lock'))
+            with mock.patch.object(host_bundle.subprocess, 'run', return_value=listing):
+                self.assertEqual(host_bundle.process_version_counts(),
+                                 {'status': 'inspected', 'versions': {'1.0.1': 1}})
+
     def test_codex_inventory_uses_the_host_cli_in_fixture_home(self):
         codex = self.tmp / 'codex'
         codex.write_text('#!/bin/sh\nprintf \'{"installed":[]}\\n\'\n', encoding='utf8')

@@ -417,7 +417,7 @@ class TrashHostGateTests(TrashCase):
         (self.home / 'cli-state' / 'mode').write_text(mode + '\n')
 
     def claude_bundle(self, types_bytes):
-        root = self.home / '.claude/plugins/cache/memvane/9.9.9'
+        root = self.home / '.claude/plugins/cache/memvane/memvane/9.9.9'
         self.claude_types = root / 'memvane/settings/types.py'
         self.claude_types.parent.mkdir(parents=True, exist_ok=True)
         self.claude_types.write_bytes(types_bytes)

@@ -13,6 +13,8 @@ import stat
 import subprocess
 import time
 
+from memvane.kernel.bundle_paths import claude_install_root
+
 PLUGIN_NAME = 'memvane'
 MARKETPLACE = 'memvane-marketplace'
 PLUGIN_ID = PLUGIN_NAME + '@' + MARKETPLACE
@@ -127,6 +129,14 @@ def _official_source(source):
         or (source.get('source') == 'git' and source.get('url') in REPOSITORY_URLS))
 
 
+def _records_install(item, root):
+    """Whether a Claude record's ``installPath`` leads to the cache folder ``root``."""
+    try:
+        return claude_install_root(item.get('installPath'), root.parents[3], MARKETPLACE, root.name) == root
+    except ValueError:
+        return False
+
+
 def _installed_current(host, version, root, home, deadline):
     if host == 'claude':
         base = home / '.claude/plugins'
@@ -137,7 +147,7 @@ def _installed_current(host, version, root, home, deadline):
         entries = inventory['plugins'].get(PLUGIN_ID, [])
         if (not isinstance(entries, list) or not entries
                 or not all(isinstance(item, dict) and item.get('version') == version
-                           and item.get('installPath') == str(root) for item in entries)):
+                           and _records_install(item, root) for item in entries)):
             raise ValueError('unsupported_adapter')
         return
     item = _codex_installed(home, deadline)
@@ -284,7 +294,7 @@ def _local_binding(path, home, deadline, *, execution):
         entries = inventory['plugins'].get(PLUGIN_ID, [])
         if not isinstance(entries, list) or not entries or not all(
                 isinstance(item, dict) and item.get('version') == current_version
-                and item.get('installPath') == str(cache) for item in entries):
+                and _records_install(item, cache) for item in entries):
             raise ValueError('unsupported_adapter')
         if root not in (source, cache) or (execution and root != source):
             raise ValueError('unsupported_adapter')

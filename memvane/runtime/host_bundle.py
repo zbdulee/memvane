@@ -16,6 +16,7 @@ import subprocess
 import sys
 import time
 
+from memvane.kernel.bundle_paths import claude_install_root, linked_plugins_home
 from memvane.kernel.memvane_version import version_key
 
 _RETIRE_CHECKS = {}
@@ -244,6 +245,15 @@ def _candidate(base, marketplace, version, host):
     return key, root
 
 
+def _claude_recorded(item, row):
+    """Whether a Claude record's ``installPath`` leads to the verified bundle ``item``."""
+    try:
+        return claude_install_root(row.get('installPath'), item[1].parents[3], item[1].parents[1].name,
+                                   item[1].name) == item[1]
+    except ValueError:
+        return False
+
+
 def _hermes_enabled(home):
     """Accept only an explicit, simple enabled entry in the owner config."""
     path = home / 'config.yaml'
@@ -332,7 +342,7 @@ def _inventory(home=None):
         return None, False
     try:
         inventory = _read_json(claude / 'plugins' / 'installed_plugins.json')
-        plugins = inventory['plugins']
+        plugins, installs = inventory['plugins'], linked_plugins_home(claude, home / '.claude')
         if not isinstance(plugins, dict) or len(plugins) > 128:
             raise ValueError('bundle_inventory_invalid')
         try:
@@ -361,8 +371,8 @@ def _inventory(home=None):
                         and all(key not in row or item.get(key) == row[key] for key in ('scope', 'projectPath'))]
             if len(matching) != 1 or not isinstance(row.get('installPath'), str):
                 raise ValueError('bundle_inventory_changed')
-            item = _candidate(claude, market, row.get('version'), 'claude')
-            if item is None or Path(row['installPath']).resolve() != item[1]:
+            item = _candidate(installs, market, row.get('version'), 'claude')
+            if item is None or not _claude_recorded(item, row):
                 raise ValueError('bundle_inventory_changed')
             found.append(item)
     except FileNotFoundError:
@@ -470,6 +480,7 @@ def fast_installed(*, home=None, host=None):
         _inventory_unavailable('codex')
     try:
         plugins = _read_json(claude / 'plugins' / 'installed_plugins.json')['plugins']
+        installs = linked_plugins_home(claude, home / '.claude')
         enabled = _read_json(claude / 'settings.json').get('enabledPlugins', {})
         if isinstance(plugins, dict) and isinstance(enabled, dict) and len(plugins) <= 128:
             for name, rows in plugins.items():
@@ -480,8 +491,8 @@ def fast_installed(*, home=None, host=None):
                 for row in rows:
                     if not isinstance(row, dict):
                         continue
-                    item = _candidate(claude, name[len('memvane@'):], row.get('version'), 'claude')
-                    if item is not None and row.get('installPath') == str(item[1]) and host in (None, 'claude'):
+                    item = _candidate(installs, name[len('memvane@'):], row.get('version'), 'claude')
+                    if item is not None and host in (None, 'claude') and _claude_recorded(item, row):
                         found.append(item)
     except FileNotFoundError:
         pass
@@ -650,6 +661,12 @@ def _process_rows(pid=None):
     return rows
 
 
+def _claude_home():
+    """The Claude folder that holds the installs of this process's configuration."""
+    account = Path.home() / '.claude'
+    return linked_plugins_home(os.environ.get('CLAUDE_CONFIG_DIR') or account, account)
+
+
 def process_version_counts():
     """Best-effort same-user process counts; no process state is modified."""
     import shlex
@@ -662,7 +679,7 @@ def process_version_counts():
         return {'status': 'unavailable', 'versions': {}}
     counts = {}
     bases = [Path(os.environ.get('CODEX_HOME') or Path.home()/'.codex'),
-             Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home()/'.claude')]
+             _claude_home()]
     hermes = Path(os.environ.get('HERMES_HOME') or Path.home()/'.hermes') / 'plugins' / 'memvane'
     for line in result.stdout.splitlines():
         try:
@@ -728,7 +745,7 @@ def _old_helper(row, queue_root, current):
         if not entry.is_absolute() or entry.name != 'run.py' or entry.parent.name != 'entry':
             return None
         old = entry.parent.parent
-        roots = [(Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home()/'.claude'), 'claude'),
+        roots = [(_claude_home(), 'claude'),
                  (Path(os.environ.get('CODEX_HOME') or Path.home()/'.codex'), 'codex')]
         proven = False
         for base, host in roots:
