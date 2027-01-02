@@ -187,6 +187,19 @@ def skipped(path, patterns):
     return settings.excluded_source(path, patterns, wiki_source=True)
 
 
+def _qmd_title(body, path):
+    match = re.search(r'^##?\s+(.+)$', body, re.MULTILINE)
+    if match:
+        title = match.group(1).strip()
+        if title in ('📝 Notes', 'Notes'):
+            next_title = re.search(r'^##\s+(.+)$', body, re.MULTILINE)
+            if next_title:
+                return next_title.group(1).strip()
+        return title
+    name = path.rsplit('/', 1)[-1]
+    return name.rsplit('.', 1)[0] or name
+
+
 def fts_rows(bodies, titles=None, *, deadline=None):
     """CJK-spaced view path, title and body."""
     if deadline is not None and time.monotonic() >= deadline:
@@ -198,7 +211,7 @@ def fts_rows(bodies, titles=None, *, deadline=None):
         if body not in normalized:
             normalized[body] = primitives._qmd_fts_text(body, deadline=deadline)
         rows.append(dict(filepath=primitives._qmd_fts_text(path, deadline=deadline),
-                         title=primitives._qmd_fts_text(titles[path] if titles is not None else primitives._qmd_title(body, path), deadline=deadline),
+                         title=primitives._qmd_fts_text(titles[path] if titles is not None else _qmd_title(body, path), deadline=deadline),
                          body=normalized[body], path_key=path))
     if deadline is not None and time.monotonic() >= deadline:
         v.fail('fts_deadline_exceeded')

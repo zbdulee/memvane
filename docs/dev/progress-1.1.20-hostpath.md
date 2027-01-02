@@ -31,7 +31,7 @@ Claude 프로필의 `plugins` 폴더가 `~/.claude/plugins`를 가리키는 링�
 | `route/host_bundles.py` `_claude_load_root` | 공용 판정, 실제 경로 반환 |
 | 같은 파일 `_claude_record`, `_claude_foreign_recorded` | 문자가 같거나 같은 실제 폴더면 같은 설치 |
 | `runtime/host_bundle.py` `fast_installed`, `_inventory`의 `installPath` | 공용 판정 |
-| 같은 파일 `_candidate` 호출, `process_version_counts`, `_old_helper` | `plugins`가 계정으로 이어지는 프로필은 계정 폴더 기준 |
+| 같은 파일 `_candidate` 호출, `process_version_counts`, `_old_helper`(`runtime/claude_home.py`) | `plugins`가 계정으로 이어지는 프로필은 계정 폴더 기준 |
 | 같은 파일 `_inventory`의 목록과 기록 대조 | 문자 비교 유지. 같은 시점에 읽은 둘이 다르면 그 사이 기록이 바뀐 것이고 다음 조회가 다시 읽는다 |
 | `adapter_binding.py` `_installed_current`, `_local_binding` | 공용 판정. 앞의 것은 GitHub marketplace, 뒤의 것은 directory marketplace에 쓰인다 |
 | `default_renewal_plan._official_user_cache`, `_under_host_root`, `_valid_root`, `memvane_execution_guard`, `scripts/release_smoke_aged.py` | 이미 실제 경로로 비교하므로 그대로 |
@@ -60,5 +60,7 @@ Claude 프로필의 `plugins` 폴더가 `~/.claude/plugins`를 가리키는 링�
 | `_inventory` | `latest_installed` ← `_list_background` ← `background_installed` |
 | `_installed_current` | `_rebind_missing_anchor`, `_verify_external_adapter`, `project_scope._installations`, `selector_heal._official` |
 | `_local_binding` | 위와 같음 |
+
+`memvane/kernel`은 1,500줄 한도에서 1,496줄이다. 공용 판정이 들어갈 자리는 다음으로 만든다. 제품 호출부가 없는 `cooldown.age_seconds`와 `persistent_identity.persistent_provider_equal`(시험 한 곳만 호출)은 두지 않는다. `_qmd_title`은 유일한 호출부인 `store/view/view_values.py`에 있다.
 
 `installed_plugins.json`과 `known_marketplaces.json`은 Claude가 쓰고 MemVane은 읽기만 한다. 읽는 곳은 위 세 파일과 내용 해시만 보는 `bundle_fingerprint`, `records_stamp`, `_inventory_stamp`, `project_scope._registry_binding`이다. `host-inventory/*.json`은 `write_cache`가 쓰고 `read_cache`가 읽으며 형식은 그대로다.

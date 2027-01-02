@@ -1223,6 +1223,11 @@
       "layer": "adapter",
       "pinned": false
     },
+    "memvane/runtime/claude_home.py": {
+      "context": "runtime",
+      "layer": "adapter",
+      "pinned": false
+    },
     "memvane/runtime/host_bundle.py": {
       "context": "runtime",
       "layer": "adapter",

@@ -4,7 +4,7 @@ wake 큐, admission, lease와 자원 정책을 다룬다. wake kind는 `laya-syn
 
 `runtime_main(['snapshot-readonly'[, root]], execute=collector)`는 wake 큐를 읽기만 한 스냅샷 dict를 `collector`에 넘기고 0을 돌려준다. `wakes`·`wake_overflow`·`wake_meta`를 `PRAGMA query_only`로, `runtime-wake-failures.json`·`drops`·`overflow`·`preparing`·`deferred` 파일을 그대로 읽는다. `service_root(create=False)`라 디렉터리를 만들지 않고, `WakeQueue.pending()`과 달리 행을 지우거나 승격하지 않으며 lease를 잡지 않는다. `QMD_SETUP_GUARD_FIXTURE=1`에서는 테스트 runtime root나 platform temp 안의 명시 root만 읽고 계정 홈의 큐는 `fixture_blocked`로 답한다.
 
-구현: `host_bundle.py`, `host_inventory.py`, `lock_holder.py`, `qa_model_budget.py`, `resource_controls.py`, `resource_platform.py`, `runtime_admission.py`, `runtime_cpu.py`, `runtime_handlers.py`, `runtime_lease.py`, `runtime_monitor.py`, `runtime_wake_policy.py`, `runtime_work.py`, `wake_cancel.py`.
+구현: `claude_home.py`, `host_bundle.py`, `host_inventory.py`, `lock_holder.py`, `qa_model_budget.py`, `resource_controls.py`, `resource_platform.py`, `runtime_admission.py`, `runtime_cpu.py`, `runtime_handlers.py`, `runtime_lease.py`, `runtime_monitor.py`, `runtime_wake_policy.py`, `runtime_work.py`, `wake_cancel.py`.
 
 selector 유지보수의 재시도 예약은 기존 `learning` kind와 canonical project
 target을 사용한다. `laya-sync` 행의 due는 학습 backoff로 미루지 않는다.
@@ -46,6 +46,8 @@ wake 이벤트의 `outcome`은 dispatcher(`memvane/app/runtime_dispatch.py`)가 
 기다려도 `indexed`·`unchanged`로 ACK되고 대기는 `linked` 필드에 남는다.
 
 백그라운드 프로세스는 호스트 설치 기록과 경로·manifest를 확인한 최신 1.x 번들에서 실행한다. 자기 번들이 사라지거나 바뀌면 timer와 worker는 기존 wake를 보존하고 후속 프로세스에 넘긴다. 설치 기록을 확인할 수 없으면 기존 큐를 남긴 채 재시도하며, 백그라운드 번들 목록 확인 실패는 1시간이 아니라 짧은 재시도 간격(60초→300초→3600초 백오프, 설치 기록 변경 시 초기화) 뒤 다시 확인한다. 프로젝트의 journal·provider 증명은 후속 worker가 다시 수행한다.
+
+`claude_home.py`는 `plugins`가 계정의 `~/.claude/plugins`로 이어지는 Claude 프로필이면 계정 폴더에서 설치를 찾고, 기록의 `installPath`를 `kernel/bundle_paths.claude_install_root`로 판정한다.
 
 백그라운드 프로세스는 wake 큐 옆 `runtime-host-inventory.json`에 호스트 설정과 실행 파일별 목록 결과를 최대 8개 공유한다. 시작 기록은 300초 동안 유효하며 큐 쓰기 잠금은 파일을 읽고 쓸 때만 잡는다. 목록 명령 한도는 호스트당 120초다. 다른 프로세스가 읽는 동안에는 설치 여부를 모르는 상태로 처리하고 제거 유예 300초는 각 프로세스가 직접 센다. 큐 DB 잠금 경합 중에는 제거를 판단하지 않고 같은 설치 기록의 부재 시각만 보관한다. 공유 저장이 불가능하면 프로세스 안에서 결과와 재시도 간격을 유지한다. 완료된 목록 실패는 설치 로그 경로가 있는 다음 비종료 프로젝트 wake에서 `runtime.bundle` 이벤트로 최대 한 번 남긴다. 훅의 빠른 조회는 이 파일을 읽지 않는다.
 

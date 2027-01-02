@@ -8,8 +8,7 @@ import unittest
 
 from memvane.journal import journal_reader
 from memvane.journal.tests.support import InstallCase, thaw
-from memvane.kernel.persistent_identity import (persistent_identity_equal, persistent_node_equal,
-                                                persistent_provider_equal)
+from memvane.kernel.persistent_identity import persistent_identity_equal, persistent_node_equal
 from tests.support.reboot import simulated_reboot
 
 
@@ -32,14 +31,6 @@ class RecordNodes(unittest.TestCase):
         self.assertTrue(persistent_node_equal([4, 8], [9, 8]))
         self.assertFalse(persistent_node_equal([4, 8], [9, 7]))
         self.assertFalse(persistent_node_equal([4, 8], [9, 8, 3]))
-        rows = [['/fixture', 4, 8, 3, 5, 6]]
-        self.assertTrue(persistent_provider_equal(rows, [['/fixture', 9, 8, 3, 5, 6]]))
-        for index in (0, 2, 3, 4, 5):
-            changed = list(rows[0])
-            changed[index] = None
-            with self.subTest(column=index):
-                self.assertFalse(persistent_provider_equal(rows, [changed]))
-        self.assertFalse(persistent_provider_equal(rows, []))
 
     def test_reader_records_compare_nodes_by_inode_only(self):
         base = {'project_node': [4, 8], 'state_node': [4, 9], 'db_node': [4, 10], 'scope': 's'}
