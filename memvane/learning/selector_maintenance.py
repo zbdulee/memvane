@@ -765,6 +765,7 @@ def _run(project, *, force=False, incomplete=None):
                              reason='host_inventory_' + outcome, inventoryHost=inventory_host,
                              decision=decision)
         from memvane.learning.default_enrollment import prepare
+        prior = observation.start(decision, prior, observed, published=running == highest)
         with observation.path_waits(decision, observed):
             result = prepare(project, Path(decision['journalPath']).parent, decision['installId'], lease_fd=lease)
             if result.get('status') == 'selected':

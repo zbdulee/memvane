@@ -193,8 +193,12 @@ class MissingPath(PathsFixture):
         self.run_requested()
         self.assertFalse(intent.exists())
         self.assertEqual(self.snapshot_targets(), self.original)
-        self.assertEqual(observation.verdict(self.decision), selector_paths.MODEL)
         self.assertEqual(self.request(200000), 0)
+        self.write(self.settings, {'name': 'fixture'})
+        row = ledger_read_json(self.install / maintenance.REQUEST_FILE)
+        self.assertEqual(self.request(max(row['retryAfterNs'], row['requestedNs']) // SECOND + 700), 1)
+        self.run_requested()
+        self.assertEqual(observation.verdict(self.decision), selector_paths.MODEL)
 
     def test_a_deferral_is_never_a_missing_path(self):
         from memvane.kernel.resource_deferred import ResourceDeferred
@@ -401,6 +405,50 @@ class MovedModel(PathsFixture):
         self.assertFalse((self.root / learning_profile.RENEWAL).exists())
         self.rebound(moved, '1.0.16')
         self.assertEqual(self.next_request(), 0)
+
+    def test_a_heal_put_off_after_the_rebind_stays_owed(self):
+        self.select()
+        self.assertEqual(self.request(1000, origin='global'), 1)
+        self.run_requested()
+        moved = self.move()
+        self.activate(moved)
+        self.assertEqual(self.request(5000), 1)
+        deferred = selector_heal.HealDeferred('learning_prepare_memory_pressure')
+        with mock.patch.object(selector_heal, 'heal', side_effect=deferred):
+            self.run_requested()
+        self.rebound(moved, '1.0.16')
+        self.assertNotEqual(self.ended()[-1][0], 'completed')
+        row = ledger_read_json(self.install / maintenance.REQUEST_FILE)
+        self.assertTrue(maintenance._pending_request(row, self.decision))
+        self.assertEqual(self.next_request(), 1)
+        self.run_requested()
+        self.assertEqual(self.ended()[-1], ('completed', None))
+        self.assertEqual(observation.verdict(self.decision), 'renewed')
+        self.assertEqual(self.next_request(), 0)
+
+    def test_a_same_version_rebind_without_a_recorded_settlement_stays_owed(self):
+        moved = self.move()
+        self.activate(moved)
+        with mock.patch('memvane.kernel.memvane_version.plugin_version', return_value='1.0.15'), \
+                mock.patch('memvane.journal.api.inspect_journal', return_value={
+                    'state': 'selected', 'installId': 'fixture', 'maxPluginVersion': '1.0.15'}):
+            self.assertEqual(self.request(1000), 1)
+            with mock.patch.object(selector_heal, 'heal', side_effect=selector_heal.HealDeferred('learning_prepare_busy')):
+                self.run_requested()
+            self.rebound(moved, '1.0.15')
+            self.assertEqual(self.next_request(), 1)
+            self.run_requested()
+            self.assertEqual(observation.verdict(self.decision), 'renewed')
+            self.assertEqual(self.next_request(), 0)
+
+    def test_settled_paths_read_the_settings_once(self):
+        from memvane.settings import api as settings
+        self.select()
+        self.assertEqual(self.request(1000, origin='global'), 1)
+        self.run_requested()
+        with mock.patch.object(settings, 'find_project_config', wraps=settings.find_project_config) as read:
+            self.assertEqual(observation.verdict(self.decision), 'renewed')
+        self.assertEqual(read.call_count, 1)
 
     def test_learning_off_restores_a_stopped_rebind(self):
         _moved, before = self.stopped_rebind(2)

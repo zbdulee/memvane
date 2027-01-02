@@ -156,9 +156,9 @@ def relocated(decision, argv=None):
     return model if identity is not None and identity == _attested_identity() else None
 
 
-def missing(decision):
+def missing(decision, argv=None):
     """The reason of the interpreter or model that is gone, or None."""
-    argv = _accepted(decision)
+    argv = _accepted(decision) if argv is None else argv
     if argv is None:
         interpreter, model = _runtime()
     else:
@@ -207,16 +207,14 @@ def restorable(decision):
 
 
 def due(decision):
-    """A settled default enrollment needs a run.
+    """A settled default enrollment needs a run: a path is gone, or its model moved with the runtime.
 
-    A path is gone, its model moved with the runtime, or a rebind stopped between
-    its writes (the live policy may already name the new directory).
+    The paths come first: with all of them in place a hook reads the settings once.
     """
-    from memvane.learning import selector_maintenance
-    if _default_identity(decision) is None or _learning_off(decision):
+    argv = _accepted(decision)
+    if missing(decision, argv) is None and relocated(decision, argv) is None:
         return False
-    return (missing(decision) is not None or relocated(decision) is not None
-            or selector_maintenance._stopped_renewal(decision))
+    return _default_identity(decision) is not None and not _learning_off(decision)
 
 
 def waiting(decision):
