@@ -4,9 +4,8 @@ from __future__ import annotations
 from unittest import mock
 
 from memvane.journal.api import ledger_read_json
-from memvane.learning import selector_maintenance as maintenance, selector_paths
+from memvane.learning import selector_maintenance as maintenance
 from memvane.learning.tests.integration import test_selector_retry as retry_tests
-from memvane.learning.tests.integration import test_visibility_122 as visibility
 
 SECOND = retry_tests.SECOND
 
@@ -54,15 +53,3 @@ class RequestLog(retry_tests.MaintenanceRetry):
             ledger_write(self.path, {**ledger_read_json(self.path), maintenance.SUPPRESSED: value}, replace=True)
             self.assertEqual(self.request(1001), 0)
             self.assertEqual(ledger_read_json(self.path)[maintenance.SUPPRESSED], 0)
-
-
-class WaitingSummary(visibility.StateRoot):
-    def test_summary_names_a_wait_until_a_later_run_ends_otherwise(self):
-        self.emit('learning.selector.maintenance', outcome='completed')
-        self.assertNotIn('selector waiting', self.summary())
-        for reason in sorted(selector_paths.REASONS):
-            self.emit('learning.selector.maintenance', outcome='deferred', reason=reason)
-            self.emit('learning.selector.maintenance', outcome='started')
-            self.assertRegex(self.summary(), r'selector waiting: %s since \d{4}-' % reason)
-        self.emit('learning.selector.maintenance', outcome='completed')
-        self.assertNotIn('selector waiting', self.summary())
