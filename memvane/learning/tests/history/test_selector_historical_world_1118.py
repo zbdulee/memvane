@@ -11,6 +11,7 @@ from unittest.mock import patch
 from memvane.learning.tests.integration.global_admission_fixture import GlobalWakeFixture, Interrupted
 from memvane.learning.context_learning.selector_heal import official_runtime
 from memvane.learning.tests.old_bundle_121 import SITECUSTOMIZE
+from tests.support.child_start import write_sitecustomize
 from tests.support.released_writer import ROOT, ReleasedWriter
 
 
@@ -710,9 +711,8 @@ class HistoricalApproval(GlobalWakeFixture):
         self.assertEqual(completed['action'], action)
         env = completed['env']
         stub_root = env.pop('stub')
-        # The released writer left its own copy, which patches that release's module names. Python reports a
-        # failing start-up file on stderr only, so the replay and its hook children would run without it.
-        (Path(stub_root) / 'sitecustomize.py').write_text(SITECUSTOMIZE, encoding='utf8')
+        # The released writer left its own copy, which patches that release's module names.
+        write_sitecustomize(stub_root, SITECUSTOMIZE)
         env['PYTHONPATH'] = stub_root + os.pathsep + str(ROOT) if stub else str(ROOT)
         env['GSEL_RELEASED_TREE'] = str(writer.tree)
         subprocess.run([sys.executable, '-B', '-s', '-c', current, str(metadata)], cwd=ROOT, env=env, check=True)

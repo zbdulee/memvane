@@ -4,7 +4,9 @@ setup, wake dispatch와 process 진입을 연결한다. 자식 프로세스는 e
 
 capture supervisor는 45초 제한 뒤 TERM을 보내고 최대 5초 뒤에도 살아
 있으면 kill한 후 회수한다. worker의 정상 처리 상태는 worker 이벤트를
-사용하며 supervisor가 `lost`로 중복 기록하지 않는다.
+사용하며 supervisor가 `lost`로 중복 기록하지 않는다. 연결 worktree 세션의
+pool이 main head와 다르면 worker가 main view를 한 번 더 검색한다. 검색은 시작
+30초 안에 끝나고 남은 15초(`STORE_RESERVE_SECONDS`)는 저장에 쓴다.
 
 구현: `runtime_dispatch.py`, `setup_entry.py`, `setup_activation.py`, `wake_entry.py`.
 

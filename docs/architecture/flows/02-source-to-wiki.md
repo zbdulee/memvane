@@ -68,7 +68,7 @@ flowchart TD
 
 ### 현재 구현
 
-- [`wiki_compile_enqueue.enqueue_changed_sources`](../../../memvane/wiki/intake/wiki_compile_enqueue.py)의 docstring과 진입 가드: sync 경로입니다. docstring에 따르면 LLM을 호출하지 않고 메타데이터만 append합니다. `compile_gate`·`_safe_queue_path`·후보 산출 단계 중 하나에서 걸리면 사유만 반환합니다.
+- [`wiki_compile_enqueue.enqueue_changed_sources`](../../../memvane/wiki/intake/wiki_compile_enqueue.py)의 docstring과 진입 가드: sync 경로입니다. docstring에 따르면 LLM을 호출하지 않고 메타데이터만 append합니다. `compile_gate`·`_safe_queue_path`에서 걸리거나 후보가 없으면 사유만 반환합니다. 제외 정책을 읽지 못하면 `compile_candidates`가 `SkipPolicyUnavailable`을 던지고, 호출부는 기준선을 전진시키지 않아 다음 회차가 같은 변경을 다시 봅니다.
 - [`wiki_compile_enqueue.enqueue_changed_sources`](../../../memvane/wiki/intake/wiki_compile_enqueue.py)의 revision hash 구간: 수동 sync는 이번 wake 대상 행에 대해서만 revision hash를 계산합니다. 덕분에 enqueue 후 snapshot을 기록하기 전에 실패했다가 재시도하더라도 같은 revision의 행을 알아봅니다. hash가 없는 행은 같은 revision으로 보고 중복 제거하지 않습니다. 같은 작업 키의 새 관측이 들어오면 아직 claim하지 않은 기존 행과 병합해 교체합니다.
 - [`wiki_compile_enqueue.enqueue_changed_sources`](../../../memvane/wiki/intake/wiki_compile_enqueue.py)의 wake 요청: 기록된 행이나 대기 중인 wake가 있으면 `wiki_selected_laya.request_compile`을 호출합니다.
 - [`memvane/wiki/intake/wiki_compile_enqueue.py`](../../../memvane/wiki/intake/wiki_compile_enqueue.py)의 `enqueue_payload`: 편집 이벤트 경로입니다. 이벤트 종류, `postToolUse` 설정, compile gate, queue 경로를 차례로 검사합니다. hook은 `pending_only=True`로 호출하며, `wiki_freshness.record_pending_refresh`가 `edit-inbox.jsonl`에 이벤트를 한 줄 append합니다. source queue에는 쓰지 않습니다. 이어서 `host_response._record_edit_compile`이 이벤트를 기록했거나 기록에 실패했을 때 `laya-compile` wake를 요청합니다.

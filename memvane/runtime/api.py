@@ -160,7 +160,7 @@ def lease(root=None):
 # Resource coordination and calibration.
 
 def coordinator(root=None, *, clock=None, wall=None):
-    """``clock``/``wall`` None mean the implementation defaults ``time.monotonic``/``time.time``."""
+    """``clock``/``wall`` None mean the implementation defaults: the clock every process shares, and ``time.time``."""
     from memvane.runtime.resource_coordination import Coordinator as implementation
     args = (root,) if root is not None else ()
     given = {key: value for key, value, default in (

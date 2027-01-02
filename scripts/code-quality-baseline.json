@@ -192,7 +192,6 @@
   "memvane/recall/verified_rows.py:_select_verified_cards": [13],
   "memvane/registry/log_targets.py:_open_dir": [11],
   "memvane/registry/log_targets.py:register": [22],
-  "memvane/registry/log_targets.py:resolve": [11],
   "memvane/registry/memvane_registry.py:_backfill": [13],
   "memvane/registry/memvane_registry.py:_check_main": [18],
   "memvane/registry/memvane_registry.py:_connect": [14],

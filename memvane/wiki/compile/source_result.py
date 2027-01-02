@@ -89,7 +89,7 @@ def _source_excluded(root, current, revision):
     from memvane.settings.api import SkipPaths, excluded_source
 
     try:
-        policy = SkipPaths.policy(root, current[0]['recallSettings']['skipPaths'])
+        policy = SkipPaths.policy(root, current[0]['recallSettings']['skipPaths'], required=True)
         return bool(excluded_source(revision['path'], policy))
     except (KeyError, OSError, TypeError, ValueError):
         return False

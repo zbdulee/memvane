@@ -8,9 +8,10 @@ from __future__ import annotations as _annotations
 
 # Project configuration.
 
-def find_project_config(cwd):
+def find_project_config(cwd, *, install_id=None):
+    """``install_id``: the install of an already proved route; the read then opens no store."""
     from memvane.settings.config import find_project_config as implementation
-    return implementation(cwd)
+    return implementation(cwd, install_id=install_id)
 
 
 def load_project_config(cwd):
@@ -171,9 +172,9 @@ class SkipPaths:
         return pattern_list(value, strict=strict)
 
     @staticmethod
-    def policy(root, rules, *, inherited=(), deadline=None, physical=False):
+    def policy(root, rules, *, inherited=(), deadline=None, physical=False, required=False):
         from memvane.settings.source_exclusion import source_policy
-        return source_policy(root, rules, inherited=inherited, deadline=deadline, physical=physical)
+        return source_policy(root, rules, inherited=inherited, deadline=deadline, physical=physical, required=required)
 
     @staticmethod
     def physical_path(root, path):

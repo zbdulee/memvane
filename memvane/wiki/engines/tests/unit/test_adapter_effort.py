@@ -291,26 +291,32 @@ class AdapterEffortTests(unittest.TestCase):
 
 
 class ProviderRecovery(FixtureCase):
-    def test_hermes_fallback_reason_uses_the_existing_extractor_stderr_event(self):
+    def test_extractor_stderr_event_needs_a_failed_exit_or_a_fallback_reason(self):
         from memvane.wiki.engines import execution
 
         builtin = execution._builtin_adapter_argv('hermes')
         payload = {'engine': 'hermes'}
         marker = 'hermes_profile_model_fallback: '
         cases = (
-            (builtin, marker + 'hermes_profile_config_missing\n', 'hermes_profile_config_missing'),
-            (builtin, marker + 'hermes_profile_route_unsupported\n', 'hermes_profile_route_unsupported'),
-            (builtin, marker + 'untrusted field\n', None),
-            (['custom'], marker + 'hermes_profile_config_missing\n', None),
+            (builtin, 0, marker + 'hermes_profile_config_missing\n', 'hermes_profile_config_missing', 1),
+            (builtin, 0, marker + 'hermes_profile_route_unsupported\n', 'hermes_profile_route_unsupported', 1),
+            (builtin, 0, marker + 'untrusted field\n', None, 0),
+            (['custom'], 0, marker + 'hermes_profile_config_missing\n', None, 0),
+            (builtin, 2, marker + 'untrusted field\n', None, 1),
+            (['custom'], 2, marker + 'hermes_profile_config_missing\n', None, 1),
+            (['custom'], 2, '', None, 0),
         )
-        for argv, stderr, diagnostic in cases:
-            with self.subTest(diagnostic=diagnostic), \
+        for argv, rc, stderr, diagnostic, events in cases:
+            with self.subTest(argv=argv, rc=rc, stderr=stderr), \
                     patch('memvane.runtime.api.provider_run', return_value=SimpleNamespace(
-                        returncode=0, stdout='{"candidates": []}', stderr=stderr)), \
+                        returncode=rc, stdout='{"candidates": []}', stderr=stderr)), \
                     patch('memvane.diagnostics.api.emit') as log:
                 _, reason, code = execution.run_extractor(argv, payload, 1, self.home)
-            self.assertEqual((reason, code, log.call_count), (None, 0, 1))
+            self.assertEqual((reason, code, log.call_count), ('extractor_failed' if rc else None, rc, events))
+            if not events:
+                continue
             self.assertEqual(log.call_args.args, ('compile.extractor',))
+            self.assertEqual(log.call_args.kwargs['rc'], rc)
             self.assertEqual(log.call_args.kwargs['reason'], diagnostic)
             self.assertNotIn(stderr.strip(), str(log.call_args))
 

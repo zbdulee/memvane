@@ -6,6 +6,9 @@ appended as one JSON line to ``MEMVANE_E2E_HOOK_LOG``. A connect to a path insid
 logged, so a hook that opened the wiki pipeline ledger is seen even where the
 hook swallows the error. A wake answers ``queued`` as the durable wake queue
 would; under ``QMD_SETUP_GUARD_FIXTURE=1`` the real call records nothing.
+
+A probe that cannot patch the child ends it: ``site`` would otherwise report the
+error on stderr and run the hook unobserved.
 """
 import json
 import os
@@ -13,37 +16,41 @@ from pathlib import Path
 import sqlite3
 import sys
 
-_LOG = os.environ['MEMVANE_E2E_HOOK_LOG']
-_LEDGER_DIR = os.environ['MEMVANE_E2E_LEDGER_DIR']
-_ROOT = str(Path(__file__).resolve().parents[3])
+
+def _install():
+    log = os.environ['MEMVANE_E2E_HOOK_LOG']
+    ledger_dir = os.environ['MEMVANE_E2E_LEDGER_DIR']
+    root = str(Path(__file__).resolve().parents[3])
+
+    def record(row):
+        with open(log, 'a', encoding='utf-8') as handle:
+            handle.write(json.dumps({**row, 'argv': sys.argv[1:3]}) + '\n')
+
+    connect = sqlite3.connect
+
+    def guarded_connect(database, *args, **kwargs):
+        name = os.fsdecode(database) if isinstance(database, (str, bytes, os.PathLike)) else str(database)
+        record({'sqlite': name})
+        if ledger_dir in name:
+            raise sqlite3.OperationalError('hook_opened_the_wiki_pipeline_ledger')
+        return connect(database, *args, **kwargs)
+
+    sqlite3.connect = guarded_connect
+
+    if root not in sys.path:
+        sys.path.append(root)
+    from memvane.runtime import api as runtime_api
+
+    def request(kind, target='', **_kwargs):
+        record({'wake': kind, 'target': target})
+        return {'status': 'queued'}
+
+    runtime_api.request = request
 
 
-def _record(row):
-    with open(_LOG, 'a', encoding='utf-8') as handle:
-        handle.write(json.dumps({**row, 'argv': sys.argv[1:3]}) + '\n')
-
-
-_connect = sqlite3.connect
-
-
-def _guarded_connect(database, *args, **kwargs):
-    name = os.fsdecode(database) if isinstance(database, (str, bytes, os.PathLike)) else str(database)
-    _record({'sqlite': name})
-    if _LEDGER_DIR in name:
-        raise sqlite3.OperationalError('hook_opened_the_wiki_pipeline_ledger')
-    return _connect(database, *args, **kwargs)
-
-
-sqlite3.connect = _guarded_connect
-
-if _ROOT not in sys.path:
-    sys.path.append(_ROOT)
-from memvane.runtime import api as _runtime_api  # noqa: E402
-
-
-def _request(kind, target='', **kwargs):
-    _record({'wake': kind, 'target': target})
-    return {'status': 'queued'}
-
-
-_runtime_api.request = _request
+try:
+    _install()
+except Exception:
+    import traceback
+    traceback.print_exc()
+    raise SystemExit('hook probe failed') from None

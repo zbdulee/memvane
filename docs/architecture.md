@@ -223,7 +223,9 @@ hooks/run-hook update-queued <engine>
   -> entry/run.py hook-classify
   -> entry/run.py hook-serve (memvane/host/host_response.py main)
        -> record a laya-sync wake (runtime_work) and a session_start compile grant
-       -> return one "update queued" notice
+       -> return one "update queued" notice, then any health notices
+       -> Claude and Codex, while edits here become learning cases: one last line
+          asking for the host's edit tools (not on `resume`)
 ```
 
 The hook records only a durable wake. The owner worker
@@ -836,10 +838,15 @@ Reading (`skills/logs/scripts/logs.py`):
   file, `flock` on the file itself; at most 64 targets). It stores no event
   content. Each request reports its own outcome.
 - `--all` reads every registered target, re-verifying each against its current
-  route (`stale_route` when the install ID changed), and merges lines in UTC
+  route, and merges lines in UTC
   order under one 16 MiB read budget split equally between readable targets.
   A target that cannot be read is listed with its fixed reason (`missing`,
   `not_onboarded`, `stale_route`, registry refusals), never shown as empty.
+  When the registry row names an earlier install, the current route's log is
+  read and the target carries `registration: outdated` and
+  `registered_install_id`; only `--register` refreshes the row. `stale_route` is
+  a route without a usable state root, or one whose install another registry
+  row names or another target already stands for.
 
 | Boundary | Available detail |
 |---|---|
@@ -854,7 +861,7 @@ Reading (`skills/logs/scripts/logs.py`):
 |---|---|---|
 | `recall`, `gate`, `posttool`, `update`, `update-queued`, `index`, `compile`, `file-change-event` | selected-route hook actions (`memvane/host/host_response.py`) | `ok` / `refused` (`recall`: `served` / `empty` / `refused`); `reason` is a fixed refusal code or a final code such as `sync_requested` |
 | `recall.edit` | posttool edit recall tail (`memvane/host/edit_recall.py`) | `served` / `empty` / `budget_exceeded` / `refused`; `request_id`, injected `cards` and `selected` (`{path, sha}` card ids), `selection` (`selector` / `default_rank` / `none`), `pool`, `repeated`, `selfCited`, selector measurement (`selectorPairs`, `selectorBatches`, `selectorBatchMs`, `selectorDevice`, ...), lexical shadow signals (`lexicalQueries`, `lexicalHits`, `lexicalTopScore`), `editTarget` (`main` / `linked`); never the edited path or text |
-| `learning.capture` | context learning capture | capture status (`stored` / `duplicate` / ...) |
+| `learning.capture` | context learning capture | capture status (`stored` / `duplicate` / ...); `viewDiverged: true` when a linked worktree session's pool differed from the main head, with the case's `request_id` and `selection` when the main-view search was stored, else the `reason` |
 | `learning.capture.shared` | shared queue enqueue seam (`memvane/learning/context_learning/seam.py`) | emitted when shared `enqueue` returns other than `queued` or `duplicate` (e.g. `queue_full`); `outcome`, `reason`, `stage` |
 | `learning.cycle` | learning worker and staged training (`memvane/learning/context_learning/project_worker.py`, `automatic_staging.py`) | `trained` (`cycle`, `trainCases`); `deferred_resource` (inner `reason`, `deferredBy`, `availableMib`, `requiredMib`, `loadPerCpu`, `loadLimit`, `latchPaused`); `failed` (`cycle`, `reason` such as `trainer_failed:<code>`); `blocked` (`cycle`, `reason`, `failures`) from each pass that meets a job no retry will reopen. A `deferred_resource` row whose `deferredBy` is `worker_admission` is a pass the worker's own resource check or scope inventory put off before the teacher and the cycle. A trainer child's failure adds `errorSite`: the `file.py:line function` frames where it rose (at most eight, no message, value or directory). A refused control request is `learning_control_invalid:root`, `:keys` or `:stop_fd` |
 | `learning.teacher` | default teacher worker (`memvane/learning/context_learning/default_teacher.py`) | `gold` (`single_pass` or `parked_answer`), `parked` (`resource_deferred` with usage), `pending_review`, `pre_send_rejected`, `provider_refused`, `pass` (waits and queued counts) |
@@ -862,14 +869,14 @@ Reading (`skills/logs/scripts/logs.py`):
 | `learning.promotion` | candidate promotion and carry (`memvane/learning/context_learning/prequential.py`, `candidate_close.py`) | `waiting`, `evaluated`, `applied`, `rejected`, `carried` (`cycle`, `carriedFrom`), `superseded` (`closed`), `activation_pending` (a written pointer's activation failed five times in a row; `reason`), `rolled_back` (the owner restored the previous model; `cycle`, `previousCycle`), `rollback_pending` (a worker pass could not finish an interrupted restore; `reason`) |
 | `learning.migration` | first default-namespace worker pass (`prompt_retirement.py`, `edit_git_migration.py`) | `prompt_cases_deleted` / migration outcome; `count`, `privateSamples` |
 | `learning.rotation` | default-teacher worker pass (`memvane/learning/context_learning/case_rotation.py`) | `deleted` / `nothing_closed` (over the limit, every row still protected; written once per change of the counts the plan depends on) / `deferred` (`reason`); `count` (closed cases deleted), `caseRows` (rows left), `protected`, `limit` |
-| `learning.selector.request`, `learning.selector.maintenance` | selector maintenance request and run (`memvane/learning/selector_maintenance.py`) | request `spawned` / `skipped` / `deferred` / `failed` / `completed` (`failures`, `retryAfterNs`); run `started` / `completed` / `deferred` / `failed` with a fixed `reason` and `stage`. A held prepare lease is `deferred` with `reason: learning_prepare_busy` and `busyRetries`; a run that stopped at an unsettled step is `deferred` with `reason: maintenance_incomplete` and `incomplete` (that step's fixed reason) |
+| `learning.selector.request`, `learning.selector.maintenance` | selector maintenance request and run (`memvane/learning/selector_maintenance.py`) | request `spawned` / `skipped` / `deferred` / `failed` / `completed` (`failures`, `retryAfterNs`); run `started` / `completed` / `deferred` / `failed` with a fixed `reason` and `stage`. A held prepare lease is `deferred` with `reason: learning_prepare_busy` and `busyRetries`; a run that stopped at an unsettled step is `deferred` with `reason: maintenance_incomplete` and `incomplete` (that step's fixed reason). A run that found the interpreter or model directory of the accepted selector gone is `deferred` with `selector_python_missing` or `selector_model_missing`. A wait logs its first `skipped` request only; the next row of another state carries the number of the others in `suppressed` |
 | `wiki` | compile, verify, dedup, pending publish, lifecycle, source retirement | `created` / `updated` / `deleted` / `retired`; `reason` (`compile`, `pending_publish`, `verify_retire`, `dedup`, `lifecycle:<code>`, `source_deleted`), `path`, `title` |
-| `wake.sync`, `wake.compile` | off-hook dispatcher (`memvane/app/runtime_dispatch.py`) | dispatcher outcome, `generation`, `previousGeneration`; a failed wake whose child process group was not proven gone carries `cleanup: owned_group_unconfirmed` |
+| `wake.sync`, `wake.compile` | off-hook dispatcher (`memvane/app/runtime_dispatch.py`) | dispatcher outcome, `generation`, `previousGeneration`; a failed wake whose child process group was not proven gone carries `cleanup: owned_group_unconfirmed`; `wake.sync` of a pass that ran carries `waitMs` and `waitReason` (`dispatcher_idle`, `owner_busy`, `resource_admission`, `retry_backoff`) |
 | `index.publish` | off-hook dispatcher | `generation`, `previousGeneration`, `epoch` |
 | `vector.cache` | sync owner's arena upkeep (`memvane/sync/vector_cache.py`) | `rebuild` / `compact` / `repair` / `catchup` / `append` / `skipped` / `failed`; `rows`, `sets`, `remaining`, `deadRows`, `bytes`, `ms` (the arena's own work) |
 | `resident.adopt`, `resident.drain`, `resident.forced_exit` | `memvane/resident/resident_service.py` | `adopted`; drain `started` (`reason`: `bundle_changed`, `bundle_uninstalled`, `service_root_changed`) / `stopped`; `exited` (`cold_load_hung`) |
 | `wiki.card` | `memvane/wiki/compile/wiki_compile.py`, `memvane/wiki/compile/wiki_compile_worker.py`, `memvane/wiki/dedup/wiki_dedup_resolve.py` | `over_budget` (held back for the split; `reason`, `path`, `title`, `size`, `budget`, `method`); `over_budget_written` (written after the split attempt; `reason`, `overflow`, same fields); `unmeasured` (no selector tokenizer, written); `measure_failed` (every selector runtime failed, written; `runtimes`); `split` / `split_unavailable` (source `path`, `reason`, `requested`, `parts`, `written`); `merge_kept_separate` (keeper `path`, `kept`, `size`, `budget`, `method`) |
-| `compile.extractor`, `compile.verify_pass` | `memvane/wiki/engines/execution.py` (`run_extractor`), `memvane/wiki/compile/wiki_compile_worker.py` (verify pass) | Extractor stderr as `{sha256, chars}`. For built-in Hermes generation, `reason` can be `hermes_profile_config_missing`, `hermes_profile_config_unreadable`, `hermes_profile_config_invalid`, `hermes_profile_model_missing`, or `hermes_profile_route_unsupported`. Other extractor stderr events carry `reason: null`. Verify-pass events record the exception class and frame. |
+| `compile.extractor`, `compile.verify_pass` | `memvane/wiki/engines/execution.py` (`run_extractor`), `memvane/wiki/compile/wiki_compile_worker.py` (verify pass) | Extractor stderr as `{sha256, chars}`, written only for a non-zero exit code or a Hermes fallback `reason`. For built-in Hermes generation, `reason` can be `hermes_profile_config_missing`, `hermes_profile_config_unreadable`, `hermes_profile_config_invalid`, `hermes_profile_model_missing`, or `hermes_profile_route_unsupported`. Other extractor stderr events carry `reason: null`. Verify-pass events record the exception class and frame. |
 
 A `recall` event's `reason` is the final outcome (`selected`,
 `no_results_after_filter`, `no_candidates`, or a refusal code) and `notes` lists

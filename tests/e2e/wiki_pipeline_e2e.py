@@ -363,15 +363,19 @@ class WikiPipelineE2E(FixtureCase):
                         '--cwd', str(self.root), '--json', '--flush-all'], ''),
             'hook': (['bash', str(bundle / 'hooks/run-hook'), 'compile', 'claude'], payload),
         }
-        codes = {}
+        codes, details = {}, {}
         for name, (argv, stdin) in runs.items():
             child = subprocess.run(argv, input=stdin, text=True, capture_output=True, timeout=120,
                                    env=env, cwd=str(self.root))
-            codes[name] = child.returncode
+            codes[name], details[name] = child.returncode, (child.stdout, child.stderr)
             after = snapshot()
             changed = sorted(k for k in set(before) | set(after) if before.get(k) != after.get(k))
             self.assertEqual(changed, [], '%s wrote: %s %s' % (name, child.stdout, child.stderr))
-        self.assertNotEqual(codes['skill'], 0, codes)
+        # The release reads this project as not onboarded: the skill and the worker refuse it, extract and
+        # the hook end quietly.
+        self.assertEqual(codes, {'skill': 1, 'extract': 0, 'worker': 1, 'hook': 0}, details)
+        self.assertIn('온보딩되지 않았습니다', details['skill'][1])
+        self.assertIn('selected_compile_route_unavailable', details['worker'][1])
         self.assertEqual(self.calls('extract') + self.calls('verify'), 0)
 
     def release_state(self):

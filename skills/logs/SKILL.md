@@ -83,6 +83,7 @@ When the default teacher has run, the summary adds its lines:
 - `learning rotation`: closed cases deleted to keep the case table at 1,800 rows (`deleted`) and the number of passes that deleted any. `nothing_closed` counts plans that found the table over its limit with every row still protected, `deferred` plans that could not run.
 - `edit recall targets`: where the edited files of the funnel's rows lie — `main` (the main checkout), `linked` (a linked git worktree of the same repository, taken as the main project's edit), `linked_unproved`, `mixed` and `outside` (never a case).
 - `selector maintenance`: maintenance runs by result (`completed`, `deferred` and `failed` by reason). `learning_prepare_busy` means another install held the per-user prepare lease; the run comes back about a minute later and `busyRetriesMax` is the longest such run of retries. `incomplete(...)` names the step a `maintenance_incomplete` run stopped at (`prepare_status`, `heal_status`, `warm_status`, `publish_owner_busy`, `install_changed`, `teacher_enable_pending`, `selector_state_missing`, `renewal_refused`, `version_invalid`).
+- `selector waiting`: the last maintenance run found a file of the accepted selector gone (`selector_python_missing`, `selector_model_missing`) and none is requested until it is back. It is read from all retained rows, whatever the window. Recall serves the default rank meanwhile. Tell the user to put the path back, or to use the setup skill when it moved.
 
 Event rows never hold the edit text, card bodies, source paths or the user's global instructions.
 
@@ -114,6 +115,8 @@ and the `failure` codes.
 
 A `wake.sync` line whose pass left linked worktree views without a current generation carries `linked`: `waiting` (the view or its vectors are still pending), `held` (refused until that checkout changes) and `reasons` (count per reason code). The pass itself is `indexed`/`unchanged` when the main view published; linked views alone never make it `failed`. The same pass's `sync.profile` line carries `main` (the main view's own outcome), `passState`, `linked` with `pending` (what happens to the waiting views) and `linkedViews` (hashed view ids with their states), and the sync owner fields (`ownerCalls`, `ownerBusy`, `ownerContended`, `ownerWaitMs`, `ownerHoldMs`, `ownerHoldMaxMs`, …).
 
+A `wake.sync` line carries `waitMs` and `waitReason`, printed as `waited=<ms>ms:<reason>`: how long the wake waited before this pass and what took most of that time. `dispatcher_idle` (it was due and no worker took it; host plugin listings run by the background processes are in here too), `owner_busy` (the worker was running other wakes, or the last attempt met a held owner or learning gate), `resource_admission` (the last attempt was refused by the resource admission and backed off) and `retry_backoff` (any other failed or unfinished attempt backed off; a missing project folder is not counted). The wait starts when the wake became due, or at the last failed attempt. An edit made during a backoff or during the project's own pass keeps no time of its own, so compare with the hook rows (`reason` `sync_requested`). Lines of older versions have neither field.
+
 A `wake.sync` line that settled compile intents carries `provenance`:
 `consumed` (verified cards whose compile evidence the sync recorded in the
 index), `superseded` (an older intent for the same card path replaced by a
@@ -144,7 +147,7 @@ Recorded only while the project's settings have `diagnostics.enabled: true` (def
 
 Without `--details`, output (text and `--json`) shows only a header's `diagnostic=<id>` and fixed metadata; raw parts and old `prompt.text` stay hidden. With `--details`, raw text is printed terminal-escaped.
 
-`--all` merges every target in the owner-private registry (`$XDG_CONFIG_HOME/memvane/log-targets.json`, `~/.config` when unset) under one fair 16 MiB budget split between readable targets. Targets that cannot be read appear with a reason (`missing`, `not_onboarded`, `stale_route`, `registry_*`); report them rather than treating them as quiet.
+`--all` merges every target in the owner-private registry (`$XDG_CONFIG_HOME/memvane/log-targets.json`, `~/.config` when unset) under one fair 16 MiB budget split between readable targets. Targets that cannot be read appear with a reason (`missing`, `not_onboarded`, `stale_route`, `registry_*`); report them rather than treating them as quiet. `registration=outdated` means the registry names an earlier install: the current install's log was read, and registering the project again (only when the user asks) refreshes the row.
 
 ## Safety
 

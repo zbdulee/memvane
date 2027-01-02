@@ -50,19 +50,6 @@ def _query_only_uri(path, *, sealed=False):
     return Path(path).as_uri() + '?mode=' + ('rw' if apple and not sealed else 'ro')
 
 
-def _qmd_title(body, path):
-    match = re.search(r'^##?\s+(.+)$', body, re.MULTILINE)
-    if match:
-        title = match.group(1).strip()
-        if title in ('📝 Notes', 'Notes'):
-            next_title = re.search(r'^##\s+(.+)$', body, re.MULTILINE)
-            if next_title:
-                return next_title.group(1).strip()
-        return title
-    name = path.rsplit('/', 1)[-1]
-    return name.rsplit('.', 1)[0] or name
-
-
 # Expanded from QMD's four JavaScript ``\p{Script=...}`` properties under the
 # selected Node 24.21.0 / Unicode 17.0 runtime. Unicode blocks include gaps
 # and omit supplementary Script members, so broad block ranges are incorrect.

@@ -43,6 +43,7 @@ from memvane.learning.context_learning.store import canonical
 from memvane.learning.tests.fake_teacher_cli_121 import edit_sample, install as install_fake
 from memvane.learning.tests.renewal_fixture import RenewalFixture
 from tests.support.case import FixtureCase, require_fixture_env, wait_until
+from tests.support.child_start import write_sitecustomize
 from tests.support.install_builder import ROOT, build_install
 from tests.support.project import make_project
 
@@ -409,7 +410,7 @@ class EnabledInstall(RenewalFixture):
             stub = self.tmp / 'stub'
             if not stub.is_dir():
                 stub.mkdir(mode=0o700)
-                (stub / 'sitecustomize.py').write_text(SITECUSTOMIZE, encoding='utf8')
+                write_sitecustomize(stub, SITECUSTOMIZE)
             env.update(PYTHONPATH='%s:%s' % (stub, bundle), MV121_CHILD=json.dumps({
                 'home': str(self.home), 'running': str(self.running), 'codex': self.codex,
                 'claude': self.claude, 'resource_ready': resource_ready,

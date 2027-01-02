@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[4]
 WORKER_103 = '8d6fdd22432d22c3256015da501ff6ef063a899f8c10e198831f1db99509a43c'
 sys.path.insert(0, str(ROOT))
 from tests.support.case import FixtureCase
+from tests.support.child_start import write_sitecustomize
 from tests.support.install_builder import build_install
 from tests.support.project import make_project
 
@@ -85,7 +86,7 @@ class ReattestHook(FixtureCase):
         self.assertEqual(hashlib.sha256(provider.read_bytes()).hexdigest(),
                          '87cdbd2b1144c816eaf2ddd71bac3f68c6876c8f1548f29368da05882732e8ee')
         patch_dir = Path(tempfile.mkdtemp(prefix='mvr-', dir=self.home))
-        (patch_dir / 'sitecustomize.py').write_text(PATCH)
+        write_sitecustomize(patch_dir, PATCH)
         # Apply the identical private fixture seam to setup and the owner pass.
         namespace = {}
         exec(compile(PATCH, str(patch_dir/'sitecustomize.py'), 'exec'), namespace)

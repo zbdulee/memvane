@@ -29,6 +29,8 @@ import subprocess
 import sys
 import time
 
+from memvane.kernel.bundle_paths import claude_install_root
+
 _PLUGIN_ROOT = Path(__file__).resolve().parents[2]
 HOST_FILES = tuple(sorted({str(path.relative_to(_PLUGIN_ROOT)) for pattern in
                            ('memvane/**/*.py', 'memvane/**/*.mjs', 'entry/*.py',
@@ -61,7 +63,13 @@ def _owner_json(path: Path, reason: str):
             or not stat.S_ISREG(info.st_mode)
             or info.st_uid != os.getuid() or info.st_nlink != 1):
         raise ValueError(reason)
-    return json.loads(path.read_text())
+    try:
+        found = _read_regular(path, include_dev=True)
+    except ValueError as exc:
+        raise ValueError(reason) from exc
+    if found is None or found[0] != _identity(info, include_dev=True):
+        raise ValueError(reason)
+    return json.loads(found[1])
 
 
 def _same_host_files(left: Path, right: Path) -> bool:
@@ -92,10 +100,25 @@ def _known_loader(plugins: Path):
     return load
 
 
+def _claude_install(plugins: Path, marketplace: str, item: dict) -> Path:
+    try:
+        return claude_install_root(item['installPath'], plugins, marketplace, item['version'])
+    except (KeyError, ValueError) as exc:
+        raise ValueError('history_claude_inventory_unsafe') from exc
+
+
+def _same_install(plugins: Path, marketplace: str, left: dict, right: dict) -> bool:
+    """Whether two rows name one install: a listing can predate a record another profile rewrote."""
+    if left.get('installPath') == right.get('installPath'):
+        return True
+    try:
+        return _claude_install(plugins, marketplace, left) == _claude_install(plugins, marketplace, right)
+    except ValueError:
+        return False
+
+
 def _claude_load_root(plugins: Path, marketplace: str, item: dict, known) -> Path:
-    install = Path(item['installPath'])
-    if not install.is_absolute() or plugins / 'cache' not in install.parents:
-        raise ValueError('history_claude_inventory_unsafe')
+    install = _claude_install(plugins, marketplace, item)
     source = known()[marketplace]['source']
     if not isinstance(source, dict):
         raise ValueError('history_claude_marketplace_invalid')
@@ -314,25 +337,27 @@ def _claude_check_row(row: dict) -> None:
         raise ValueError('history_project_claude_invalid')
 
 
-def _claude_foreign_recorded(inventory: dict, other: dict) -> None:
-    items = inventory.get(other.get('id', other.get('pluginId')))
+def _claude_foreign_recorded(plugins: Path, inventory: dict, other: dict) -> None:
+    ident = other.get('id', other.get('pluginId'))
+    items, marketplace = inventory.get(ident), ident.split('@', 1)[1]
     if not isinstance(items, list) or not any(
             isinstance(item, dict) and item.get('scope') == other.get('scope')
-            and item.get('installPath') == other.get('installPath')
+            and _same_install(plugins, marketplace, item, other)
             and isinstance(item.get('projectPath'), str)
             and _same_directory(item['projectPath'], other['projectPath'], strict=False)
             for item in items):
         raise ValueError('history_project_claude_record_changed')
 
 
-def _claude_record(inventory: dict, row: dict, project: Path) -> dict:
-    records = inventory.get(row.get('id', row.get('pluginId')))
+def _claude_record(plugins: Path, inventory: dict, row: dict, project: Path) -> dict:
+    ident = row.get('id', row.get('pluginId'))
+    records, marketplace = inventory.get(ident), ident.split('@', 1)[1]
     if not isinstance(records, list):
         raise ValueError('history_project_claude_record_missing')
     matches = []
     for item in records:
         if (not isinstance(item, dict) or item.get('version') != row.get('version')
-                or item.get('installPath') != row.get('installPath')
+                or not _same_install(plugins, marketplace, item, row)
                 or any(key in row and item.get(key) != row[key]
                        for key in ('scope', 'projectPath'))):
             continue
@@ -363,12 +388,12 @@ def claude_selected(value, account: Path, project: Path, *, single: bool) -> lis
     plugins = account / '.claude/plugins'
     inventory = _claude_inventory(plugins)['plugins']
     for other in foreign:
-        _claude_foreign_recorded(inventory, other)
+        _claude_foreign_recorded(plugins, inventory, other)
     known = _known_loader(plugins)
     selected = []
     for row in enabled:
         marketplace = row.get('id', row.get('pluginId')).split('@', 1)[1]
-        record = _claude_record(inventory, row, project)
+        record = _claude_record(plugins, inventory, row, project)
         root = _claude_load_root(plugins, marketplace, record, known)
         selected.append((root, marketplace, record, known()[marketplace]))
     return selected

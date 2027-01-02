@@ -1,9 +1,11 @@
 """Selected-install renewal settlement and evidence per version and host stamp."""
+from contextlib import contextmanager
 import os
 from pathlib import Path
 
 from memvane.journal.api import ledger_read_json, ledger_write
 from memvane.kernel import memvane_version
+from memvane.learning import selector_paths
 
 NAME = 'selector-renewal-observation.json'
 EXECUTION_CHANGED = 'renewal_execution_changed'
@@ -12,7 +14,11 @@ PUBLISH_PENDING = 'renewal_publish_pending'
 REAPPROVAL_PENDING = 'renewal_reapproval_publish_pending'
 PENDING = {PUBLISH_PENDING: 'renewed', REAPPROVAL_PENDING: REAPPROVAL}
 RUNTIME_READY = 'runtime_ready'
-REOPENED = frozenset(('changed', RUNTIME_READY))
+# A missing path came back, a settled enrollment lost one or got its model at another path,
+# or learning was turned off over a stopped renewal. ``start`` records it before the run
+# changes anything, so a run that stops or is put off anywhere stays owed.
+PATHS_CHANGED = 'paths_changed'
+REOPENED = frozenset(('changed', RUNTIME_READY, PATHS_CHANGED))
 
 
 def stamps(project):
@@ -60,6 +66,11 @@ def verdict(decision):
         return 'changed'
     if row['reason'] == 'pending_runtime' and _runtime_ready():
         return RUNTIME_READY
+    if row['reason'] in selector_paths.REASONS and (selector_paths.restorable(decision)
+                                                    or not selector_paths.still_missing(decision, row['reason'])):
+        return PATHS_CHANGED
+    if row['reason'] == PENDING[PUBLISH_PENDING] and selector_paths.due(decision):
+        return PATHS_CHANGED
     return row['reason']
 
 
@@ -81,6 +92,39 @@ def record(decision, reason, observed=None):
     if rows.get(version) != row:
         # Required before settling the request. An exception leaves it owed.
         ledger_write(path, {**rows, version: row}, replace=os.path.lexists(path))
+
+
+def start(decision, prior, observed, *, published):
+    """Record the work a path change owes before the run touches it; the run's ``prior``.
+
+    The new paths stop being a difference once the rebind commits, so a settled
+    reason left in place would hide the steps after it (heal, warm). Only an
+    outcome of the run replaces this reason. ``published``: the running version
+    is not new; a new one is owed by its own version order.
+    """
+    if prior != PATHS_CHANGED and not (prior is None and published and selector_paths.due(decision)):
+        return prior
+    record(decision, PATHS_CHANGED, observed)
+    return PATHS_CHANGED
+
+
+@contextmanager
+def path_waits(decision, observed):
+    """A failure of the steps inside that a missing path explains settles on it (under the prepare lease).
+
+    Steps that passed without reading the lost path end the same way: the
+    enrollment would otherwise ask for the next run at once (``selector_paths.due``).
+    """
+    try:
+        yield
+        reason = selector_paths.missing(decision) if selector_paths.due(decision) else None
+    except Exception as exc:
+        reason = selector_paths.classify(decision, exc)
+        if reason is None:
+            raise
+    if reason is not None:
+        record(decision, reason, observed)
+        raise selector_paths.PathWait(reason, pending=selector_paths.activation_pending())
 
 
 def finish(decision):
@@ -129,6 +173,8 @@ def _settle_renewal_refusal(decision, code, unsettled, observed):
         record(decision, code, observed)
         diagnostics.emit('learning.selector.maintenance', outcome='skipped', reason=code, decision=decision)
         return True
+    if selector_paths.classify(decision, ValueError(code)) is not None:
+        raise ValueError(code)  # ``path_waits`` names the path.
     diagnostics.emit('learning.selector.maintenance', outcome='failed',
                      reason=code if code.startswith('renewal_') else 'renewal_refused', decision=decision)
     return unsettled('renewal_refused')

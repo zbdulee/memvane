@@ -203,9 +203,9 @@ class UnifiedLogs(FixtureCase):
         roots = [t['root'] for t in self.targets] + [self.stale['root'], self.locked['root']]
         code, out, err = self.run_logs(*[arg for root in roots for arg in ('--register', root)])
         self.assertEqual(code, 0, out + err)
-        # After registration the stale project's route names another install, and the
-        # locked install's current log cannot be opened.
-        self.routes[self.stale['root']]['installId'] = 'install-replaced'
+        # After registration the stale project's route names an install another target
+        # stands for, and the locked install's current log cannot be opened.
+        self.routes[self.stale['root']]['installId'] = self.targets[0]['install_id']
         locked_log = Path(self.locked['state_root']) / LOG_NAME
         os.chmod(locked_log, 0)
         self.addCleanup(os.chmod, locked_log, 0o600)
@@ -266,6 +266,29 @@ class UnifiedLogs(FixtureCase):
         self.assertEqual(statuses[self.locked['root']]['status'], 'read_failed', out)
         self.assertEqual({statuses[t['root']]['status'] for t in self.targets}, {'ok'}, out)
         self.assertEqual(code, 0, err)
+
+    def test_viewing_keeps_an_outdated_registration_and_register_refreshes_it(self):
+        registry = self.home / '.config/memvane/log-targets.json'
+        moved = self.target('moved', 'install-moved', [{'v': 1, 'ts': '2026-11-09T00:04:30Z', 'event': 'recall',
+                                                        'outcome': 'served', 'reason': 'moved-route'}])
+        self.assertEqual(self.run_logs('--register', moved['root'])[0], 0)
+        self.routes[moved['root']]['installId'] = 'install-replaced'
+        before = registry.read_bytes()
+        code, out, err = self.run_logs('events', '--all', '--limit', '500')
+        self.assertEqual(code, 0, err)
+        self.assertIn('install=install-replaced status=ok events=1 registration=outdated', out)
+        code, out, err = self.run_logs('events', '--all', '--json', '--limit', '500')
+        self.assertEqual(code, 0, err)
+        status = self.statuses(out)[moved['root']]
+        self.assertEqual((status['status'], status['install_id'], status['registration'],
+                          status['registered_install_id']), ('ok', 'install-replaced', 'outdated', 'install-moved'))
+        self.assertEqual([row['install'] for row in self.json_rows(out) if row.get('reason') == 'moved-route'],
+                         ['install-replaced'])
+        self.assertNotIn('registration', self.statuses(out)[self.targets[0]['root']])
+        self.assertEqual(registry.read_bytes(), before)
+        code, out, err = self.run_logs('--register', moved['root'], '--all', '--json')
+        self.assertEqual(code, 0, out + err)
+        self.assertNotIn('registration', self.statuses(out)[moved['root']])
 
     def test_unreadable_current_log_is_not_hidden_by_readable_rotation(self):
         path = Path(self.locked['state_root']) / LOG_NAME

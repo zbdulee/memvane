@@ -99,9 +99,9 @@ def enqueue_changed_sources(project_root, config, changed_files, *, session_star
 
 
 
-def source_record(path_value, cwd, project_root, config, engine, trigger=POST_TOOL_TRIGGER):
+def source_record(path_value, cwd, project_root, config, engine, trigger=POST_TOOL_TRIGGER, *, policy_required=False):
     from memvane.wiki.intake.wiki_compile_enqueue import _source_record as implementation
-    return implementation(path_value, cwd, project_root, config, engine, trigger)
+    return implementation(path_value, cwd, project_root, config, engine, trigger, policy_required=policy_required)
 
 
 

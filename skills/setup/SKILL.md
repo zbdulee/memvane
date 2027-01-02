@@ -125,6 +125,9 @@ The first training run or selector preparation performs the compatibility proof
 under resource admission. If resources are unavailable, it retries later; if the
 proof fails, the previous selection remains active and SessionStart reports the
 failure. Runtime activation does not prepare a project's profile or selector.
+When only the model directory moved, activate the same interpreter with the new
+directory: selector maintenance then rebinds existing default profiles whose
+approved model files are identical. Other model files are refused.
 
 For an explicitly requested profile, run `plan-learning-profile --project "$PROJECT_ROOT" --learning-namespace "$APPROVED_NAMESPACE" --learning-choice local-auto-apply --learning-migration new --learning-expires-at-unix-ms "$REVIEWED_EXPIRY"`. Explain the choices in natural language: local learning plus validated candidate application, staged local learning only (`local-staged`), or disabled (`off`). A profile requires an already prepared private namespace, local runtime/model and inference identity, and a separate current train/evaluate execution grant. Missing preparation or corpus authorization remains review-required; do not create a grant, import data, download weights or call a teacher to satisfy it. Use `preserve` migration for an existing learning configuration; never switch to `new` to escape existing false choices. Show the proposal's actual settings changes, project/source/cohort and runtime/model scope, resource/batch/disk limits, expiry and application authority.
 

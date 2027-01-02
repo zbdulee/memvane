@@ -29,6 +29,7 @@ from memvane.learning import default_enrollment
 from memvane.learning.context_learning import teacher_state
 from memvane.learning.tests.support.seed import forget_path_keyed_caches
 from tests.support.case import FixtureCase
+from tests.support.child_start import write_sitecustomize
 from tests.support.install_builder import build_install
 from tests.support.project import make_project
 from tests.support.seed_case import SeedHome
@@ -87,7 +88,7 @@ class TeacherNotice(FixtureCase):
         self.project, self.root = self._seed.state['project'], self._seed.state['root']
         stub = self.tmp / 'stub'
         stub.mkdir(mode=0o700)
-        (stub / 'sitecustomize.py').write_text(SITECUSTOMIZE, encoding='utf-8')
+        write_sitecustomize(stub, SITECUSTOMIZE)
         shim = self.tmp / 'bin'
         shim.mkdir(mode=0o700)
         (shim / 'python3').write_text('#!/bin/sh\nexec %s "$@"\n' % json.dumps(sys.executable),

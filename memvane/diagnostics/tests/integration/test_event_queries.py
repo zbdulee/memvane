@@ -105,6 +105,16 @@ class EventQueryTests(FixtureCase):
         with self.assertRaises(ValueError):
             api.query_events(rows, 'summary')
 
+    def test_a_sync_line_shows_its_wait(self):
+        self.emit('wake.sync', outcome='indexed', ms=10, waitMs=342000, waitReason='retry_backoff')
+        self.emit('wake.sync', outcome='indexed', ms=10)
+        logs = runpy.run_path(str(LOGS), run_name='memvane_logs_skill')
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            logs['_print'](event_log.read(self.state), SimpleNamespace(limit=0, json=False))
+        shown, older = out.getvalue().splitlines()
+        self.assertTrue(shown.endswith('wake.sync indexed 10ms waited=342000ms:retry_backoff'), shown)
+        self.assertTrue(older.endswith('wake.sync indexed 10ms'), older)
+
     def test_reassembly_is_explicit_and_reports_defects(self):
         ident, _evil = self.corpus()
         raw = event_log.read(self.state)

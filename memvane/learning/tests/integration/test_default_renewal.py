@@ -405,11 +405,11 @@ class CrossHostRenewal:
                 self.write(path,known)
         authority=planning._authority
         def recorded(*args):
-            grant,accepted,journal=authority(*args)
+            grant,accepted,journal,model=authority(*args)
             if previous is not None:
                 grant=deepcopy(grant)
                 grant['binding']['hostRegistry']['marketplace']['source']=previous
-            return grant,accepted,journal
+            return grant,accepted,journal,model
         before=self.snapshot_targets()
         with mock.patch.object(planning,'_authority',side_effect=recorded), \
                 mock.patch.object(selector_heal,'_official',return_value=None), \

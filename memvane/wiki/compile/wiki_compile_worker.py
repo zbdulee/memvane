@@ -512,6 +512,7 @@ _WRITER_REASONS = (
     'unsafe_managed_path', 'pipeline_migration_pending', 'card_write_lock_unavailable',
     'source_folder_excluded', 'target_source_folder_excluded', 'unsafe_compile_path',
     'pending_refresh_unknown', 'history_row_incompatible', 'replacement_render_failed',
+    'source_policy_unavailable',
 )
 _WRITER_FINDINGS = (
     'missing_title', 'missing_summary', 'unsafe_target_path', 'transcript_like',
@@ -1430,8 +1431,12 @@ def recover_pending_refreshes(root: Path, config: dict, queue: Path) -> int:
     records = []
     from memvane.wiki.compile import refresh_settlement
     from memvane.settings.api import excluded_source, SkipPaths
-    policy = SkipPaths.policy(root, config.get('skipPaths'), physical=True)
-    pending_events = [event for event in _unsettled_refreshes(root, compact=True)
+    unsettled = _unsettled_refreshes(root, compact=True)
+    try:
+        policy = SkipPaths.policy(root, config.get('skipPaths'), physical=True, required=True)
+    except settings_types.SkipPolicyUnavailable:
+        return 0  # The events stay unsettled for the next pass.
+    pending_events = [event for event in unsettled
                       if not excluded_source(event.get('sourcePath'), policy, wiki_source=True)]
     public = refresh_settlement.queued_events(queue) if pending_events else set()
     for pending in pending_events:
@@ -1440,10 +1445,13 @@ def recover_pending_refreshes(root: Path, config: dict, queue: Path) -> int:
         from memvane.wiki.card.api import card_sources_allowed
         if not card_sources_allowed(pending):
             continue
-        record = _source_record(
-            pending.get("sourcePath"), str(root), str(root), config,
-            pending.get("engine", settings_types.UNKNOWN_ENGINE),
-        )
+        try:
+            record = _source_record(
+                pending.get("sourcePath"), str(root), str(root), config,
+                pending.get("engine", settings_types.UNKNOWN_ENGINE), policy_required=True,
+            )
+        except settings_types.SkipPolicyUnavailable:
+            continue  # Not proof that the path left the sources: the event stays unsettled.
         if record is None:
             # No longer a compile source (collection or role changed, a denied or hidden
             # path): no job will ever try it. Settled for this content, so the worker is

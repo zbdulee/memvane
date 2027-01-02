@@ -24,7 +24,8 @@ WRITER_DELAYS = (30, 120, 600)
 _RESPONSE_FINDINGS = frozenset(('missing_title', 'missing_summary', 'unsafe_target_path',
                                 'transcript_like', 'too_many_lines'))
 _BEFORE_JUDGE = frozenset(('unsafe_managed_path', 'unsafe_compile_path', 'card_write_lock_acquire_failed',
-                            'pipeline_migration_pending', 'pending_refresh_unknown', 'discard_intent_pending'))
+                            'pipeline_migration_pending', 'pending_refresh_unknown', 'discard_intent_pending',
+                            'source_policy_unavailable'))
 _COMPLETE_ACTIONS = frozenset(('created', 'updated', 'candidate', 'merge-needed'))
 
 
@@ -61,7 +62,8 @@ def writer_control(state, frozen, result, action):
     elif action == 'response-rejected':
         state.response_rejected = True
     elif reason in ('writer_retry_wait', 'unsafe_compile_path', 'unsafe_managed_path',
-                    'pipeline_migration_pending', 'pending_refresh_unknown', 'card_write_lock_acquire_failed'):
+                    'pipeline_migration_pending', 'pending_refresh_unknown', 'card_write_lock_acquire_failed',
+                    'source_policy_unavailable'):
         state.writer_wait = reason
     return checkpoint_waits(state)
 

@@ -471,7 +471,7 @@ class EditRecall(HostInstallCase):
         self.assertNotIn('_memvane', raw)
         self.assertEqual(self.wakes.calls, [])
 
-    def test_a_linked_worktree_session_whose_view_diverged_stores_nothing(self):
+    def test_a_diverged_linked_view_is_never_stored_as_its_own_pool(self):
         self.second_card()
         linked, edit = self.linked_session('fork', 'diverged')
         # The branch rewrites one card: its view no longer equals the main head.
@@ -488,6 +488,7 @@ class EditRecall(HostInstallCase):
         statuses = [(event['outcome'], event.get('editTarget')) for event in self.install.events()
                     if event.get('event') == 'learning.capture' and event.get('session') == 'diverged']
         self.assertEqual(statuses, [('edit_view_diverged', 'linked')])
+        # The detached worker searches the main view instead (test_main_view_capture_1120.py).
 
 
 class EditRecallEntry(HostInstallCase):

@@ -95,7 +95,7 @@ print(json.dumps({'captured': len(captured), 'emitted': emitted, 'released': rel
         self.assertEqual(result.returncode, 0, printed)
         recorded = json.loads(result.stdout)
         self.assertEqual(recorded['captured'], 0)
-        self.assertEqual(recorded['released'], [{'busy': True}])
+        self.assertEqual(recorded['released'], [{'busy': True, 'reason': 'learning_prepare_busy'}])
         self.assertEqual(recorded['emitted'], [['learning.selector.maintenance', 'deferred',
                                                 'learning_prepare_busy', 3]])
         self.assertNotIn('Traceback', printed)
@@ -112,7 +112,7 @@ print(json.dumps({'captured': len(captured), 'emitted': emitted, 'released': rel
                  mock.patch('memvane.diagnostics.api.emit') as emit:
                 with self.assertRaises(HealDeferred):
                     selector_maintenance.run(root, force=True)
-            release.assert_called_once_with(decision)
+            release.assert_called_once_with(decision, busy=False, reason='starting')
             self.assertTrue(any(c.kwargs.get('outcome') == 'deferred' and
                                 c.kwargs.get('reason') == 'starting'
                                 for c in emit.call_args_list))

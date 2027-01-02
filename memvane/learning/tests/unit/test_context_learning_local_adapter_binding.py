@@ -85,6 +85,27 @@ class LocalBinding(unittest.TestCase):
         self.inventory['installed'].append(copy.deepcopy(self.inventory['installed'][0]));self.denied(self.source,self.cache['codex'])
     def test_registry_version_mismatch_denied(self):
         self.registry['plugins'][binding.PLUGIN_ID][0]['version']='0.0.1';self.persist();self.denied()
+    def through(self,name,target=None):
+        link=self.home/'profiles'/name/'home/plugins';link.parent.mkdir(parents=True)
+        link.symlink_to(target or self.home/'.claude/plugins')
+        return str(link/self.cache['claude'].relative_to(self.home/'.claude/plugins'))
+    def test_registry_paths_through_profiles_name_the_same_install(self):
+        row=self.registry['plugins'][binding.PLUGIN_ID][0]
+        self.registry['plugins'][binding.PLUGIN_ID]=[{**row,'installPath':self.through(name)} for name in ('a','b')]+[row]
+        self.persist()
+        self.assertEqual(self.choose(self.cache['codex'],self.source)[1],str(self.adapter(self.source)))
+        # The official GitHub marketplace runs the cache copy itself.
+        self.known[MARKET]={'source':{'source':'github','repo':binding.REPOSITORY}};self.persist()
+        self.assertEqual(self.choose(self.cache['codex'],self.cache['claude'])[1],str(self.adapter(self.cache['claude'])))
+    def test_registry_path_leading_elsewhere_or_nowhere_denied(self):
+        outside=self.home/'outside';shutil.copytree(self.home/'.claude/plugins',outside)
+        github={'source':{'source':'github','repo':binding.REPOSITORY}};directory=self.known[MARKET]
+        for path in (self.through('away',outside),self.through('dangling',self.home/'gone'),None):
+            self.registry['plugins'][binding.PLUGIN_ID][0]['installPath']=path
+            for source,target in ((directory,self.source),(github,self.cache['claude'])):
+                with self.subTest(path=path,target=target):
+                    self.known[MARKET]=source;self.persist()
+                    self.denied(self.cache['codex'],target)
     def test_short_external_adapter_fails_closed(self):
         with self.assertRaisesRegex(ValueError,'unsupported_adapter'):
             binding.inference_argv(['/runtime/python',str(self.adapter(self.cache['codex'])),'/model'],Path('/x'),deadline=time.monotonic()+5)

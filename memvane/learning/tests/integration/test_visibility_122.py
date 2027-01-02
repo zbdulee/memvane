@@ -363,6 +363,17 @@ class Deferral(StateRoot):
                       'incomplete(publish_owner_busy 1, warm_status 2)', out)
         self.assertIn('learning rotation: deleted=0 passes=0 (deferred 1, nothing_closed 1)', out)
 
+    def test_summary_names_a_missing_path_until_a_later_run_ends_otherwise(self):
+        from memvane.learning import selector_paths
+        self.emit('learning.selector.maintenance', outcome='completed')
+        self.assertNotIn('selector waiting', self.summary())
+        for reason in sorted(selector_paths.REASONS):
+            self.emit('learning.selector.maintenance', outcome='deferred', reason=reason)
+            self.emit('learning.selector.maintenance', outcome='started')
+            self.assertRegex(self.summary(), r'selector waiting: %s since \d{4}-' % reason)
+        self.emit('learning.selector.maintenance', outcome='completed')
+        self.assertNotIn('selector waiting', self.summary())
+
     def test_summary_has_no_maintenance_or_rotation_line_without_rows(self):
         self.emit('learning.selector.maintenance', outcome='started')
         out = self.summary()
