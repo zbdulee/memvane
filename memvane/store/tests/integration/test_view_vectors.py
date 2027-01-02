@@ -125,6 +125,15 @@ class VectorChecks(VectorCase):
         self.assertEqual(self.refused(store.search, pin, 'hello', 10).reason,
                          'view_head_changed')
 
+    def test_07b_a_lexical_pin_refuses_exact_search_until_the_recipe_is_named(self):
+        store, _, h, manifest, r, p, _, pin = self.ready(lexical=True)
+        self.fill(store, h, manifest, r, p)
+        # Filled sets do not stand in for the sealed coverage the pinned generation lacks.
+        self.assertEqual(self.refused(store.search_exact, pin, [1.0, 0.0], 10, profile_id=p).reason,
+                         'vector_coverage_absent')
+        rows = store.search_exact(pin, [1.0, 0.0], 10, profile_id=p, partial_recipe_id=r)
+        self.assertEqual(len(rows), 1)
+
     def test_08_head_swap_refuses_the_old_vector_pin_and_binds_the_new_profile(self):
         # Format 4 (design decision 2): lexical first, then the fill over that
         # head, then the complete generation; the old pin refuses after the swap.
