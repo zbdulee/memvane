@@ -103,7 +103,7 @@ def _known_loader(plugins: Path):
 def _claude_install(plugins: Path, marketplace: str, item: dict) -> Path:
     try:
         return claude_install_root(item['installPath'], plugins, marketplace, item['version'])
-    except ValueError as exc:
+    except (KeyError, ValueError) as exc:
         raise ValueError('history_claude_inventory_unsafe') from exc
 
 
@@ -113,7 +113,7 @@ def _same_install(plugins: Path, marketplace: str, left: dict, right: dict) -> b
         return True
     try:
         return _claude_install(plugins, marketplace, left) == _claude_install(plugins, marketplace, right)
-    except (KeyError, ValueError):
+    except ValueError:
         return False
 
 

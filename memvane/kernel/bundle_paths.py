@@ -40,7 +40,8 @@ def claude_install_root(recorded, plugins, marketplace, version):
     try:
         cache, path = Path(plugins) / 'cache', Path(recorded)
         root = cache / marketplace / 'memvane' / version
-        if path.is_absolute() and cache in root.parents and owned_real_path(path, cache) == root and root.is_dir():
+        exact = root.parts == (*cache.parts, marketplace, 'memvane', version)  # One folder name each.
+        if path.is_absolute() and exact and owned_real_path(path, cache) == root and root.is_dir():
             return root
     except (OSError, TypeError, ValueError) as exc:
         raise ValueError('claude_install_path_unsafe') from exc

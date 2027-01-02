@@ -57,6 +57,13 @@ class ClaudeInstallRootTests(FixtureCase):
         self.refused(str(recorded), market='other')
         self.refused(str(recorded), market=None)
         self.refused(str(self.root) + '\0')
+        other_plugin = self.plugins / 'cache/other/plugin/9.9.9'
+        other_plugin.mkdir(parents=True)
+        for market, version, bad in ((MARKET, str(other_plugin), other_plugin), (MARKET, '', self.root.parent),
+                                     (MARKET, '.', self.root.parent), (MARKET, VERSION + '/memvane', inner),
+                                     (str(self.market), VERSION, self.root), (MARKET + '/.', VERSION, self.root)):
+            with self.subTest(market=market, version=version):
+                self.refused(str(bad), market=market, version=version)
 
     def test_a_link_inside_the_cache_is_refused_even_when_it_leads_to_the_version_folder(self):
         alias = self.plugins / 'cache/alias'

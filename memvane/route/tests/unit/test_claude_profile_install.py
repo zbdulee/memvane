@@ -83,6 +83,13 @@ class ClaudeProfileInstallTests(FixtureCase):
                     with self.assertRaisesRegex(ValueError, 'history_claude_inventory_unsafe'):
                         action()
 
+    def test_a_record_without_a_version_is_refused_with_the_fixed_code(self):
+        row = self.row(str(self.root))
+        del row['version']
+        self.record(row)
+        with self.assertRaisesRegex(ValueError, 'history_claude_inventory_unsafe'):
+            host_bundles.claude_load_roots(self.home)
+
     def test_a_record_file_written_while_it_is_read_is_refused(self):
         self.record(self.row(self.through('a')))
         path, real, calls = self.plugins / 'installed_plugins.json', os.read, []
