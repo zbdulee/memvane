@@ -140,6 +140,30 @@ class Engines(FixtureCase):
 
 
 class HotJournal(FixtureCase):
+    def test_a_failing_start_up_file_ends_the_child(self):
+        import sys
+        from tests.support.child_start import write_sitecustomize
+        cases = (('VALUE = 1\ndef answer():\n    return VALUE\n', 0, '1\n', ''),
+                 ('import memvane_absent_module\n', 1, '', "No module named 'memvane_absent_module'"),
+                 ('raise ValueError("fixture boom")\n', 1, '', 'fixture boom'))
+        for source, code, out, message in cases:
+            with self.subTest(source=source):
+                write_sitecustomize(self.tmp, source)
+                child = subprocess.run(
+                    [sys.executable, '-B', '-c', 'import sitecustomize; print(sitecustomize.answer())'],
+                    env={**os.environ, 'PYTHONPATH': str(self.tmp)}, capture_output=True, text=True, timeout=60)
+                self.assertEqual((child.returncode, child.stdout), (code, out), child.stderr)
+                self.assertIn(message, child.stderr)
+
+    def test_the_hook_probe_ends_the_child_it_cannot_patch(self):
+        import sys
+        probe = Path(__file__).resolve().parents[1] / 'e2e' / 'hook_probe'
+        env = {key: value for key, value in os.environ.items() if not key.startswith('MEMVANE_E2E_')}
+        child = subprocess.run([sys.executable, '-B', '-c', 'print("ran")'], env={**env, 'PYTHONPATH': str(probe)},
+                               capture_output=True, text=True, timeout=60)
+        self.assertEqual((child.returncode, child.stdout), (1, ''), child.stderr)
+        self.assertIn('MEMVANE_E2E_HOOK_LOG', child.stderr)
+
     def test_a_killed_writer_leaves_a_hot_journal(self):
         from tests.support.sqlite_hot_journal import kill_mid_write
         path = self.tmp / 'hot.sqlite'
