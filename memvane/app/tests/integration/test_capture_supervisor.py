@@ -84,17 +84,14 @@ class CaptureSupervisor(unittest.TestCase):
         self.assertNotIn('started', capture.call_args.kwargs)
 
     def test_worker_gives_the_main_view_search_a_part_of_its_own_limit(self):
-        import time
-        began = time.monotonic()
         with mock.patch.object(sys, 'stdin', self.stream()), \
+                mock.patch('time.monotonic', return_value=100.0), \
                 mock.patch('memvane.host.api.main_view_recall', return_value='main_recall_failed') as search, \
                 mock.patch('memvane.learning.api.capture_recall', return_value='stored') as capture:
             self.assertEqual(capture_entry.learning_capture_worker(), 0)
             capture.call_args.kwargs['main_recall']('codex', {}, {})
-        finish_by = search.call_args.kwargs['finish_by']
-        reserve = capture_entry.CAPTURE_SECONDS - capture_entry.STORE_RESERVE_SECONDS
-        self.assertGreaterEqual(finish_by, began + reserve)
-        self.assertLessEqual(finish_by, time.monotonic() + reserve)
+        # Fifteen of the supervisor's 45 seconds stay for storing the case.
+        self.assertEqual(search.call_args.kwargs['finish_by'], 130.0)
 
     def test_supervisor_forwards_inherited_budget_to_worker(self):
         with tempfile.NamedTemporaryFile() as budget:
