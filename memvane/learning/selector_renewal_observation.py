@@ -68,7 +68,7 @@ def verdict(decision):
     if row['reason'] in selector_paths.REASONS and (selector_paths.restorable(decision)
                                                     or not selector_paths.still_missing(decision, row['reason'])):
         return PATHS_CHANGED
-    if row['reason'] == PENDING[PUBLISH_PENDING] and selector_paths.due(decision):
+    if row['reason'] == PENDING[PUBLISH_PENDING] and (selector_paths.due(decision) or selector_paths.restorable(decision)):
         return PATHS_CHANGED
     return row['reason']
 
