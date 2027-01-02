@@ -69,11 +69,3 @@ def persistent_identity_equal(stored, live, *, device_index=None, device_fields=
 def persistent_node_equal(stored, live):
     return (isinstance(stored, (list, tuple)) and len(stored) == 2
             and persistent_identity_equal(stored, live, device_index=0))
-
-
-def persistent_provider_equal(stored, live):
-    return (isinstance(stored, (list, tuple)) and isinstance(live, (list, tuple))
-            and len(stored) == len(live)
-            and all(isinstance(a, (list, tuple)) and len(a) == 6
-                    and persistent_identity_equal(a, b, device_index=1)
-                    for a, b in zip(stored, live)))

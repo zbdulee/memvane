@@ -47,16 +47,6 @@ def clamp_seconds(seconds) -> int:
     return min(max(0, value), MAX_COOLDOWN_SECS)
 
 
-def age_seconds(mtime, now):
-    """진단용 나이(초). **판정에 쓰지 말 것** — 판정은 `window_elapsed`가 SSOT다.
-    이 값은 로그·`--json`에 "그 lock/마커가 얼마나 오래됐는가"를 남기는 용도이고,
-    그 표면화가 `lock_busy`의 일시/영구를 구분하는 유일한 신호다."""
-    try:
-        return round(float(now) - float(mtime), 1)
-    except (TypeError, ValueError):
-        return None
-
-
 def window_elapsed(mtime, now, seconds) -> bool:
     """mtime 기준 `seconds` 창이 끝났는가(또는 mtime이 쓸 수 없는 값인가).
 
