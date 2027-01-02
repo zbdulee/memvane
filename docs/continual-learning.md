@@ -51,7 +51,8 @@ row of such an edit carries `viewDiverged: true`. Its outcome is `stored`, with
 the case's own `request_id` and the second search's `selection`, or
 `edit_view_diverged` with the `reason` nothing was stored: `main_route_unproved`,
 `main_recall_failed`, `main_recall_deadline`, `edit_pool_too_small`,
-`edit_main_head_moved` (the main head changed after the search) or the code of
+`edit_main_head_moved` (the bytes of a candidate card in the main head changed
+after the search) or the code of
 the check that refused the case. A main head that cannot be read is not a
 difference: the outcome is `edit_main_snapshot_unavailable`, without a second
 search. An empty worktree pool and a Bash edit are never captured. A folder outside the

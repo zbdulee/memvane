@@ -23,7 +23,7 @@
 | 다름 | 됨 | 1장 이하 | `edit_view_diverged`, `edit_pool_too_small` 또는 `no_snapshot_candidates` | H |
 | 다름 | 됨 | route가 바뀜, 증명 안 됨 | `edit_view_diverged`, `main_route_unproved` | H |
 | 다름 | 첫 번째만 됨 | 2장 이상 | `edit_view_diverged`, `edit_main_snapshot_unavailable` | L |
-| 다름 | 검색 뒤 head가 바뀜 | 2장 이상 | `edit_view_diverged`, `edit_main_head_moved` | L |
+| 다름 | 검색 뒤 후보 카드의 바이트가 바뀜 | 2장 이상 | `edit_view_diverged`, `edit_main_head_moved` | L |
 | 다름 | 됨 | 2장 이상, worktree 증명·git 무시·스위치·크기·자격 증명 거절 | `edit_view_diverged`, 그 검사의 코드 | H, L |
 | 모름 | 안 됨 | 없음 | `edit_main_snapshot_unavailable`, `viewDiverged` 없음 | L |
 | 비어 있음, Bash 편집 | 없음 | 없음 | capture 입력이 없다 | 기존 시험 |
