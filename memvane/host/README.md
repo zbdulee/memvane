@@ -10,7 +10,7 @@ hook에서 외부 CLI는 실행하지 않는다. 설치 버전이나 세션을 �
 SessionStart는 마지막 줄에 프로젝트 파일을 편집 도구(Claude는 Edit·Write, Codex는 `apply_patch`)로 바꾸고 셸 명령은
 대량·생성 변경에만 쓰라는 영어 한 줄을 붙인다(`session_notice.append_edit_hint`). hook이 받아들인 선택 route에서
 실효 설정의 `contextLearning.capture`와 `sharedLearning.enabled`가 모두 true일 때만 낸다. 연결 worktree는 main의 설정과
-자기 `capture` 스위치를 모두 본다. `MEMVANE_EDIT_RECALL=off`이거나 `source`가 `resume`이면(앞선 안내가 문맥에 남아 있다)
+자기 `capture` 스위치를 모두 본다. `MEMVANE_EDIT_RECALL=off`이거나 `source`가 `resume`이면(앞선 안내가 문맥에 남아 있다. 이 줄 없이 시작한 세션은 `clear`나 compaction 뒤에 받는다)
 내지 않고, `startup`·`clear`·`compact`에는 낸다. compaction 뒤 SessionStart를 보내지 않는 호스트에서는 다시 내지 않는다.
 Hermes 편집은 학습 사례가 되지 않으므로(`edit_recall`의 `skip_host`) 내지 않는다. 설정은 증명된 route의 설치 id로 읽어
 store를 열지 않으며, 읽지 못하면 줄을 생략한다. 지시 파일(`CLAUDE.md`·`AGENTS.md`)은 고치지 않는다.

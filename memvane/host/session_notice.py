@@ -63,11 +63,12 @@ def append_edit_hint(decision, notice, host, payload):
 
     ``decision`` is the route the hook accepted: a main checkout, or a linked
     worktree whose own capture switch counts too. A resumed session keeps its
-    earlier SessionStart lines; every other source starts a context without them.
+    earlier SessionStart lines, so one that began without this line gets it only after
+    a clear or compaction; every other source starts a context without them.
     """
-    from memvane.host import edit_recall
-    from memvane.settings.api import find_project_config
     try:
+        from memvane.host import edit_recall
+        from memvane.settings.api import find_project_config
         tools = EDIT_TOOLS.get(host)
         if (tools is None or payload.get('source') == 'resume'
                 or os.environ.get(edit_recall.SWITCH, '').strip().lower() == 'off'):
