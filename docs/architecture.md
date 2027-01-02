@@ -836,10 +836,15 @@ Reading (`skills/logs/scripts/logs.py`):
   file, `flock` on the file itself; at most 64 targets). It stores no event
   content. Each request reports its own outcome.
 - `--all` reads every registered target, re-verifying each against its current
-  route (`stale_route` when the install ID changed), and merges lines in UTC
+  route, and merges lines in UTC
   order under one 16 MiB read budget split equally between readable targets.
   A target that cannot be read is listed with its fixed reason (`missing`,
   `not_onboarded`, `stale_route`, registry refusals), never shown as empty.
+  When the registry row names an earlier install, the current route's log is
+  read and the target carries `registration: outdated` and
+  `registered_install_id`; only `--register` refreshes the row. `stale_route` is
+  a route without a usable state root, or one whose install another target
+  already stands for.
 
 | Boundary | Available detail |
 |---|---|
@@ -869,7 +874,7 @@ Reading (`skills/logs/scripts/logs.py`):
 | `vector.cache` | sync owner's arena upkeep (`memvane/sync/vector_cache.py`) | `rebuild` / `compact` / `repair` / `catchup` / `append` / `skipped` / `failed`; `rows`, `sets`, `remaining`, `deadRows`, `bytes`, `ms` (the arena's own work) |
 | `resident.adopt`, `resident.drain`, `resident.forced_exit` | `memvane/resident/resident_service.py` | `adopted`; drain `started` (`reason`: `bundle_changed`, `bundle_uninstalled`, `service_root_changed`) / `stopped`; `exited` (`cold_load_hung`) |
 | `wiki.card` | `memvane/wiki/compile/wiki_compile.py`, `memvane/wiki/compile/wiki_compile_worker.py`, `memvane/wiki/dedup/wiki_dedup_resolve.py` | `over_budget` (held back for the split; `reason`, `path`, `title`, `size`, `budget`, `method`); `over_budget_written` (written after the split attempt; `reason`, `overflow`, same fields); `unmeasured` (no selector tokenizer, written); `measure_failed` (every selector runtime failed, written; `runtimes`); `split` / `split_unavailable` (source `path`, `reason`, `requested`, `parts`, `written`); `merge_kept_separate` (keeper `path`, `kept`, `size`, `budget`, `method`) |
-| `compile.extractor`, `compile.verify_pass` | `memvane/wiki/engines/execution.py` (`run_extractor`), `memvane/wiki/compile/wiki_compile_worker.py` (verify pass) | Extractor stderr as `{sha256, chars}`. For built-in Hermes generation, `reason` can be `hermes_profile_config_missing`, `hermes_profile_config_unreadable`, `hermes_profile_config_invalid`, `hermes_profile_model_missing`, or `hermes_profile_route_unsupported`. Other extractor stderr events carry `reason: null`. Verify-pass events record the exception class and frame. |
+| `compile.extractor`, `compile.verify_pass` | `memvane/wiki/engines/execution.py` (`run_extractor`), `memvane/wiki/compile/wiki_compile_worker.py` (verify pass) | Extractor stderr as `{sha256, chars}`, written only for a non-zero exit code or a Hermes fallback `reason`. For built-in Hermes generation, `reason` can be `hermes_profile_config_missing`, `hermes_profile_config_unreadable`, `hermes_profile_config_invalid`, `hermes_profile_model_missing`, or `hermes_profile_route_unsupported`. Other extractor stderr events carry `reason: null`. Verify-pass events record the exception class and frame. |
 
 A `recall` event's `reason` is the final outcome (`selected`,
 `no_results_after_filter`, `no_candidates`, or a refusal code) and `notes` lists
