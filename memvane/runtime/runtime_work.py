@@ -50,7 +50,7 @@ from memvane.runtime import host_bundle,lock_holder
 from memvane.runtime.host_bundle import entry_argv
 # Neutral lease primitives: importing this module never loads context_learning.
 from memvane.runtime.runtime_lease import atomic_json as _atomic_json,coordination_lock as _lock,private_state as _private_state
-from memvane.runtime import runtime_wake_policy as wake_policy
+from memvane.runtime import runtime_wake_policy as wake_policy,wake_wait
 # Re-exported: drain's default executor and external callers keep this object.
 
 POLICY={'maxRssMib':512,'minAvailableMib':768,'maxLoadPerCpu':1,
@@ -333,7 +333,7 @@ def drain(queue,*,execute,on_drop=None,on_stall=None,initial_build=None,ready=No
     try:
         try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
         except BlockingIOError:return {'status':'busy','runs':0}
-        lock_holder.take(fd,'worker')
+        busy=lock_holder.busy_span(fd);lock_holder.take(fd,'worker',busy=busy)
         with queue.connect() as db:
             for kind in wake_policy.KINDS:
                 db.execute("UPDATE wakes SET status='pending' WHERE status='running' AND kind=?",(kind,))
@@ -371,10 +371,11 @@ def drain(queue,*,execute,on_drop=None,on_stall=None,initial_build=None,ready=No
             # dispatcher dies, then closes it on completion. Other handlers
             # and the persistent row schema remain unchanged.
             served={**row,'leaseFd':fd} if row['kind'] in ('laya-sync','laya-compile') else row
-            lock_holder.label(fd,row['kind'])
+            started=wall();lock_holder.label(fd,row['kind'])
+            if row['kind']=='laya-sync':served['wait']=wake_wait.evidence(queue.root,row,started,busy)
             try:done=execute(served);error=None
             except Exception as exc:done=False;error=exc
-            runs+=1
+            busy=wake_wait.extend(busy,started,wall());lock_holder.note_busy(fd,busy);runs+=1
             missing=isinstance(error,wake_policy.TargetMissing)
             streak=_observe_missing(queue.root,row,wall()) if missing else None
             preparing=(isinstance(error,wake_policy.DispatchFailure)
@@ -480,16 +481,16 @@ def _observe_preparing(root,row,now):
             and type(entry.get('at')) in (int,float) and math.isfinite(entry['at'])
             and entry['at']<=now and type(entry.get('seen')) is int and entry['seen']>=1):
         first,seen,reported=entry['at'],entry['seen']+1,entry.get('reported') is True
-    _record_tail(root/PREPARING_FILE,row['id'],{'at':first,'seen':seen,'target':row['target'],
-                 'reported':reported},limit=MAX_WAKES)
+    _record_tail(root/PREPARING_FILE,row['id'],{'at':first,'seen':seen,'target':row['target'],'last':now,
+                 'reason':'dispatch:target_preparing','reported':reported},limit=MAX_WAKES)
     return first,seen,reported
 
 
 def _record_stall(root,row,waiting,step,now,*,on_stall=None):
     """Report one preparing streak that outlived ``PREPARING_STALL_SECS``, once."""
     first,seen,_reported=waiting
-    _record_tail(root/PREPARING_FILE,row['id'],{'at':first,'seen':seen,'target':row['target'],
-                 'reported':True},limit=MAX_WAKES)
+    _record_tail(root/PREPARING_FILE,row['id'],{'at':first,'seen':seen,'target':row['target'],'last':now,
+                 'reason':'dispatch:target_preparing','reported':True},limit=MAX_WAKES)
     if on_stall is not None and row['kind'] in ('laya-sync','laya-compile'):
         try:
             on_stall(row['kind'],row['target'],since=first,observations=seen,
@@ -625,7 +626,6 @@ def _after_timer(queue,outcome):
         except (OSError,ValueError,sqlite3.Error):return
         if result!='unavailable':return
         time.sleep(TIMER_CHUNK_SECONDS)
-
 
 
 def timer(queue, *, wake_once=None, reconcile=None, wall=time.time, clock=time.monotonic,

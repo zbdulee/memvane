@@ -50,6 +50,12 @@ class LayaHandlers(FixtureCase):
                 mock.patch('memvane.learning.api.wake_after_index', side_effect=OSError('busy')):
             self.assertTrue(wiring.laya_sync(row))
 
+    def test_a_sync_hands_its_wait_to_the_event(self):
+        wait = {'waitMs': 300000, 'waitReason': 'retry_backoff'}
+        with mock.patch.object(runtime_dispatch, 'run', return_value={'state': 'unchanged'}) as run:
+            self.assertTrue(wiring.laya_sync({'kind': 'laya-sync', 'target': str(self.project), 'wait': wait}))
+        run.assert_called_once_with('laya-sync', str(self.project), owner_fd=None, wait=wait)
+
     def test_compile_acks_only_a_drained_run(self):
         row = {'kind': 'laya-compile', 'target': str(self.project), 'leaseFd': 5}
         for state, acked in (('drained', True), ('pending', False), ('indexed', False)):

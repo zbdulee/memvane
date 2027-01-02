@@ -227,6 +227,11 @@ def query(rows, view=None, *, hours=None, event=None, raw=False, now=None):
     return [row for row in rows if not event or row.get('event') == event]
 
 
+def _waited(row):
+    if row.get('event') == 'wake.sync' and row.get('waitMs') is not None:
+        yield f"waited={row['waitMs']}ms:{row.get('waitReason')}"
+
+
 def short(row):
     """One text line of a (display-escaped) row: time, event, outcome and the fixed fields."""
     parts = [str(row.get('ts', ''))[:19].replace('T', ' '), row.get('event'),
@@ -237,6 +242,7 @@ def short(row):
         parts.append('severity=warning')
     if row.get('ms') is not None:
         parts.append(f"{row['ms']}ms")
+    parts.extend(_waited(row))
     if row.get('event') == HEADER_EVENT:
         if row.get('kind') in KINDS:
             parts.append(f"kind={row['kind']}")
